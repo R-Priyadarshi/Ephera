@@ -116,32 +116,68 @@ async function readLayout(page, mode) {
     if (pageMode === 'landing') {
       checkSiblingOverlaps('#landing-react-root main');
     } else {
-      checkSiblingOverlaps('#dashboard-shell');
-      checkSiblingOverlaps('.phase-rail');
-      checkSiblingOverlaps('.transfer-grid');
-      checkSiblingOverlaps('.workspace-column-side');
+      for (const selector of [
+        '.topbar',
+        '.shell',
+        '.stepper',
+        '.stage-connect',
+        '.invite-grid',
+        '.transfer-grid',
+        '#transfers',
+        '.advanced-body',
+      ]) {
+        checkSiblingOverlaps(selector);
+      }
+      for (const row of document.querySelectorAll('#transfers .transfer, .card .actions, .card .field-row')) {
+        if (!visible(row)) continue;
+        const children = [...row.children].filter(visible);
+        for (let first = 0; first < children.length; first += 1) {
+          for (let second = first + 1; second < children.length; second += 1) {
+            const a = children[first].getBoundingClientRect();
+            const b = children[second].getBoundingClientRect();
+            const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (overlapX > tolerance && overlapY > tolerance) {
+              overlapPairs.push(`${describe(children[first])} <> ${describe(children[second])}`);
+            }
+          }
+        }
+      }
     }
 
     const clipped = [];
     if (pageMode === 'dashboard') {
       for (const selector of [
-        '.workspace-command-deck',
-        '.workspace-layout',
-        '.phase-rail',
-        '.operator-console-summary',
+        '.topbar',
+        '.shell',
+        '.stepper',
+        '#host-card',
+        '#join-card',
+        '#invite-card',
+        '#security-card',
+        '#receive-card',
         '#send-card',
+        '#transfers-card',
+        '.advanced',
       ]) {
         const element = document.querySelector(selector);
-        if (element && element.scrollWidth > element.clientWidth + tolerance) {
+        if (element && visible(element) && element.scrollWidth > element.clientWidth + tolerance) {
           clipped.push(`${selector} (${element.clientWidth}/${element.scrollWidth})`);
         }
       }
-      for (const label of document.querySelectorAll('.phase-node-label')) {
-        const node = label.closest('.phase-node');
-        const labelRect = label.getBoundingClientRect();
-        const nodeRect = node && node.getBoundingClientRect();
-        if (nodeRect && (labelRect.left < nodeRect.left - tolerance || labelRect.right > nodeRect.right + tolerance)) {
-          clipped.push(`phase label outside card: ${label.textContent.trim()}`);
+      // Text squeezed into a sliver reads one letter per line: that is a
+      // layout failure even though nothing technically overflows.
+      for (const element of document.querySelectorAll(
+        '.guide-title, .card-title, .card-copy, .transfer-title, .transfer-status, .choice strong, .conn-label'
+      )) {
+        if (!visible(element)) continue;
+        const text = (element.textContent || '').trim();
+        if (text.length < 8) continue;
+        const rect = element.getBoundingClientRect();
+        const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || 20;
+        const lines = rect.height / lineHeight;
+        if (rect.width < 120 && lines > 3.2) {
+          clipped.push(`squeezed text (${Math.round(rect.width)}px wide, ${Math.round(lines)} lines): ${text.slice(0, 40)}`);
         }
       }
     }
@@ -264,7 +300,7 @@ async function assertPreloader(page, width) {
 }
 
 async function runViewport(browser, baseUrl, width) {
-  const context = await browser.newContext({ viewport: { width, height: 900 } });
+  const context = await browser.newContext({ viewport: { width, height: 900 }, acceptDownloads: true });
   await context.addInitScript(() => {
     Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false });
   });
@@ -300,44 +336,145 @@ async function runViewport(browser, baseUrl, width) {
 
     await page.locator('#hero').getByRole('button', { name: 'Launch Dashboard' }).click();
     await page.locator('.app-shell-dashboard').waitFor({ state: 'visible' });
+
+    // 1. Start: one screen, two choices, nothing else competing for attention.
     await assertVisible(page, [
-      '.workspace-header',
-      '.workspace-spotlight',
-      '.workspace-command-deck',
-      '#room-controls',
-      '#operator-console',
-      '#transfer-controls',
-      '#receive-card',
-      '#send-card',
-      '#transfer-advanced',
-      '#flow-guide',
-      '#preflight-panel',
-      '#transfer-ledger-list',
-      '#activity-timeline',
+      '.topbar',
+      '#conn-pill',
+      '#guide',
+      '#stepper',
+      '#host-card',
+      '#launchpad-host',
+      '#join-card',
+      '#invite-package-input',
+      '#apply-join-invite-package',
+      '#advanced-panel',
       '.footer',
-    ], `dashboard ${width}px`);
+    ], `dashboard start ${width}px`);
+    await assertHidden(page, ['#invite-card', '#security-card', '#transfer-controls', '#disconnect'], `dashboard start ${width}px`);
+    assertLayout(await readLayout(page, 'dashboard'), `dashboard start ${width}px`);
+    const startHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+    assert(startHeight < 2200, `dashboard start ${width}px: page is ${startHeight}px tall; the first action must not be buried`);
+    if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-start-${width}.png`), fullPage: true });
 
-    await page.evaluate(() => {
-      document.querySelector('#qr-pairing-panel').open = true;
+    // 2. Host: invite + passphrase.
+    await page.locator('#launchpad-host').click();
+    await page.locator('#invite-card').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.querySelector('#join-link').value.length > 20);
+    for (const selector of ['#room-id', '#room-join-key', '#join-link', '#passphrase']) {
+      assert((await page.locator(selector).inputValue()).length > 20, `${selector} was not generated`);
+    }
+    await page.locator('#show-invite-qr').click();
+    await page.locator('#invite-qr-canvas').waitFor({ state: 'visible' });
+    await assertVisible(page, ['#invite-card', '#copy-join-link', '#security-card', '#passphrase', '#disconnect', '#clear-invite-qr'], `dashboard invite ${width}px`);
+    await assertHidden(page, ['#room-controls', '#transfer-controls', '#show-invite-qr'], `dashboard invite ${width}px`);
+    assertLayout(await readLayout(page, 'dashboard'), `dashboard invite ${width}px`);
+    if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-invite-${width}.png`), fullPage: true });
+
+    // 3. A second device at the same width joins from the link and is asked for the passphrase.
+    const joinLink = await page.locator('#join-link').inputValue();
+    const passphrase = await page.locator('#passphrase').inputValue();
+    const peerContext = await page.context().browser().newContext({ viewport: { width, height: 900 }, acceptDownloads: true });
+    await peerContext.addInitScript(() => {
+      Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false });
     });
-    if (width === VIEWPORTS[0]) {
-      await page.locator('#launchpad-host').click();
-      await page.waitForFunction(() => document.querySelector('#room-id').value.length > 20);
-      await page.locator('#show-invite-qr').click();
-      await page.locator('#invite-qr-canvas').waitFor({ state: 'visible' });
-      for (const selector of ['#room-id', '#room-join-key', '#join-link', '#passphrase']) {
-        assert((await page.locator(selector).inputValue()).length > 20, `${selector} was not generated`);
+    const peer = await peerContext.newPage();
+    const peerErrors = [];
+    peer.on('console', (message) => {
+      if (message.type() === 'error') peerErrors.push(message.text());
+    });
+    peer.on('pageerror', (error) => peerErrors.push(error.message));
+
+    try {
+      await peer.goto(joinLink, { waitUntil: 'domcontentloaded' });
+      assert.strictEqual(await peer.locator('#ephera-preloader').isVisible(), false, `join link ${width}px showed the intro`);
+      await peer.locator('#transfer-controls').waitFor({ state: 'visible', timeout: 20_000 });
+      await peer.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Passphrase needed'), null, { timeout: 10_000 });
+      await assertVisible(peer, ['#security-card', '#passphrase', '#receive-card', '#send-card', '#transfers-card'], `peer needs passphrase ${width}px`);
+      assertLayout(await readLayout(peer, 'dashboard'), `peer needs passphrase ${width}px`);
+
+      // Typed, not pasted: this is the path a person actually takes.
+      await peer.locator('#passphrase').pressSequentially(passphrase, { delay: 8 });
+      await Promise.all([
+        peer.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Verified'), null, { timeout: 20_000 }),
+        page.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Verified'), null, { timeout: 20_000 }),
+      ]);
+
+      // 4. Receive as a browser download (the mode every browser has), send two files.
+      await peer.locator('#ready-download').click();
+      await page.locator('#file-input').setInputFiles([
+        { name: 'a-file-with-a-fairly-long-descriptive-name-2026.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(300 * 1024, 5) },
+        { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('ephera\n'.repeat(400)) },
+      ]);
+      await page.waitForFunction(() => !document.querySelector('#send-file').disabled, null, { timeout: 15_000 });
+      assertLayout(await readLayout(page, 'dashboard'), `host ready to send ${width}px`);
+
+      const downloads = [];
+      peer.on('download', (download) => downloads.push(download.suggestedFilename()));
+      await page.locator('#send-file').click();
+      await page.waitForFunction(
+        () => (document.querySelector('#transfers').textContent.match(/delivered \(downloaded\)/g) || []).length === 2,
+        null,
+        { timeout: 30_000 },
+      );
+      await peer.waitForFunction(() => document.querySelectorAll('#transfers .transfer-action').length === 4, null, { timeout: 10_000 });
+      await peer.waitForTimeout(300);
+      assert.deepStrictEqual(
+        downloads.slice().sort(),
+        ['a-file-with-a-fairly-long-descriptive-name-2026.pdf', 'notes.txt'],
+        `download mode ${width}px did not hand both files to the browser`,
+      );
+
+      assertLayout(await readLayout(page, 'dashboard'), `host after delivery ${width}px`);
+      assertLayout(await readLayout(peer, 'dashboard'), `peer after download ${width}px`);
+      if (SCREENSHOTS) {
+        await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-delivered-${width}.png`), fullPage: true });
+        await peer.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-received-${width}.png`), fullPage: true });
       }
+
+      // 5. Everything under "Advanced" must hold up at this width too.
+      await page.evaluate(() => {
+        document.querySelector('#advanced-panel').open = true;
+        for (const panel of document.querySelectorAll('#advanced-panel details')) panel.open = true;
+        document.querySelector('#security-more').open = true;
+      });
+      await assertVisible(page, [
+        '#operator-console',
+        '#room-id',
+        '#transfer-advanced',
+        '#network-panel',
+        '#preflight-panel',
+        '#connection-panel',
+        '#ledger-panel',
+        '#transfer-ledger-list .ledger-entry',
+        '#activity-panel',
+        '#activity-timeline',
+      ], `dashboard advanced ${width}px`);
+      assertLayout(await readLayout(page, 'dashboard'), `dashboard advanced ${width}px`);
+      if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-advanced-${width}.png`), fullPage: true });
+
+      // 6. Leaving returns both devices to a clean start, with an explanation on the other side.
+      await page.locator('#disconnect').click();
+      await page.locator('#room-controls').waitFor({ state: 'visible' });
+      await peer.locator('#notice').waitFor({ state: 'visible', timeout: 15_000 });
+      await peer.locator('#room-controls').waitFor({ state: 'visible' });
+      assertLayout(await readLayout(peer, 'dashboard'), `peer after host left ${width}px`);
+      assert.deepStrictEqual(peerErrors, [], `${width}px peer browser console errors`);
+    } finally {
+      await peerContext.close();
     }
 
-    assertLayout(await readLayout(page, 'dashboard'), `dashboard ${width}px`);
-    if (SCREENSHOTS) {
-      await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-${width}.png`), fullPage: true });
-    }
     assert.deepStrictEqual(consoleErrors, [], `${width}px browser console errors`);
     console.log(`PASS mobile layout ${width}px`);
   } finally {
     await context.close();
+  }
+}
+
+async function assertHidden(page, selectors, label) {
+  for (const selector of selectors) {
+    const element = page.locator(selector).first();
+    assert.strictEqual(await element.isVisible(), false, `${label}: ${selector} should not be on screen`);
   }
 }
 

@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const net = require('net');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { createSignalingServer } = require('../server/signaling');
 
@@ -581,6 +582,33 @@ async function run() {
       return browser.newContext(merged);
     }
 
+    // Snapshot of what a page believes is going on: session flags plus the
+    // tail of its in-memory activity log. Used only to explain a failed wait.
+    async function describePageState(page) {
+      try {
+        return await page.evaluate(() => {
+          const s = window.__epheraE2E || {};
+          const log = Array.from(document.querySelectorAll('#activity-timeline .activity-item'))
+            .slice(-18)
+            .map((row) => row.textContent.replace(/\s+/g, ' ').trim());
+          return {
+            signaling: s.signaling || null,
+            signalingConnected: !!s.signalingConnected,
+            transportOpen: !!s.transportOpen,
+            ice: s.iceConnectionState || null,
+            role: s.localRole || null,
+            error: s.error || null,
+            notice: s.notice || null,
+            guide: s.guideTitle || null,
+            status: (document.getElementById('status') || {}).textContent || '',
+            log,
+          };
+        });
+      } catch (err) {
+        return { unavailable: String(err && err.message ? err.message : err) };
+      }
+    }
+
     async function stagePayloadsViaDrop(page, selector, files) {
       const payloads = [];
       const list = Array.isArray(files) ? files : [];
@@ -791,10 +819,21 @@ async function run() {
         }
 
         console.log(`--- E2E (${label}): waiting for WebRTC transport open ---`);
-        await Promise.all([
-          sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.transportOpen === true, null, { timeout: mediumWaitMs }),
-          receiver.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.transportOpen === true, null, { timeout: mediumWaitMs }),
-        ]);
+        try {
+          await Promise.all([
+            sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.transportOpen === true, null, { timeout: mediumWaitMs }),
+            receiver.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.transportOpen === true, null, { timeout: mediumWaitMs }),
+          ]);
+        } catch (err) {
+          // A channel that never opens is the hardest failure to triage after
+          // the fact, so capture what both pages saw before the contexts close.
+          const [senderView, receiverView] = await Promise.all([describePageState(sender), describePageState(receiver)]);
+          throw new Error([
+            `${label}: WebRTC transport did not open (${err && err.message ? err.message.split('\n')[0] : err})`,
+            `sender: ${JSON.stringify(senderView)}`,
+            `receiver: ${JSON.stringify(receiverView)}`,
+          ].join('\n'));
+        }
         console.log(`--- E2E (${label}): checking preflight contract ---`);
         await Promise.all([
           sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.preflightWebRTC === true, null, { timeout: shortWaitMs }),
@@ -998,7 +1037,7 @@ async function run() {
           await sender.waitForFunction(
             () => {
               const txt = (document.getElementById('send-selection-summary') || {}).textContent || '';
-              return String(txt).toLowerCase() !== 'no payload selected.';
+              return String(txt).toLowerCase() !== 'no files chosen yet.';
             },
             null,
             { timeout: 10_000 }
@@ -2775,6 +2814,14 @@ async function run() {
         }
 
         console.log(`--- E2E (${label}): closing owner signaling to force ownership transfer ---`);
+        // The owner's client reconnects to signaling by itself 250-450 ms after
+        // the drop. If that lands before the key rotation below, the two-peer
+        // room is full again and the late joiner can never get in, which made
+        // this scenario fail about one run in twenty. Keep the owner's
+        // signaling down for good: that is the situation under test.
+        await owner.routeWebSocket(/.*/, (ws) => {
+          ws.close({ code: 1001, reason: 'e2e: signaling stays down for the original owner' });
+        });
         await owner.evaluate(() => {
           const e = window.__epheraE2E;
           if (!e || typeof e.closeSignaling !== 'function') {
@@ -2896,7 +2943,19 @@ async function run() {
 	            async getDirectoryHandle(name) {
 	              return createDirHandle(joinPath(prefix, name));
 	            },
+	            async removeEntry(name) {
+	              const key = joinPath(prefix, name);
+	              if (!files[key]) {
+	                const err = new Error('NotFoundError');
+	                err.name = 'NotFoundError';
+	                throw err;
+	              }
+	              delete files[key];
+	            },
 	            async getFileHandle(name, opts) {
+	              // A real folder answers after a moment, not within the same tick. Without
+	              // that, two transfers could never be caught looking up one name together.
+	              await new Promise((resolve) => setTimeout(resolve, 5));
 	              const key = joinPath(prefix, name);
 	              const create = !!(opts && opts.create);
 	              if (!files[key]) {
@@ -3227,8 +3286,8 @@ async function run() {
           },
         ],
         expectSenderFolderUploadCapable: false,
-        expectSelectionSummaryIncludes: 'payload batch selected',
-        expectSelectionSummaryExcludes: 'folder batch selected',
+        expectSelectionSummaryIncludes: 'files ready to send',
+        expectSelectionSummaryExcludes: 'folder “',
         expectReceipt: true,
       });
       console.log(`--- E2E (${label}) PASS: unsupported folder runtime downgraded to file payload mode ---`);
@@ -3313,6 +3372,891 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: active inbound entries were retained beyond settled cap during overflow ---`);
     }
 
+    // A host that is still waiting for its peer must get its room back after a
+    // signaling outage, so the invite it already shared keeps working.
+    async function runWaitingHostSurvivesSignalingRestartScenario() {
+      const label = 'waiting-host-survives-signaling-restart';
+      if (!signaling || !signaling.proc) {
+        console.log(`--- E2E (${label}): SKIP (needs the local signaling process) ---`);
+        return;
+      }
+      // An earlier scenario (signaling-crash) kills this process on purpose
+      // and leaves it down; this one needs it running to begin with.
+      if (!(await canConnect(signalPort))) {
+        signaling = await startSignalingServer(signalPort);
+      }
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const sigQ = `&signalUrl=${encodeURIComponent(signalUrl)}`;
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
+
+      const hostCtx = await newContext();
+      const guestCtx = await newContext();
+      const host = await hostCtx.newPage();
+      const guest = await guestCtx.newPage();
+
+      try {
+        console.log(`--- E2E (${label}): host creates the room and waits ---`);
+        await host.goto(`${baseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${sigQ}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        const linkBefore = await host.evaluate(() => document.getElementById('join-link').value);
+
+        console.log(`--- E2E (${label}): signaling server dies ---`);
+        try { signaling.proc.kill('SIGKILL'); } catch {}
+        await withTimeout(signaling.exited, 5000);
+        await host.waitForFunction(() => window.__epheraE2E.signalingConnected === false, null, { timeout: 10_000 });
+
+        const whileDown = await host.evaluate(() => ({
+          inviteVisible: !document.getElementById('invite-card').hidden,
+          startHidden: document.getElementById('room-controls').hidden,
+          link: document.getElementById('join-link').value,
+          meta: document.getElementById('product-signal-meta').textContent,
+          noticeHidden: document.getElementById('notice').hidden,
+        }));
+        if (!whileDown.inviteVisible || !whileDown.startHidden || whileDown.link !== linkBefore
+          || !whileDown.meta.includes('Reconnecting') || !whileDown.noticeHidden) {
+          throw new Error(`Waiting host gave up its room when signaling dropped: ${JSON.stringify(whileDown)}`);
+        }
+
+        console.log(`--- E2E (${label}): signaling server returns; the room is recreated ---`);
+        signaling = await startSignalingServer(signalPort);
+        await host.waitForFunction(
+          () => window.__epheraE2E.signalingConnected === true && window.__epheraE2E.signalingReconnects >= 1 && window.__epheraE2E.localRole === 'owner',
+          null,
+          { timeout: 30_000 }
+        );
+
+        console.log(`--- E2E (${label}): the original invite still connects ---`);
+        await guest.goto(`${baseUrl}/index.html?e2e=1&role=join&autoReady=1&roomId=${encodeURIComponent(roomId)}${sigQ}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await Promise.all([
+          host.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+          guest.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+        ]);
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await host.setInputFiles('#file-input', [filePathSingle]);
+        await host.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await host.evaluate(() => document.getElementById('send-file').click());
+        await guest.waitForFunction(() => window.__epheraE2E.recvDone === true, null, { timeout: 30_000 });
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: the waiting room came back and the invite still worked ---`);
+    }
+
+    // A receiver that is slower than the sender must slow the sender down
+    // (Stage 22 flow control) instead of overflowing and aborting.
+    async function runSlowReceiverFlowControlScenario() {
+      const label = 'slow-receiver-flow-control';
+      await runScenario({
+        label,
+        passphrase: 'e2e-passphrase',
+        sameOrigin: true,
+        baseUrlOverride: appBaseUrl,
+        files: [{
+          name: 'slow-receiver.bin',
+          mimeType: 'application/octet-stream',
+          buffer: Buffer.alloc(16 * 1024 * 1024, 0x2c), // 4x the receiver's bounded queue
+        }],
+        recvDelayMs: 3,
+        transferTimeoutMs: 120_000,
+        expectReceipt: true,
+      });
+      console.log(`--- E2E (${label}) PASS: slow receiver paced the sender and received every byte ---`);
+    }
+
+    // A rejected join must leave the page usable: no stale socket, controls
+    // enabled, a plain-language explanation, and a second attempt that works.
+    async function runFailedJoinRecoversScenario() {
+      const label = 'failed-join-recovers';
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+
+      const hostCtx = await newContext();
+      const guestCtx = await newContext();
+      const host = await hostCtx.newPage();
+      const guest = await guestCtx.newPage();
+
+      try {
+        console.log(`--- E2E (${label}): joining a room that does not exist ---`);
+        await guest.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+        await guest.evaluate(({ rid, key }) => {
+          document.getElementById('room-id').value = rid;
+          document.getElementById('room-join-key').value = key;
+          document.getElementById('join-room').click();
+        }, { rid: roomId, key: roomJoinKey });
+
+        await guest.waitForFunction(() => {
+          const status = (document.getElementById('status') || {}).textContent || '';
+          return status.includes('Join unavailable');
+        }, null, { timeout: 12_000 });
+
+        const afterFailure = await guest.evaluate(() => ({
+          noticeVisible: !document.getElementById('notice').hidden,
+          noticeTitle: document.getElementById('notice-title').textContent,
+          signalingChip: document.getElementById('state-signaling').textContent,
+          hostDisabled: document.getElementById('launchpad-host').disabled,
+          joinDisabled: document.getElementById('apply-join-invite-package').disabled,
+          manualJoinDisabled: document.getElementById('join-room').disabled,
+          startStageHidden: document.getElementById('room-controls').hidden,
+          keptRoomId: document.getElementById('room-id').value,
+          keptKey: document.getElementById('room-join-key').value,
+          signalingConnected: window.__epheraE2E.signalingConnected,
+        }));
+        const expected = {
+          noticeVisible: true,
+          noticeTitle: 'Could not join that room',
+          signalingChip: 'signaling: offline',
+          hostDisabled: false,
+          joinDisabled: false,
+          manualJoinDisabled: false,
+          startStageHidden: false,
+          keptRoomId: roomId,
+          keptKey: roomJoinKey,
+          signalingConnected: false,
+        };
+        for (const [key, value] of Object.entries(expected)) {
+          if (afterFailure[key] !== value) {
+            throw new Error(`After a rejected join, ${key} was ${JSON.stringify(afterFailure[key])} (expected ${JSON.stringify(value)}): ${JSON.stringify(afterFailure)}`);
+          }
+        }
+
+        console.log(`--- E2E (${label}): the room appears; the same page joins without a reload ---`);
+        const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
+        await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+
+        await guest.evaluate(() => {
+          document.getElementById('passphrase').value = 'e2e-passphrase';
+          document.getElementById('passphrase').dispatchEvent(new Event('input', { bubbles: true }));
+          document.getElementById('join-room').click();
+        });
+
+        await Promise.all([
+          host.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+          guest.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+        ]);
+        await Promise.all([
+          host.waitForFunction(() => window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+          guest.waitForFunction(() => window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+        ]);
+        const noticeGone = await guest.evaluate(() => document.getElementById('notice').hidden);
+        if (!noticeGone) throw new Error('The failure notice was still showing after a successful connection');
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: rejected join explained itself and the retry connected ---`);
+    }
+
+    // If the other device drops out before a channel exists, the host keeps
+    // its room, so the invite it already shared still works.
+    async function runHostKeepsRoomAfterEarlyLeaveScenario() {
+      const label = 'host-keeps-room-after-early-leave';
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
+
+      const hostCtx = await newContext();
+      const firstCtx = await newContext();
+      const secondCtx = await newContext();
+      const host = await hostCtx.newPage();
+      const first = await firstCtx.newPage();
+      const second = await secondCtx.newPage();
+
+      try {
+        console.log(`--- E2E (${label}): host creates the room ---`);
+        await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        const linkBefore = await host.evaluate(() => document.getElementById('join-link').value);
+
+        console.log(`--- E2E (${label}): a device joins but can never connect (relay-only, no relay), then leaves ---`);
+        await first.goto(`${appBaseUrl}/index.html?e2e=1&role=join&icePolicy=relay&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await first.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-joined', null, { timeout: 10_000 });
+        // The host has started negotiating with it.
+        await host.waitForFunction(() => document.getElementById('product-signal-label').textContent.includes('Connecting'), null, { timeout: 10_000 });
+        await firstCtx.close();
+
+        await host.waitForFunction(() => {
+          const status = (document.getElementById('status') || {}).textContent || '';
+          return status.includes('left before connecting');
+        }, null, { timeout: 15_000 });
+
+        const hostState = await host.evaluate(() => ({
+          inviteVisible: !document.getElementById('invite-card').hidden,
+          link: document.getElementById('join-link').value,
+          signalingChip: document.getElementById('state-signaling').textContent,
+          pill: document.getElementById('product-signal-label').textContent,
+          transportOpen: window.__epheraE2E.transportOpen,
+          role: window.__epheraE2E.localRole,
+        }));
+        if (!hostState.inviteVisible || hostState.link !== linkBefore || hostState.signalingChip !== 'signaling: connected'
+          || hostState.transportOpen !== false || hostState.role !== 'owner' || hostState.pill !== 'Waiting for the other device') {
+          throw new Error(`Host did not keep its room after an early leave: ${JSON.stringify(hostState)}`);
+        }
+
+        console.log(`--- E2E (${label}): a second device uses the same invite and connects ---`);
+        await second.goto(`${appBaseUrl}/index.html?e2e=1&role=join&autoReady=1&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await Promise.all([
+          host.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+          second.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+        ]);
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 });
+
+        await host.setInputFiles('#file-input', [filePathSingle]);
+        await host.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await host.evaluate(() => document.getElementById('send-file').click());
+        await second.waitForFunction(() => window.__epheraE2E.recvDone === true, null, { timeout: 30_000 });
+        const got = await second.evaluate(() => window.__epheraE2E.recvTotalBytes);
+        if (got !== fileSize) throw new Error(`Second device received ${got} bytes, expected ${fileSize}`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await firstCtx.close(); } catch {}
+        try { await secondCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: the invite survived an early drop-out ---`);
+    }
+
+    // Download mode: the receive path every browser has. The file must reach
+    // the browser's download manager byte-for-byte, and the sender must learn
+    // how it was delivered.
+    async function runDownloadModeScenario() {
+      const label = 'download-mode';
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
+
+      const senderCtx = await newContext();
+      const receiverCtx = await newContext({ acceptDownloads: true });
+      const sender = await senderCtx.newPage();
+      const receiver = await receiverCtx.newPage();
+
+      try {
+        console.log(`--- E2E (${label}): connecting ---`);
+        await sender.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        // 1 MiB budget so the limit can be exercised cheaply afterwards.
+        await receiver.goto(`${appBaseUrl}/index.html?e2e=1&role=join&downloadLimitMb=1&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await Promise.all([
+          sender.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+          receiver.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+        ]);
+
+        console.log(`--- E2E (${label}): receiver picks download mode ---`);
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await receiver.waitForFunction(() => window.__epheraE2E.receiveDestinationMode === 'download', null, { timeout: 5_000 });
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): a file inside the limit downloads intact ---`);
+        const downloadPromise = receiver.waitForEvent('download', { timeout: 30_000 });
+        await sender.setInputFiles('#file-input', [filePathSingle]);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        const download = await downloadPromise;
+        if (download.suggestedFilename() !== path.basename(filePathSingle)) {
+          throw new Error(`Download was named ${download.suggestedFilename()}, expected ${path.basename(filePathSingle)}`);
+        }
+        const savedPath = await download.path();
+        const saved = fs.readFileSync(savedPath);
+        if (!saved.equals(fileBuf)) {
+          throw new Error(`Downloaded bytes differ from the sent file (${saved.length} vs ${fileBuf.length} bytes)`);
+        }
+        await sender.waitForFunction(() => window.__epheraE2E.deliveredDownloadCount === 1, null, { timeout: 15_000 });
+        const senderRow = await sender.evaluate(() => document.getElementById('transfers').textContent);
+        if (!senderRow.includes('delivered (downloaded)')) throw new Error(`Sender row did not report a download delivery: ${senderRow}`);
+
+        console.log(`--- E2E (${label}): the held file counts against the limit until it is removed ---`);
+        const heldActions = await receiver.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-action')).map((b) => b.textContent));
+        if (heldActions.join('|') !== 'Save again|Remove') throw new Error(`Unexpected row actions: ${heldActions.join('|')}`);
+
+        console.log(`--- E2E (${label}): a file over the limit is refused, with the reason, on both sides ---`);
+        const tooBigBytes = 12 * 1024 * 1024;
+        await sender.setInputFiles('#file-input', [{
+          name: 'too-big.bin',
+          mimeType: 'application/octet-stream',
+          buffer: Buffer.alloc(tooBigBytes, 0x41),
+        }]);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('refused by receiver (too large)'), null, { timeout: 20_000 });
+        await receiver.waitForFunction(() => {
+          const notice = document.getElementById('notice');
+          return !notice.hidden && document.getElementById('notice-title').textContent.includes('too large for download mode');
+        }, null, { timeout: 10_000 });
+        // The refusal must actually stop the stream: at most one flow window
+        // (about 3 MiB) of the 12 MiB file may have left the sender.
+        const sentBytesAfterRefusal = await sender.evaluate(() => window.__epheraE2E.sentTotalBytes);
+        if (sentBytesAfterRefusal > fileSize + 6 * 1024 * 1024) {
+          throw new Error(`Sender kept streaming a refused file (${sentBytesAfterRefusal - fileSize} of ${tooBigBytes} bytes read)`);
+        }
+        const stillOpen = await sender.evaluate(() => window.__epheraE2E.transportOpen);
+        if (!stillOpen) throw new Error('A refused file tore down the whole session');
+
+        console.log(`--- E2E (${label}): removing the held file frees the budget for the next one ---`);
+        await receiver.evaluate(() => {
+          const remove = Array.from(document.querySelectorAll('#transfers .transfer-action')).find((b) => b.textContent === 'Remove');
+          if (!remove) throw new Error('Remove button not found');
+          remove.click();
+        });
+        const secondDownload = receiver.waitForEvent('download', { timeout: 30_000 });
+        await sender.setInputFiles('#file-input', [filePathB]);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        const second = await secondDownload;
+        const secondSaved = fs.readFileSync(await second.path());
+        if (!secondSaved.equals(fileBuf2)) throw new Error('Second download differs from the sent file');
+        await sender.waitForFunction(() => window.__epheraE2E.deliveredDownloadCount === 2, null, { timeout: 15_000 });
+      } finally {
+        try { await senderCtx.close(); } catch {}
+        try { await receiverCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: download mode delivered intact files and enforced its memory limit ---`);
+    }
+
+    // Runs in the page before the app does. It lets a test act at the level of single
+    // DataChannel frames, underneath the app: drop or rewrite what a page sends (what a
+    // man-in-the-middle could do to it), send frames of its own, and answer incoming
+    // frames. Nothing in the app knows about it.
+    const CHANNEL_TAP_SCRIPT = () => {
+      const channels = [];
+      window.__e2eSentFrames = [];
+      window.__e2eRecord = false;
+      window.__e2eTamper = null;
+      window.__e2eEchoed = 0;
+
+      const originalSend = RTCDataChannel.prototype.send;
+      RTCDataChannel.prototype.send = function send(data) {
+        let frame = null;
+        if (data instanceof ArrayBuffer) frame = new Uint8Array(data);
+        else if (ArrayBuffer.isView(data)) frame = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        if (!frame) return originalSend.call(this, data);
+
+        if (!channels.includes(this)) {
+          channels.push(this);
+          const channel = this;
+          channel.addEventListener('message', (event) => {
+            if (!window.__e2eEchoReserved || !(event.data instanceof ArrayBuffer)) return;
+            const incoming = new Uint8Array(event.data);
+            // Reserved-domain META: the greeting and the passphrase proof.
+            if (incoming[0] === 0x05 && (incoming[1] & 0x80) === 0x80) {
+              window.__e2eEchoed += 1;
+              originalSend.call(channel, incoming.slice());
+            }
+          });
+        }
+
+        const copy = frame.slice();
+        if (window.__e2eRecord) window.__e2eSentFrames.push(copy.slice());
+        if (typeof window.__e2eTamper === 'function') {
+          const out = window.__e2eTamper(copy);
+          if (out === null) return undefined;
+          return originalSend.call(this, out);
+        }
+        return originalSend.call(this, copy);
+      };
+
+      window.__e2eRawSend = (bytes) => {
+        const channel = channels[channels.length - 1];
+        if (!channel) throw new Error('no data channel to send on');
+        originalSend.call(channel, new Uint8Array(bytes));
+      };
+      window.__e2eRawSendText = (text) => {
+        const channel = channels[channels.length - 1];
+        if (!channel) throw new Error('no data channel to send on');
+        originalSend.call(channel, String(text));
+      };
+    };
+
+    async function sendOneFile(page, name, buffer) {
+      await page.setInputFiles('#file-input', [{ name, mimeType: 'application/octet-stream', buffer }]);
+      await page.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+      await page.evaluate(() => document.getElementById('send-file').click());
+    }
+
+    async function runHostilePeerScenario() {
+      const label = 'hostile-peer';
+      const passphrase = 'e2e-passphrase';
+
+      // ---- 1. A device without the passphrase echoes the proof back ----
+      {
+        const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}-echo`;
+        const roomJoinKey = generateRoomJoinKey(`${label}-echo`);
+        const victimCtx = await newContext();
+        const attackerCtx = await newContext();
+        await attackerCtx.addInitScript(CHANNEL_TAP_SCRIPT);
+        await attackerCtx.addInitScript(() => { window.__e2eEchoReserved = true; });
+        const victim = await victimCtx.newPage();
+        const attacker = await attackerCtx.newPage();
+
+        try {
+          console.log(`--- E2E (${label}): a device without the passphrase echoes the proof back ---`);
+          await victim.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=${passphrase}`, { waitUntil: 'domcontentloaded' });
+          await victim.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+          await attacker.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}#roomJoinKey=${encodeURIComponent(roomJoinKey)}`, { waitUntil: 'domcontentloaded' });
+          await Promise.all([
+            victim.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+            attacker.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+          ]);
+
+          // The victim offers its proof again and again; every one of them comes back.
+          // (If an echo were accepted the victim would stop offering, so watch for that
+          // instead of only counting echoes.)
+          const echoDeadline = Date.now() + 15_000;
+          while (Date.now() < echoDeadline) {
+            if (await victim.evaluate(() => window.__epheraE2E.passphraseVerified === true)) {
+              throw new Error('An echoed proof was accepted: the victim shows the passphrase as verified');
+            }
+            if (await attacker.evaluate(() => window.__e2eEchoed >= 3)) break;
+            await sleep(250);
+          }
+          if (!(await attacker.evaluate(() => window.__e2eEchoed >= 3))) throw new Error('The echoing device never saw a proof to echo');
+          await sleep(1500);
+          const state = await victim.evaluate(() => ({
+            verified: window.__epheraE2E.passphraseVerified,
+            chip: (document.getElementById('security-chip') || {}).textContent || '',
+            sendDisabled: document.getElementById('send-file').disabled,
+          }));
+          if (state.verified) throw new Error('An echoed proof was accepted: the victim shows the passphrase as verified');
+          if (/verified/i.test(state.chip) && !/not verified|unverified/i.test(state.chip)) {
+            throw new Error(`The victim's security chip claims verification: ${JSON.stringify(state.chip)}`);
+          }
+          if (!state.sendDisabled) throw new Error('The victim could send to a device that never proved the passphrase');
+        } finally {
+          try { await victimCtx.close(); } catch {}
+          try { await attackerCtx.close(); } catch {}
+        }
+      }
+
+      // ---- 2. Two honest devices with somebody on the wire between them ----
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}-wire`;
+      const roomJoinKey = generateRoomJoinKey(`${label}-wire`);
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=${passphrase}`;
+      const senderCtx = await newContext();
+      const receiverCtx = await newContext({ acceptDownloads: true });
+      await senderCtx.addInitScript(CHANNEL_TAP_SCRIPT);
+      await receiverCtx.addInitScript(CHANNEL_TAP_SCRIPT);
+      const sender = await senderCtx.newPage();
+      const receiver = await receiverCtx.newPage();
+      let downloads = 0;
+      receiver.on('download', () => { downloads += 1; });
+
+      try {
+        await sender.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        await receiver.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await Promise.all([
+          sender.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+          receiver.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+        ]);
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): a transfer cut short on the wire is not accepted as the file ---`);
+        await sender.evaluate(() => {
+          let chunks = 0;
+          window.__e2eTamper = (frame) => {
+            if (frame[0] === 0x02) {
+              chunks += 1;
+              return chunks <= 2 ? frame : null;
+            }
+            if (frame[0] === 0x03) {
+              // END says "2 chunks", matching what was let through.
+              frame[9] = 0; frame[10] = 0; frame[11] = 0; frame[12] = 2;
+            }
+            return frame;
+          };
+        });
+        await sendOneFile(sender, 'cut-short.bin', crypto.randomBytes(1024 * 1024));
+        await receiver.waitForFunction(() => (window.__epheraE2E.recvAbortCount || 0) >= 1, null, { timeout: 20_000 });
+        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('aborted by peer'), null, { timeout: 20_000 });
+        const afterCut = {
+          receiver: await receiver.evaluate(() => ({ done: window.__epheraE2E.recvDoneCount || 0, rows: document.getElementById('transfers').textContent })),
+          sender: await sender.evaluate(() => ({ delivered: window.__epheraE2E.deliveredCount || 0 })),
+        };
+        if (afterCut.receiver.done !== 0 || downloads !== 0) throw new Error(`A truncated file was accepted (done=${afterCut.receiver.done}, downloads=${downloads})`);
+        if (afterCut.sender.delivered !== 0) throw new Error('The sender was told a truncated file was delivered');
+
+        console.log(`--- E2E (${label}): a forged plaintext receipt does not confirm an encrypted transfer ---`);
+        await sender.evaluate(() => {
+          window.__e2eDroppedId = null;
+          window.__e2eTamper = (frame) => {
+            if (frame[0] === 0x01) window.__e2eDroppedId = Array.from(frame.slice(1, 9));
+            if (frame[0] >= 0x01 && frame[0] <= 0x04) return null;
+            if (frame[0] === 0x05 && (frame[1] & 0x80) === 0) return null;
+            return frame;
+          };
+        });
+        const vanishedBytes = 64 * 1024;
+        await sendOneFile(sender, 'vanished.bin', crypto.randomBytes(vanishedBytes));
+        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('sent (awaiting receipt)'), null, { timeout: 20_000 });
+        const droppedId = await sender.evaluate(() => window.__e2eDroppedId);
+        if (!Array.isArray(droppedId) || droppedId.length !== 8) throw new Error('Could not capture the transfer id');
+        await receiver.evaluate(({ id, bytes }) => {
+          const body = new TextEncoder().encode(JSON.stringify({ v: 1, kind: 'receipt', status: 'ok', sink: 'saved', bytes }));
+          const frame = new Uint8Array(12 + body.length);
+          frame[0] = 0x05;
+          frame.set(id, 1);
+          frame[9] = 0;
+          frame[10] = (body.length >> 8) & 0xff;
+          frame[11] = body.length & 0xff;
+          frame.set(body, 12);
+          window.__e2eRawSend(frame);
+        }, { id: droppedId, bytes: vanishedBytes });
+        await sleep(1200);
+        const afterForgery = await sender.evaluate(() => ({
+          delivered: window.__epheraE2E.deliveredCount || 0,
+          rows: document.getElementById('transfers').textContent,
+        }));
+        if (afterForgery.delivered !== 0 || afterForgery.rows.includes('delivered (saved)')) {
+          throw new Error('A forged plaintext receipt was accepted as proof of delivery');
+        }
+
+        console.log(`--- E2E (${label}): a recorded transfer played back is refused ---`);
+        await sender.evaluate(() => {
+          window.__e2eTamper = null;
+          window.__e2eSentFrames = [];
+          window.__e2eRecord = true;
+        });
+        const replayBuf = crypto.randomBytes(200 * 1024);
+        const firstDownload = receiver.waitForEvent('download', { timeout: 30_000 });
+        await sendOneFile(sender, 'played-back.bin', replayBuf);
+        const delivered = await firstDownload;
+        if (!fs.readFileSync(await delivered.path()).equals(replayBuf)) throw new Error('The honest transfer did not arrive intact');
+        await sender.waitForFunction(() => window.__epheraE2E.deliveredDownloadCount === 1, null, { timeout: 15_000 });
+        const beforeReplay = await receiver.evaluate(() => ({
+          done: window.__epheraE2E.recvDoneCount || 0,
+          refused: window.__epheraE2E.refusedInboundCount || 0,
+        }));
+        const downloadsBeforeReplay = downloads;
+        await sender.evaluate(() => {
+          window.__e2eRecord = false;
+          for (const frame of window.__e2eSentFrames) {
+            const isTransferFrame = frame[0] >= 0x01 && frame[0] <= 0x05 && (frame[1] & 0x80) === 0;
+            if (isTransferFrame) window.__e2eRawSend(frame);
+          }
+        });
+        await receiver.waitForFunction((n) => (window.__epheraE2E.refusedInboundCount || 0) > n, beforeReplay.refused, { timeout: 10_000 });
+        await sleep(800);
+        const afterReplay = await receiver.evaluate(() => window.__epheraE2E.recvDoneCount || 0);
+        if (afterReplay !== beforeReplay.done || downloads !== downloadsBeforeReplay) {
+          throw new Error(`A replayed transfer was accepted (done ${beforeReplay.done} -> ${afterReplay}, downloads ${downloadsBeforeReplay} -> ${downloads})`);
+        }
+        if (!(await receiver.evaluate(() => window.__epheraE2E.transportOpen))) throw new Error('The replay tore the connection down');
+
+        console.log(`--- E2E (${label}): a text message is ignored ---`);
+        // Frames are binary. A text message used to be read as a length, so this one
+        // asked the receiving tab for a gigabyte.
+        await sender.evaluate(() => window.__e2eRawSendText('1000000000'));
+        await sleep(600);
+        const afterText = await receiver.evaluate(() => ({
+          open: window.__epheraE2E.transportOpen,
+          protocolErrors: window.__epheraE2E.protocolErrorCount || 0,
+        }));
+        if (!afterText.open || afterText.protocolErrors !== 0) {
+          throw new Error(`A text message disturbed the connection: ${JSON.stringify(afterText)}`);
+        }
+
+        console.log(`--- E2E (${label}): a frame that makes no sense ends the connection with an explanation ---`);
+        await sender.evaluate(() => window.__e2eRawSend(new Uint8Array([0x7f, 1, 2, 3, 4, 5, 6, 7, 8])));
+        await receiver.waitForFunction(() => {
+          const notice = document.getElementById('notice');
+          return window.__epheraE2E.protocolErrorCount === 1
+            && !notice.hidden
+            && document.getElementById('notice-title').textContent.includes('connection was closed');
+        }, null, { timeout: 10_000 });
+        await sender.waitForFunction(() => window.__epheraE2E.transportOpen === false, null, { timeout: 15_000 });
+      } finally {
+        try { await senderCtx.close(); } catch {}
+        try { await receiverCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: echo, truncation, forged receipt, replay, text and garbage were all refused ---`);
+    }
+
+    async function runPlainDownloadKeepsNameScenario() {
+      const label = 'plain-download-name';
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}`;
+      const senderCtx = await newContext();
+      const receiverCtx = await newContext({ acceptDownloads: true });
+      const sender = await senderCtx.newPage();
+      const receiver = await receiverCtx.newPage();
+
+      try {
+        console.log(`--- E2E (${label}): connecting without a passphrase ---`);
+        await sender.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('clear-passphrase').click());
+        await receiver.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await Promise.all([
+          sender.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+          receiver.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+        ]);
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        // Without a passphrase nothing delays the receiver, so it used to pick the file
+        // name before the sender's metadata had arrived and saved "ephera-<id>.bin".
+        console.log(`--- E2E (${label}): the file keeps its name, and an empty file arrives too ---`);
+        const body = crypto.randomBytes(300 * 1024);
+        const first = receiver.waitForEvent('download', { timeout: 30_000 });
+        await sendOneFile(sender, 'plain name – 測試.txt', body);
+        const download = await first;
+        if (download.suggestedFilename() !== 'plain name – 測試.txt') {
+          throw new Error(`Without a passphrase the file was saved as ${JSON.stringify(download.suggestedFilename())}`);
+        }
+        if (!fs.readFileSync(await download.path()).equals(body)) throw new Error('Plain-mode download differs from the sent file');
+        await sender.waitForFunction(() => window.__epheraE2E.deliveredDownloadCount === 1, null, { timeout: 15_000 });
+
+        const second = receiver.waitForEvent('download', { timeout: 30_000 });
+        await sendOneFile(sender, 'empty.txt', Buffer.alloc(0));
+        const empty = await second;
+        if (empty.suggestedFilename() !== 'empty.txt') throw new Error(`Empty file was saved as ${JSON.stringify(empty.suggestedFilename())}`);
+        if (fs.readFileSync(await empty.path()).length !== 0) throw new Error('Empty file arrived with content');
+        await sender.waitForFunction(() => window.__epheraE2E.deliveredDownloadCount === 2, null, { timeout: 15_000 });
+      } finally {
+        try { await senderCtx.close(); } catch {}
+        try { await receiverCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: names and empty files survive a transfer without a passphrase ---`);
+    }
+
+    async function runDoubleJoinScenario() {
+      const label = 'double-join';
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
+      const hostCtx = await newContext();
+      const joinerCtx = await newContext();
+      const host = await hostCtx.newPage();
+      const joiner = await joinerCtx.newPage();
+
+      try {
+        console.log(`--- E2E (${label}): pressing Join twice still makes one connection ---`);
+        await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+
+        // No role parameter: the page waits for a press. A second press used to open a
+        // second signaling socket that took the seat this device needed.
+        await joiner.goto(`${appBaseUrl}/index.html?e2e=1&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await joiner.waitForFunction(() => window.__epheraE2E && document.getElementById('room-id').value.length > 0, null, { timeout: 10_000 });
+        await joiner.evaluate(() => {
+          const button = document.getElementById('join-room');
+          button.click();
+          button.click();
+        });
+        await Promise.all([
+          host.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+          joiner.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+        ]);
+        const joinerError = await joiner.evaluate(() => window.__epheraE2E.error || '');
+        if (joinerError) throw new Error(`The second press produced an error: ${joinerError}`);
+
+        console.log(`--- E2E (${label}): files chosen for this session are gone when it ends ---`);
+        await host.setInputFiles('#file-input', [{ name: 'staged.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1024, 7) }]);
+        await host.waitForFunction(() => !document.getElementById('send-selection-summary').textContent.includes('No files chosen'), null, { timeout: 5_000 });
+        await host.evaluate(() => window.__epheraE2E.disconnect());
+        await host.waitForFunction(() => window.__epheraE2E.transportOpen === false, null, { timeout: 10_000 });
+        const summaryAfter = await host.evaluate(() => document.getElementById('send-selection-summary').textContent);
+        if (!summaryAfter.includes('No files chosen')) {
+          throw new Error(`A file chosen for the ended session is still staged: ${JSON.stringify(summaryAfter)}`);
+        }
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await joinerCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: one connection, no stray socket ---`);
+    }
+
+    async function runReceiveFolderNamesScenario() {
+      const label = 'receive-folder-names';
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
+      const senderCtx = await newContext();
+      const receiverCtx = await newContext();
+      await senderCtx.addInitScript(CHANNEL_TAP_SCRIPT);
+      const sender = await senderCtx.newPage();
+      const receiver = await receiverCtx.newPage();
+
+      const sumOf = (buffer) => {
+        let sum = 0;
+        for (const byte of buffer) sum = (sum + byte) >>> 0;
+        return sum;
+      };
+      const savedFiles = () => receiver.evaluate(() => window.__epheraFakeFs.list().map((name) => {
+        const d = window.__epheraFakeFs.digest(name);
+        return { name, size: d ? d.size : null, sum: d ? d.sum : null };
+      }));
+      const waitDelivered = (count) => sender.waitForFunction((n) => (window.__epheraE2E.deliveredSavedCount || 0) >= n, count, { timeout: 20_000 });
+
+      try {
+        console.log(`--- E2E (${label}): connecting and choosing a receive folder ---`);
+        await sender.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        await receiver.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await Promise.all([
+          sender.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+          receiver.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 }),
+        ]);
+        await installFakeFolderPicker(receiver);
+        await receiver.evaluate(() => document.getElementById('pick-receive-folder').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): a name at the length limit never overwrites the file already there ---`);
+        const longName = `${'x'.repeat(116)}.txt`;
+        const firstBody = crypto.randomBytes(40 * 1024);
+        const secondBody = crypto.randomBytes(50 * 1024);
+        await sendOneFile(sender, longName, firstBody);
+        await waitDelivered(1);
+        await sendOneFile(sender, longName, secondBody);
+        await waitDelivered(2);
+        let saved = await savedFiles();
+        const original = saved.find((f) => f.name === longName);
+        if (!original || original.size !== firstBody.length || original.sum !== sumOf(firstBody)) {
+          throw new Error(`The first file was overwritten or lost: ${JSON.stringify(saved.map((f) => [f.name.length, f.size]))}`);
+        }
+        const second = saved.find((f) => f.name !== longName && f.size === secondBody.length && f.sum === sumOf(secondBody));
+        if (!second) throw new Error('The second file with the same long name was not saved under a name of its own');
+        if (second.name.length > 120 || !second.name.endsWith('.txt')) throw new Error(`Unexpected name for the second file: ${second.name}`);
+
+        console.log(`--- E2E (${label}): two files with the same name in one batch both arrive ---`);
+        const twinA = crypto.randomBytes(30 * 1024);
+        const twinB = crypto.randomBytes(31 * 1024);
+        await sender.setInputFiles('#file-input', [
+          { name: 'twin.bin', mimeType: 'application/octet-stream', buffer: twinA },
+          { name: 'twin.bin', mimeType: 'application/octet-stream', buffer: twinB },
+        ]);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        await waitDelivered(4);
+        saved = await savedFiles();
+        for (const twin of [twinA, twinB]) {
+          const hit = saved.find((f) => f.name.startsWith('twin') && f.size === twin.length && f.sum === sumOf(twin));
+          if (!hit) throw new Error(`One of two same-named files was lost: ${JSON.stringify(saved.filter((f) => f.name.startsWith('twin')))}`);
+        }
+
+        console.log(`--- E2E (${label}): characters a file system may refuse are replaced, not fatal ---`);
+        await sendOneFile(sender, 'what is this?: a|b*.txt', Buffer.from('portable'));
+        await waitDelivered(5);
+        saved = await savedFiles();
+        if (!saved.some((f) => f.name === 'what is this__ a_b_.txt' && f.size === 8)) {
+          throw new Error(`Expected a cleaned-up name, got ${JSON.stringify(saved.map((f) => f.name).filter((n) => n.startsWith('what')))}`);
+        }
+
+        console.log(`--- E2E (${label}): a transfer that fails leaves no empty file behind ---`);
+        await sender.evaluate(() => {
+          let chunks = 0;
+          window.__e2eTamper = (frame) => {
+            if (frame[0] !== 0x02 && frame[0] !== 0x03) return frame;
+            chunks += 1;
+            if (chunks === 3) {
+              // In place of the third chunk the receiver gets an ABORT for this transfer.
+              const abort = new Uint8Array(9);
+              abort[0] = 0x04;
+              abort.set(frame.slice(1, 9), 1);
+              return abort;
+            }
+            return chunks < 3 ? frame : null;
+          };
+        });
+        const abortsBefore = await receiver.evaluate(() => window.__epheraE2E.recvAbortCount || 0);
+        await sendOneFile(sender, 'never-finished.bin', crypto.randomBytes(1024 * 1024));
+        await receiver.waitForFunction((n) => (window.__epheraE2E.recvAbortCount || 0) > n, abortsBefore, { timeout: 20_000 });
+        await sleep(300);
+        const leftovers = await receiver.evaluate(() => window.__epheraFakeFs.list().filter((name) => name.startsWith('never-finished')));
+        if (leftovers.length !== 0) throw new Error(`A failed transfer left a file behind: ${leftovers.join(', ')}`);
+      } finally {
+        try { await senderCtx.close(); } catch {}
+        try { await receiverCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: no overwrite, no lost twin, portable names, no leftovers ---`);
+    }
+
+    async function runConnectDeadlineScenario() {
+      const label = 'connect-deadline';
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
+      const hostCtx = await newContext();
+      const joinerCtx = await newContext();
+      // This device takes the offer and never answers it.
+      await joinerCtx.addInitScript(() => {
+        RTCPeerConnection.prototype.createAnswer = () => new Promise(() => {});
+      });
+      const host = await hostCtx.newPage();
+      const joiner = await joinerCtx.newPage();
+
+      try {
+        console.log(`--- E2E (${label}): an offer that is never answered ends at a deadline ---`);
+        await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&connectDeadlineMs=4000&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        await joiner.goto(`${appBaseUrl}/index.html?e2e=1&role=join&connectDeadlineMs=4000&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+
+        const noticeSays = (text) => {
+          const notice = document.getElementById('notice');
+          return !notice.hidden && document.getElementById('notice-title').textContent.includes(text);
+        };
+        await Promise.all([
+          host.waitForFunction(noticeSays, 'Could not connect to the other device', { timeout: 15_000 }),
+          joiner.waitForFunction(noticeSays, 'Could not connect to the other device', { timeout: 15_000 }),
+        ]);
+
+        // The host keeps its room and its invite; the device that joined is back at the start.
+        const hostState = await host.evaluate(() => ({
+          signalingConnected: window.__epheraE2E.signalingConnected,
+          link: document.getElementById('join-link').value || '',
+        }));
+        if (!hostState.signalingConnected || !hostState.link.includes(encodeURIComponent(roomId))) {
+          throw new Error(`The host lost its room at the deadline: ${JSON.stringify(hostState)}`);
+        }
+        await joiner.waitForFunction(() => window.__epheraE2E.signalingConnected === false && !document.getElementById('join-room').disabled, null, { timeout: 5_000 });
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await joinerCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: both devices were told, and the host kept its room ---`);
+    }
+
+    async function runReconnectRefusedThenRecoversScenario() {
+      const label = 'reconnect-refused';
+      // A server that allows two room operations per minute for an address, then asks
+      // for a pause. The host's reconnect runs straight into that.
+      const port = await getFreePort();
+      const strict = await startAppServer(port, {
+        MAX_ROOM_OPS_PER_IP_PER_WINDOW: '2',
+        ROOM_OPS_WINDOW_MS: '60000',
+        ROOM_OPS_COOLDOWN_MS: '2500',
+      });
+      const strictBaseUrl = `http://127.0.0.1:${port}`;
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const hostCtx = await newContext();
+      const host = await hostCtx.newPage();
+
+      try {
+        console.log(`--- E2E (${label}): the server refuses the reconnect and asks for a pause ---`);
+        await host.goto(`${strictBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`, { waitUntil: 'domcontentloaded' });
+        await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        await host.evaluate(() => window.__epheraE2E.closeSignaling());
+
+        // Join is refused (the room went with the socket), re-creating it is the third
+        // operation and is rate limited. That refusal used to leave the attempt open
+        // for good; now it ends, waits out the pause and tries again.
+        await host.waitForFunction(() => window.__epheraE2E.signalingConnected === true && window.__epheraE2E.signalingReconnects >= 1, null, { timeout: 20_000 });
+        const refused = await host.evaluate(() => Array.from(document.querySelectorAll('#activity-timeline .activity-item'))
+          .some((row) => row.textContent.includes('Signaling reconnect refused: Too many room operations')));
+        if (!refused) throw new Error('The reconnect was never refused, so this run did not exercise the case');
+        const link = await host.evaluate(() => document.getElementById('join-link').value || '');
+        if (!link.includes(encodeURIComponent(roomId))) throw new Error('The invite did not survive the refused reconnect');
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { strict.proc.kill('SIGINT'); } catch {}
+        await Promise.race([strict.exited, sleep(3000)]);
+      }
+      console.log(`--- E2E (${label}) PASS: a refused reconnect ended, waited and recovered ---`);
+    }
+
     if (REMOTE_MODE && FAST) {
       console.log('--- E2E MODE: FAST REMOTE (deployed subset) ---');
       await runScenario({
@@ -3393,6 +4337,16 @@ async function run() {
         receiverExtraQuery: 'qrScanMode=jsqr',
       });
       await runInvitePackageInvalidScenario();
+      await runFailedJoinRecoversScenario();
+      await runHostKeepsRoomAfterEarlyLeaveScenario();
+      await runDownloadModeScenario();
+      await runSlowReceiverFlowControlScenario();
+      await runHostilePeerScenario();
+      await runPlainDownloadKeepsNameScenario();
+      await runDoubleJoinScenario();
+      await runReceiveFolderNamesScenario();
+      await runConnectDeadlineScenario();
+      await runReconnectRefusedThenRecoversScenario();
       return;
     }
 
@@ -3701,6 +4655,17 @@ async function run() {
 	    await runFolderSendPolyfillScenario();
     await runLedgerClearActiveScenario();
     await runLedgerOverflowRetentionScenario();
+    await runFailedJoinRecoversScenario();
+    await runHostKeepsRoomAfterEarlyLeaveScenario();
+    await runDownloadModeScenario();
+    await runSlowReceiverFlowControlScenario();
+    await runWaitingHostSurvivesSignalingRestartScenario();
+    await runHostilePeerScenario();
+    await runPlainDownloadKeepsNameScenario();
+    await runDoubleJoinScenario();
+    await runReceiveFolderNamesScenario();
+    await runConnectDeadlineScenario();
+    await runReconnectRefusedThenRecoversScenario();
 
     await runScenario({
       label: 'gc-sessions',

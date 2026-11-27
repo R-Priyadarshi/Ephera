@@ -5,6 +5,9 @@
  * Purpose:
  * - Catch accidental introduction of persistence APIs in the browser client.
  * - Catch accidental disk write operations in the signaling/app server.
+ * - Catch anything other than readiness and capabilities being relayed through
+ *   the signaling server (file metadata must stay on the peer-to-peer channel).
+ * - Catch the dashboard deriving a passphrase key that is not bound to the connection.
  *
  * This is a lightweight guardrail, not a formal audit.
  */
@@ -63,6 +66,25 @@ function walk(dir, out) {
 
 const RULES = [
   {
+    // sendApp(type, payload) is the only way the client puts an application
+    // message on the signaling socket. The server can read whatever goes
+    // through it, so the allowed types are a closed list.
+    id: 'signaling-app-message',
+    targets: new Set(['client']),
+    re: /(?<!function )\bsendApp\((?!\s*['"](?:ready|capabilities)['"]\s*,)/g,
+    message: 'Only "ready" and "capabilities" may be sent through signaling; file metadata must stay peer-to-peer.',
+  },
+  {
+    // crypto.js keeps deriveAesGcmKey (salt = transfer id only) for the engine's own
+    // tests. It binds a key to nothing, so the dashboard must never call it: its keys
+    // come from deriveLinkSecret + deriveTransferKey (Stage 25).
+    id: 'unbound-passphrase-key',
+    targets: new Set(['client']),
+    only: /^client\/app\.js$/,
+    re: /\bderiveAesGcmKey\b/g,
+    message: 'The dashboard must derive passphrase keys from the connection (deriveLinkSecret/deriveTransferKey), not from the transfer id alone.',
+  },
+  {
     id: 'browser-persistence',
     targets: new Set(['client']),
     re: /\b(localStorage|sessionStorage|indexedDB|openDatabase|CacheStorage|serviceWorker|navigator\.serviceWorker|caches)\b/g,
@@ -82,7 +104,7 @@ const RULES = [
   },
 ];
 
-function scanFile(filePath, targetName) {
+function scanFile(filePath, targetName, relPath) {
   let text;
   try {
     text = fs.readFileSync(filePath, 'utf8');
@@ -93,6 +115,7 @@ function scanFile(filePath, targetName) {
   const hits = [];
   for (const rule of RULES) {
     if (!rule.targets.has(targetName)) continue;
+    if (rule.only && !rule.only.test(String(relPath || '').split(path.sep).join('/'))) continue;
     rule.re.lastIndex = 0;
     const m = rule.re.exec(text);
     if (!m) continue;
@@ -117,7 +140,7 @@ function main() {
       if (Array.isArray(t.ignoreRelPrefixes) && t.ignoreRelPrefixes.some((prefix) => rel.startsWith(prefix))) {
         continue;
       }
-      const hits = scanFile(filePath, t.name);
+      const hits = scanFile(filePath, t.name, rel);
       for (const h of hits) {
         findings.push({ file: rel, ...h });
       }
