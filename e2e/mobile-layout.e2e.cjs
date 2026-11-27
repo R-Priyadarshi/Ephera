@@ -10,6 +10,9 @@ const { chromium } = require('playwright-core');
 
 const ROOT = path.join(__dirname, '..');
 const VIEWPORTS = [320, 360, 390, 430, 768];
+// Tablet and laptop widths: the landing page only. Between 900 and 1279px it once squeezed
+// its cards until text overlapped, and nothing here looked at those widths.
+const LANDING_WIDE_VIEWPORTS = [900, 1024, 1180, 1280, 1440];
 const SCREENSHOTS = /^(1|true)$/i.test(process.env.E2E_MOBILE_SCREENSHOTS || '');
 
 function getFreePort() {
@@ -193,6 +196,103 @@ async function readLayout(page, mode) {
   }, mode);
 }
 
+// Text that leaves the card it sits in, or is squeezed into a sliver one word wide, is a
+// layout failure the checks above do not see: nothing overflows the page. Works on
+// geometry alone, so sections that have not faded in yet are covered too.
+async function readLandingText(page) {
+  return page.evaluate(() => {
+    const root = document.querySelector('#landing-react-root');
+    const alpha = (color) => {
+      const match = /rgba?\(([^)]+)\)/.exec(color || '');
+      if (!match) return 0;
+      const parts = match[1].split(/[ ,/]+/).filter(Boolean);
+      return parts.length >= 4 ? parseFloat(parts[3]) : 1;
+    };
+    const problems = [];
+    for (const element of root.querySelectorAll('*')) {
+      if (element.closest('svg')) continue;
+      const style = getComputedStyle(element);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const rects = [];
+      for (const node of element.childNodes) {
+        if (node.nodeType !== 3 || !node.textContent.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) if (rect.width > 0.5 && rect.height > 0.5) rects.push(rect);
+      }
+      if (rects.length === 0) continue;
+      const left = Math.min(...rects.map((rect) => rect.left));
+      const right = Math.max(...rects.map((rect) => rect.right));
+      const text = element.textContent.trim().replace(/\s+/g, ' ').slice(0, 40);
+
+      // The nearest ancestor that is drawn as a box: a border, a background or clipping.
+      let box = element.parentElement;
+      while (box && box !== root) {
+        const boxStyle = getComputedStyle(box);
+        const drawn = (parseFloat(boxStyle.borderTopWidth) > 0 && alpha(boxStyle.borderTopColor) > 0.02)
+          || alpha(boxStyle.backgroundColor) > 0.02
+          || boxStyle.backgroundImage !== 'none'
+          || boxStyle.overflowX !== 'visible';
+        if (drawn) break;
+        box = box.parentElement;
+      }
+      if (box && box !== root) {
+        const boxRect = box.getBoundingClientRect();
+        const over = Math.max(right - boxRect.right, boxRect.left - left);
+        if (over > 1.5) problems.push(`"${text}" leaves its box by ${Math.round(over)}px`);
+      }
+
+      const lines = new Set(rects.map((rect) => Math.round(rect.top))).size;
+      if (text.length >= 12 && right - left < 64 && lines >= 6) {
+        problems.push(`"${text}" is squeezed into ${Math.round(right - left)}px (${lines} lines)`);
+      }
+    }
+    return [...new Set(problems)];
+  });
+}
+
+async function runLandingOnly(browser, baseUrl, width) {
+  const context = await browser.newContext({ viewport: { width, height: 900 } });
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false });
+  });
+  const page = await context.newPage();
+  const consoleErrors = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(error.message));
+
+  try {
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await assertPreloader(page, width);
+    await page.waitForLoadState('networkidle');
+    await page.locator('#hero h1').waitFor({ state: 'visible' });
+    await page.evaluate(() => document.fonts.ready);
+    await assertVisible(page, [
+      '#hero',
+      '#pipeline',
+      '#how-to-use',
+      '#architecture',
+      '#preview',
+      '#principles',
+      '#trust',
+      '.landing-footer',
+    ], `landing ${width}px`);
+
+    // Not a touch layout: everything above applies except the 44px touch targets.
+    const report = await readLayout(page, 'landing');
+    assert.strictEqual(report.documentWidth, report.viewportWidth, `landing ${width}px: document is ${report.documentWidth}px wide`);
+    assert.deepStrictEqual(report.outOfBounds, [], `landing ${width}px: elements outside viewport`);
+    assert.deepStrictEqual(report.overlapPairs, [], `landing ${width}px: sibling collisions`);
+    assert.deepStrictEqual(await readLandingText(page), [], `landing ${width}px: text outside its card or squeezed`);
+    assert.deepStrictEqual(consoleErrors, [], `landing ${width}px: console errors`);
+    console.log(`PASS landing layout ${width}px`);
+  } finally {
+    await context.close();
+  }
+}
+
 function assertLayout(report, label) {
   assert.strictEqual(
     report.documentWidth,
@@ -329,6 +429,7 @@ async function runViewport(browser, baseUrl, width) {
       '.landing-footer',
     ], `landing ${width}px`);
     assertLayout(await readLayout(page, 'landing'), `landing ${width}px`);
+    assert.deepStrictEqual(await readLandingText(page), [], `landing ${width}px: text outside its card or squeezed`);
 
     if (SCREENSHOTS) {
       await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `landing-${width}.png`), fullPage: true });
@@ -496,6 +597,10 @@ async function run() {
       // Keep each viewport isolated so generated session credentials cannot leak between cases.
       // eslint-disable-next-line no-await-in-loop
       await runViewport(browser, `http://127.0.0.1:${port}/`, width);
+    }
+    for (const width of LANDING_WIDE_VIEWPORTS) {
+      // eslint-disable-next-line no-await-in-loop
+      await runLandingOnly(browser, `http://127.0.0.1:${port}/`, width);
     }
 
     const desktopIntroContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });

@@ -28,7 +28,7 @@
   - Pass Stage 26 resume and wake-lock regressions (`client/test/resume.test.js`, `client/test/wake-lock.test.js` + WebRTC `resume-after-drop`, `resume-after-network-loss`, `resume-many-files`, `resume-download-mode`, `resume-refused`, `resume-imposter`, `resume-other-device`, `wake-lock`)
   - Pass the zero-memory scan: `npm run scan`
   - Pass WebRTC E2E: `npm run e2e`
-  - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths)
+  - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
   - Pass the cross-browser gate when the change touches the wire protocol, crypto, flow control,
     receipts or a receive sink: `npm run e2e:cross-browser` (Chromium, Firefox and WebKit in every
     pairing, both directions, downloaded bytes compared by SHA-256)

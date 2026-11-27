@@ -40,7 +40,7 @@ export default function LandingNav({ onLaunchDashboard, scrollToSection }) {
               </div>
             </div>
 
-            <div className="landing-panel flex items-center gap-4 px-4 py-3 sm:px-5">
+            <div className="landing-panel flex items-center gap-4 px-4 py-3 sm:px-5 lg:hidden xl:flex">
               <motion.span
                 className="h-2.5 w-2.5 shrink-0 rounded-full bg-cyan-300"
                 animate={{ opacity: [0.45, 1, 0.45], scale: [1, 1.12, 1] }}

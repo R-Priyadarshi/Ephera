@@ -42,7 +42,7 @@ export default function ZeroMemoryArchitecture() {
                 ))}
 
                 <div className="relative grid gap-6 md:grid-cols-[minmax(0,1fr)_160px_minmax(0,1fr)] md:items-center xl:grid-cols-[minmax(0,1fr)_180px_minmax(0,1fr)]">
-                  <div className="landing-panel border-cyan-300/18 bg-cyan-300/[0.05] px-6 py-8 text-center sm:py-10">
+                  <div className="landing-panel border-cyan-300/18 bg-cyan-300/[0.05] px-6 py-8 text-center sm:py-10 lg:px-3 xl:px-6">
                     <p className="landing-kicker text-cyan-100/66">Sender</p>
                     <p className="mt-4 text-[clamp(1.8rem,2.4vw,2.6rem)] font-semibold tracking-[-0.05em] text-white">Device A</p>
                   </div>
@@ -56,7 +56,7 @@ export default function ZeroMemoryArchitecture() {
                     </div>
                   </div>
 
-                  <div className="landing-panel border-emerald-300/18 bg-emerald-300/[0.05] px-6 py-8 text-center sm:py-10">
+                  <div className="landing-panel border-emerald-300/18 bg-emerald-300/[0.05] px-6 py-8 text-center sm:py-10 lg:px-3 xl:px-6">
                     <p className="landing-kicker text-emerald-100/66">Receiver</p>
                     <p className="mt-4 text-[clamp(1.8rem,2.4vw,2.6rem)] font-semibold tracking-[-0.05em] text-white">Device B</p>
                   </div>

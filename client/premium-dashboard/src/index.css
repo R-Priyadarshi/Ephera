@@ -7,6 +7,12 @@
  * always-visible scene labels. That stylesheet has been replaced, so the rules
  * that actually reached the landing live here now, carried over verbatim.
  *
+ * One exception: the two-column `.grid` rule used to start at 900px. It applies to
+ * every grid without explicit columns, nested ones included, and between 900 and
+ * 1279px that squeezed cards to 80-150px, where text overlapped and ran out of them.
+ * It now starts at 1280px, where the layout was designed; below that those grids stay
+ * single-column, as they always were under 900px.
+ *
  * They are scoped to the landing and must stay ABOVE the Tailwind layers:
  * `:where()` keeps their original low specificity, so every later rule in this
  * file still overrides them exactly as it did before.
@@ -71,7 +77,7 @@ h3:where(.ephera-premium-landing *) {
   gap: 12px;
 }
 
-@media (min-width: 900px) {
+@media (min-width: 1280px) {
   .grid:where(.ephera-premium-landing *) {
     grid-template-columns: 1fr 1fr;
   }

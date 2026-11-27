@@ -27,7 +27,7 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     - `npm run e2e:perf` for heavier perf gates (100MB transfer + heap/buffer sampling).
     - `npm run e2e:soak` for optional soak gates (idle connection + extra connect/disconnect cycles).
     - `npm run e2e:fast` runs the smoke subset used on every push.
-    - `npm run e2e:mobile` runs the layout gate (landing, intro, and a full two-device session at five widths).
+    - `npm run e2e:mobile` runs the layout gate (landing, intro, and a full two-device session at five widths up to 768 px; the landing page alone at five more up to 1440 px).
     - `npm run verify` runs `test` then `e2e`.
     - `npm run perf` runs `test` then `e2e:perf`.
     - `npm run gates` runs `scan`, `perf`, then `e2e:soak` (slow, “do everything” mode).
