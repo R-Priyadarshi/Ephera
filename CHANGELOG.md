@@ -2,6 +2,24 @@
 
 ## 2026-11-28
 
+### A test that ran out of time when a tab closed abruptly
+
+- **Found by CI** on the release below: `sender-close-mid-transfer` timed out. The app was not
+  at fault and is not changed; the test's limit was shorter than the app's own patience.
+- **What happens.** A closing page says goodbye through signaling and closes its connection.
+  When the page is gone before the close gets out, the receiver has only the goodbye, and a
+  message relayed by the signaling server does not end a connection that is open between the
+  two devices. It waits for the browser: ICE reports "disconnected" after about 5 seconds, and
+  the transport gives that 10 seconds to recover. About 16 seconds in all; the test allowed
+  20, and a busy CI machine needed more. On two CPUs the page went before its close in 11
+  runs of 14.
+- **Test.** It now allows 60 seconds and accepts the goodbye and the close in either order
+  (when the close comes first the file is paused, and the goodbye ends the pause). It also
+  checks that the receiver is told the connection ended and that no row of the unfinished
+  file is left, and prints the receiver's state when it fails. With the goodbye removed in a
+  scratch copy it still fails, because the receiver is then left reconnecting.
+- The wait itself is listed under "Known Limits" in `RELEASE_READINESS.md`.
+
 ### A file the receiver was still writing when the link dropped
 
 - **Found by a failed CI run** on a commit that changed only a text file: the twelve-file resume

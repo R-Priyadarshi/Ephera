@@ -1480,18 +1480,44 @@ async function run() {
         try { await senderCtx.close(); } catch {}
 
         console.log(`--- E2E (${label}): waiting for receiver abort ---`);
-        await receiver.waitForFunction(
-          () => window.__epheraE2E && (window.__epheraE2E.recvAbortCount >= 1 || window.__epheraE2E.error),
-          null,
-          { timeout: 20_000 }
-        );
+        // A closing page says goodbye through signaling and closes its connection. The
+        // receiver can see the two in either order, or the goodbye alone:
+        // - goodbye, then the close: the receive loop is aborted at once;
+        // - goodbye, no close (the page was gone before it got out): the browser reports
+        //   ICE "disconnected" after about 5 s and the transport gives that 10 s to
+        //   recover, so about 16 s, and more on a busy machine;
+        // - the close, then goodbye: the file is paused as for a dropped link, and the
+        //   goodbye ends the pause.
+        try {
+          await receiver.waitForFunction(() => {
+            const s = window.__epheraE2E;
+            if (!s) return false;
+            if (s.recvAbortCount >= 1 || s.error) return true;
+            return (s.inboundPartialsKept || 0) >= 1 && s.linkRecoveryActive === false && s.transportOpen === false;
+          }, null, { timeout: 60_000 });
+        } catch (err) {
+          console.error(`--- E2E (${label}): receiver state: ${JSON.stringify(await describePageState(receiver))} ---`);
+          throw err;
+        }
 
         const receiverState = await receiver.evaluate(() => window.__epheraE2E);
         if (receiverState.recvDoneCount !== 0) {
           throw new Error(`Expected recvDoneCount=0, got ${receiverState.recvDoneCount}`);
         }
-        if (receiverState.recvAbortCount < 1) {
+        const pausedFirst = receiverState.recvAbortCount < 1 && (receiverState.inboundPartialsKept || 0) >= 1;
+        if (!pausedFirst && receiverState.recvAbortCount < 1) {
           throw new Error(`Expected recvAbortCount>=1, got ${receiverState.recvAbortCount}`);
+        }
+        if (receiverState.notice !== 'The connection to the other device ended') {
+          throw new Error(`Expected the receiver to be told the connection ended, got "${receiverState.notice}"`);
+        }
+        // Whichever way it ended, no row of the unfinished file is left on screen.
+        const rowsLeft = await receiver.evaluate(() => document.querySelectorAll('#transfers > *').length);
+        if (rowsLeft !== 0) {
+          throw new Error(`Expected no transfer row after the session ended, got ${rowsLeft}`);
+        }
+        if (process.env.E2E_VERBOSE_CLOSE) {
+          console.log(`--- E2E (${label}): ended via ${pausedFirst ? 'pause, then goodbye' : 'abort'} ---`);
         }
 
         console.log(`--- E2E (${label}) PASS: receiver aborted and did not hang ---`);
