@@ -158,6 +158,24 @@ class MemoryDownloadSink {
     };
   }
 
+  /**
+   * Keep only the first `length` bytes. A transfer resumed after a dropped connection
+   * re-sends everything after the last point the sender knows was stored, which can be
+   * a little before what arrived here.
+   */
+  truncate(length) {
+    if (this.closed) throw new Error('Download sink is closed');
+    if (!Number.isSafeInteger(length) || length < 0 || length > this.bytes) {
+      throw new Error('Cannot keep more than was received');
+    }
+    if (length === this.bytes) return;
+    this._flush();
+    const whole = new Blob(this.parts);
+    this.parts = length > 0 ? [whole.slice(0, length)] : [];
+    this.budget.release(this.bytes - length);
+    this.bytes = length;
+  }
+
   /** Drop everything collected so far and give the bytes back to the budget. */
   abort() {
     if (this.closed) return;

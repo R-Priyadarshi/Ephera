@@ -27,10 +27,14 @@ export const DEFAULT_FEATURES = Object.freeze([
   // Passphrase keys are bound to the connection and the direction, a transfer id is
   // accepted once, and an encrypted transfer must state its size (Stage 25).
   'link-binding-v1',
+  // A transfer cut off by a dropped connection continues where it stopped (Stage 26).
+  // Optional: with a peer that does not advertise it, an interrupted file is sent again.
+  'resume-v1',
 ]);
 
 export const FEATURE_FLOW_CONTROL = 'flow-v1';
 export const FEATURE_LINK_BINDING = 'link-binding-v1';
+export const FEATURE_RESUME = 'resume-v1';
 
 export function peerSupportsFeature(peerCaps, feature) {
   const caps = sanitizeCapabilities(peerCaps);

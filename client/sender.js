@@ -145,6 +145,13 @@ function sanitizeMeta(value) {
     if (p && p !== '.' && p !== '..') out.path = p.slice(0, 768);
   }
 
+  // Stage 26: which file this is, and where a resumed transfer starts (client/resume.js).
+  if (typeof value.fid === 'string' && /^[0-9a-f]{32}$/.test(value.fid)) out.fid = value.fid;
+  if (Number.isSafeInteger(value.off) && value.off >= 0 && Number.isSafeInteger(value.total) && value.total >= 0) {
+    out.off = value.off;
+    out.total = value.total;
+  }
+
   if (!out.name && !out.type && !Number.isFinite(out.size) && !out.path) return null;
   return out;
 }
@@ -209,6 +216,14 @@ class EpheraSender {
     this._ackedChunks = 0;
     this._ackWaiter = null;
 
+    // Stage 26: plaintext bytes the receiver has confirmed storing, from its ACKs. Kept
+    // after the sender is destroyed: it is where a resumed transfer starts. Only the
+    // sizes of chunks still waiting for an ACK are held (at most one flow window).
+    this._unackedChunkBytes = [];
+    this.ackedBytes = 0;
+    // Set when the transport closed under this transfer (not a cancel or a refusal).
+    this.linkLost = false;
+
     // Stage 6: optional app-layer encryption (passphrase-derived)
     this.passphrase = sanitizePassphrase(passphrase);
     this.kdfIterations = Number.isFinite(kdfIterations) ? Math.max(10_000, Math.floor(kdfIterations)) : null;
@@ -249,6 +264,8 @@ class EpheraSender {
     this.transferId = generateTransferId();
     this.chunkIndex = 0;
     this._ackedChunks = 0;
+    this._unackedChunkBytes = [];
+    this.ackedBytes = 0;
     this.completed = false;
 
     // Serialize metadata once per transfer (small, bounded).
@@ -262,6 +279,8 @@ class EpheraSender {
           ...(m.type ? { type: m.type } : null),
           ...(Number.isFinite(m.size) ? { size: m.size } : null),
           ...(m.path ? { path: m.path } : null),
+          ...(m.fid ? { fid: m.fid } : null),
+          ...(Number.isSafeInteger(m.off) ? { off: m.off, total: m.total } : null),
         });
       } catch {}
 
@@ -318,6 +337,9 @@ class EpheraSender {
     const next = Math.min(ackedChunks, this.chunkIndex);
     if (next <= this._ackedChunks) return;
 
+    for (let i = this._ackedChunks; i < next; i++) {
+      this.ackedBytes += this._unackedChunkBytes.shift() || 0;
+    }
     this._ackedChunks = next;
     this._wakeAckWaiter();
   }
@@ -376,10 +398,11 @@ class EpheraSender {
     this.stream = null;
     this._inputReader = null;
 
-    // Clear protocol state
+    // Clear protocol state (ackedBytes and linkLost stay readable: see the constructor)
     this.transferId = null;
     this.chunkIndex = 0;
     this._ackedChunks = 0;
+    this._unackedChunkBytes = [];
     this.completed = false;
 
     // Clear crypto state
@@ -521,6 +544,7 @@ class EpheraSender {
 
           controller.enqueue(encodeChunk(transferId, idx, payload));
           self.chunkIndex++;
+          if (self._flowWindow > 0) self._unackedChunkBytes.push(slice.byteLength);
 
           pendingOffset = end;
           if (pendingOffset >= pending.byteLength) {
@@ -588,6 +612,7 @@ class EpheraSender {
 
         controller.enqueue(encodeChunk(transferId, idx, payload));
         self.chunkIndex++;
+        if (self._flowWindow > 0) self._unackedChunkBytes.push(slice.byteLength);
 
         pendingOffset = end;
         if (pendingOffset >= pending.byteLength) {
@@ -614,11 +639,13 @@ class EpheraSender {
 
   // Transport close = implicit abort
   _handleClose() {
+    if (!this.destroyed) this.linkLost = true;
     this.destroy();
   }
 
   // Transport error = implicit abort
   _handleError() {
+    if (!this.destroyed) this.linkLost = true;
     this.destroy();
   }
 

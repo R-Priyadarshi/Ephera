@@ -17,6 +17,8 @@ import { runDownloadSinkTest } from './download-sink.test.js';
 import { runHandshakeDomainTest } from './handshake-domain.test.js';
 import { runCapabilitiesNegotiationTest } from './capabilities.negotiation.test.js';
 import { runLinkBindingTest } from './link-binding.test.js';
+import { runResumeTest } from './resume.test.js';
+import { runWakeLockTest } from './wake-lock.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -40,6 +42,8 @@ async function main() {
   await runFlowControlTest();
   await runDownloadSinkTest();
   await runLinkBindingTest();
+  await runResumeTest();
+  await runWakeLockTest();
 }
 
 main().catch((err) => {
