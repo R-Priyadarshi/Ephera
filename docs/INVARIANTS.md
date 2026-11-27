@@ -180,7 +180,8 @@
     never be swallowed
   - Non-binary DataChannel messages must be ignored
   - The dashboard must send at most a fixed number of files at once and queue the rest; nothing
-    queued for one connection may be sent on the next
+    queued for one connection may be sent on the next, except to continue with the same device
+    after a dropped connection (Stage 26)
 
 - Receive Target Safety (Stage 25):
   - The output name is chosen only after the sender's metadata had its chance to arrive (first CHUNK or END)
@@ -204,5 +205,23 @@
   - A connection attempt without an open channel must end at a deadline, with the room kept for the host
   - Files staged for one session must not survive `cleanup()`
   - Relay settings in invite links must travel in the URL fragment
+
+- Dropped Connections And Resume (Stage 26):
+  - A peer link that closes must not end the session: the room is kept and the connection is
+    offered again, for a bounded time (`LINK_RECOVERY_MS`); after that the session ends
+  - A device that leaves on purpose must say so, and the other device must end without waiting
+  - Everything needed to continue a transfer must live in the tab's memory only, be bounded in
+    number, and be released after a fixed time (`RESUME_HOLD_MS`), by `cleanup()`, and on unload
+  - A transfer may continue only on a connection that passed every check a new transfer needs,
+    and only to the device it was sent to (the per-session marker in `ready`)
+  - The sender must continue from bytes the receiver confirmed, never from bytes it only sent
+  - The receiver must never accept an offset beyond what it has written, or a different total for
+    the same file id; an offset it cannot honour is refused and nothing partial is kept
+  - A continued transfer is a new transfer: new transfer id, new key, its own receipt
+  - A file completed before the drop must be confirmed again, never saved twice
+
+- Screen Wake Lock (Stage 26):
+  - The lock may be held only while a transfer runs or waits to continue
+  - A browser without the API, or one that refuses it, must behave exactly as before
 
 If a behavior is not listed here, it is forbidden.

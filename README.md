@@ -59,6 +59,8 @@ Notes:
 - Invite links include `autojoin=1`, so the second device joins immediately; receiving still requires an explicit choice.
 - QR pairing renders the code locally and scans with `BarcodeDetector` when available, with a bundled `jsQR` fallback.
 - If the other device drops out before connecting, or the link to the server blips, the host keeps its room and the invite keeps working.
+- If the connection drops in the middle of a transfer, both devices reconnect in the same room and the file continues from where it stopped. This lasts as long as both pages stay open; nothing is stored to make it work.
+- While a file is moving, the page asks the browser to keep the screen on, so a phone does not lock mid-transfer.
 - Legacy secret links that used query params are still accepted, then stripped immediately.
 
 ## Run (Single Port / Deploy)

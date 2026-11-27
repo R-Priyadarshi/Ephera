@@ -71,7 +71,12 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
   - Stage 23 download mode: `DownloadBudget` and `MemoryDownloadSink`. The only place received bytes
     are held, and only when the receiver chose it. Bounded, RAM-only, released on teardown.
 - `client/invite-package.js`, `client/invite-qr.js`
-  - Parse a pasted invite (text, JSON or link) and build the QR payload.
+  - Parse a pasted invite (text, JSON or link) and build the QR payload (a plain join link).
+- `client/resume.js`
+  - Stage 26: the rules for continuing a transfer after a dropped connection (file ids, the
+    resume fields in META, what the receiver accepts, how long anything is kept). No state of its own.
+- `client/wake-lock.js`
+  - Stage 26: `TransferWakeLock`, which keeps the screen on while a transfer runs.
 - `client/vendor/`
   - `qrcode-generator.js` and `jsQR.js`, vendored so QR works offline and under the CSP.
 - `client/app.js`
@@ -199,6 +204,13 @@ All tests here run against the real engine stack using loopback transports (fast
 - `client/test/link-binding.test.js`
   - Stage 25: echoed and replayed frames do not open; a transfer ID is accepted once; a sender
     without a key sends nothing; tiny chunks cannot pile up; an invalid frame is reported.
+- `client/test/resume.test.js`
+  - Stage 26: resume metadata and the receiver's decisions; the sender counts confirmed bytes and
+    tells a lost link from a cancel; a file cut off mid-way continues on a new link under a new
+    key and comes out byte-identical.
+- `client/test/wake-lock.test.js`
+  - Stage 26: the screen lock is requested only during transfers, re-requested when the page is
+    visible again, and its absence or refusal changes nothing.
 
 ## `server/` (Stateless Signaling)
 

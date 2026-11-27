@@ -278,6 +278,7 @@ passphrase.
 | Discard receive | — | Chunk verified, then released |
 | **Download receive** (`MemoryDownloadSink`) | Blob owned by the tab | **Whole file**, until removed, session end, or unload |
 | `app.js` | File reference | Released after the stream is taken |
+| **Interrupted transfers** (Stage 26, see 3.5) | Sender: the file reference and an offset. Receiver: the half-received file, still open | Until continued, discarded, 10 minutes, or session end |
 
 ### 3.2 Download mode is the exception
 
@@ -312,8 +313,34 @@ management; Ephera cannot read it back and does not create it deliberately.
 
 **Session state:**
 - `cleanup()` clears the passphrase, the join key, the receive folder handle, held downloads,
-  recovery timers and every per-peer flag
+  recovery timers, everything kept for paused transfers, and every per-peer flag
 - The activity list and transfer log are RAM-only, capped, and gone with the tab
+
+### 3.5 Interrupted transfers (Stage 26)
+
+When the connection drops mid-transfer, both devices keep what is needed to continue once the same
+two devices are connected again in the same room. Its limits:
+
+- RAM only, like everything else: nothing about a paused transfer is written to browser storage.
+  In folder mode the half-received file is the unfinished file in the folder the receiver chose;
+  it is removed again if the transfer is not completed
+- bounded: at most 64 half-received files, download mode inside its byte budget, and every entry
+  released after 10 minutes, on leaving the room, and on page unload
+- the sender keeps the `File` reference the person gave it, not a copy of its bytes
+
+What a peer can and cannot do with it:
+
+| The other device… | Result |
+|-------------------|--------|
+| acknowledges more than it stored | The sender's count is clamped to what it sent. A receiver that over-reports only gets an offset it then has to refuse itself |
+| names an offset beyond what the receiver holds, or another total for the same file | Refused (`cannot_resume`); the kept half is dropped. A gap is never accepted |
+| names a file id the receiver does not hold | Treated as a new file from offset 0, or refused if it claims an offset |
+| is a different device that joined the room while the first was away | Sent nothing. A transfer continues only to the device whose per-session marker it was sent to |
+| does not know the passphrase | Cannot pass the proof on the new connection, so nothing continues; continued data would be under a key it cannot derive anyway |
+| replays frames from before the drop | They do not open: the new connection has new nonces, so new keys (Stage 25) |
+
+The marker that tells devices apart travels through the signaling server. It does not protect
+against a malicious signaling server, which plain mode already has to trust (1.3).
 
 ### 3.4 Why Recovery is Impossible
 
@@ -335,14 +362,17 @@ requires physical access or kernel-level compromise — outside Ephera's threat 
 **Behavior:**
 - ICE reports `disconnected` or `failed`; the initiator attempts an ICE restart if signaling is up
 - If the path does not recover within the grace window, the transport is torn down
-- Every active transfer is aborted on both sides; the person is told a transfer was interrupted
+- Both devices keep the room and say "Connection lost. Reconnecting…". The device that made the
+  room offers a new connection, for up to 2 minutes (Stage 26)
 
 **Data state:**
-- Sender: stream cancelled, no retry
-- Receiver: stream errored; a partial file is aborted, never reported as received.
-  A partially collected download is dropped and its memory returned
+- Sender: stream cancelled; the file reference and the offset the receiver confirmed are kept
+- Receiver: stream errored; the half-received file stays open, unfinished and never reported as
+  received. A partially collected download stays inside the download budget
 
-**Recovery:** None for the transfer — connect again and send the file from the start
+**Recovery:** Once the same two devices are connected again and verified, each interrupted file
+continues from the confirmed offset (3.5). If the connection is not back in 2 minutes, or the
+other device left on purpose, the session ends and nothing partial is kept
 
 ---
 
@@ -367,10 +397,12 @@ requires physical access or kernel-level compromise — outside Ephera's threat 
 
 **Behavior:**
 - If a transfer is running, the browser asks for confirmation first
-- `pagehide` runs `cleanup()`; all connections close
+- `pagehide` tells the other device this one is leaving, then runs `cleanup()`; all connections
+  close and anything held for a paused transfer is released
 - A reloaded page starts with fresh state
 
-**Recovery:** Impossible — no session persistence
+**Recovery:** Impossible — no session persistence. The other device ends its session at once
+instead of waiting for a reconnect
 
 ---
 
@@ -379,9 +411,13 @@ requires physical access or kernel-level compromise — outside Ephera's threat 
 **Behavior:**
 - Browser may freeze the tab; WebSocket and WebRTC connections may close
 - With flow control, a frozen receiver simply stops acknowledging and the sender waits at its window
+- While a transfer runs, the page holds a screen wake lock where the browser offers one, so a
+  phone does not lock its screen mid-transfer (Stage 26). The browser may still suspend a page
+  that is put in the background
 
-**Recovery:** If the channel survived, the transfer continues when the tab resumes. If it did not,
-the session ends and must be started again
+**Recovery:** If the channel survived, the transfer continues when the tab resumes. If it did not
+and the page is back within 2 minutes, the devices reconnect and the transfer continues (4.1).
+Otherwise the session ends and must be started again
 
 ---
 
@@ -426,6 +462,7 @@ make it possible
 | Deterministic cleanup | Explicit `destroy()` / `cleanup()` paths; no lazy teardown |
 | Ephemeral rooms | Waiting-room TTL enforced (0-1 peer); auto-destroy when empty |
 | Honest delivery state | "Delivered" only after the receiver's receipt; a partial file is never reported as received |
+| A paused transfer continues only to the same device | Per-session marker checked on the new connection, after the checks every transfer needs (Stage 26) |
 
 ### 5.2 What Ephera Does NOT Guarantee
 
@@ -438,9 +475,9 @@ make it possible
 | Protection against physical memory forensics | Requires OS/hardware-level protection |
 | Secrecy against an active MITM in plain mode | Without a passphrase, a malicious signaling server could interpose |
 | Strength of a weak hand-typed passphrase | Key stretching slows guessing; it does not prevent it |
-| Connectivity on every network | Strict NATs and firewalls need a TURN relay; none is configured on the public site |
-| Guaranteed delivery | No retries; failures abandon the transfer |
-| Resume/retry of failed transfers | By design — no state to resume from |
+| Connectivity on every network | Strict NATs and firewalls need a TURN relay; the public site's relay has a small monthly quota |
+| Guaranteed delivery | A dropped connection is retried for 2 minutes; after that the transfer is abandoned |
+| Resume after a reload, a closed tab, or more than 10 minutes | What a paused transfer needs lives in the tab's memory only |
 | Constant memory in download mode | The file is held (bounded) until it can be handed to the browser |
 
 ---

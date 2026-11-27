@@ -1,5 +1,34 @@
 # Changelog
 
+## 2026-11-28
+
+### Transfers survive a locked screen and a dropped connection (Stage 26)
+
+- **The screen stays on while a file is moving.** A phone that locked its screen mid-transfer
+  suspended the page and the transfer died. The page now asks the browser for a screen wake lock
+  while a transfer runs or waits to continue, and gives it back afterwards. Browsers without the
+  feature behave as before.
+- **A dropped connection no longer ends the session.** Both devices keep the room, say
+  "Connection lost. Reconnecting…", and connect again by themselves for up to two minutes, also
+  when the link to the server went down at the same moment (a phone changing networks). A device
+  that leaves on purpose says so, and the other one ends at once instead of waiting.
+- **An interrupted file continues from where it stopped** instead of starting again. The sender
+  continues from what the receiver confirmed it had stored; the receiver keeps the half-received
+  file open in the tab and writes on. A continued transfer is a new transfer with its own key,
+  and the file is still only kept if every byte arrived. Nothing is written to browser storage:
+  it works as long as both pages stay open, for up to ten minutes per file.
+- **Only the same device gets the rest.** If someone else opens the room link while the first
+  device is away, nothing that was paused is sent to them; the sender is told, and can send again
+  on purpose. With a passphrase, the new connection has to prove it first, as always.
+- A paused file shows where it stopped and can be cancelled (sender) or discarded (receiver).
+  Closing the page with a paused transfer asks first, like closing it mid-transfer.
+- Tests: `resume.test.js`, `wake-lock.test.js`, and eight browser scenarios, among them a file cut
+  off twice and compared by SHA-256, each device in turn losing its whole network, twelve files
+  interrupted at different stages, a receiver that discarded its half, and two stand-in devices
+  that must receive nothing. Each safeguard was removed in a scratch copy to confirm its test
+  fails without it.
+- Details: `docs/ARCHITECTURE_FREEZE_STAGE_26.0.md`.
+
 ## 2026-11-27
 
 ### Invite QR opens with any phone camera
