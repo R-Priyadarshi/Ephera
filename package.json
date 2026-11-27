@@ -1,6 +1,7 @@
 {
   "name": "ephera",
   "private": true,
+  "license": "UNLICENSED",
   "devDependencies": {
     "playwright": "^1.55.0",
     "playwright-core": "^1.55.0"

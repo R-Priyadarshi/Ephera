@@ -1,0 +1,33 @@
+Ephera
+Copyright (c) 2025-2026 R Priyadarshi
+All rights reserved.
+
+Ephera is proprietary software. It is not open source, and no license to it is granted.
+
+What you may do
+
+  - Use the official site, https://ephera.onrender.com, to send and receive files.
+  - Read this source code where the author has published it.
+
+What needs the author's written permission
+
+  - Copying, modifying or redistributing this software or any part of it.
+  - Hosting or running it, or anything derived from it, as a website, an app or a service.
+  - Using its code, design, text or graphics in another project or product.
+  - Selling, sublicensing or renting it.
+
+Where this repository is public on GitHub, GitHub's Terms of Service allow other GitHub users
+to view it and to fork it on GitHub. Nothing in this file grants any right beyond that.
+
+To ask for permission, contact the author through https://github.com/R-Priyadarshi.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Third-party software
+
+A few components in this repository were written by others. They are not covered by the notice
+above and remain under their own licenses. See THIRD_PARTY_NOTICES.md.

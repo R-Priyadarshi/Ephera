@@ -2,6 +2,14 @@
 
 ## 2026-11-28
 
+### License
+
+- The project now states its terms: all rights reserved, not open source (`LICENSE`). The
+  server's `package.json` still carried npm's default `ISC` tag, which said the opposite; every
+  `package.json` now says `UNLICENSED`.
+- `THIRD_PARTY_NOTICES.md` lists the components written by others that ship in the repository
+  (two QR libraries, and React and Framer Motion inside the landing page) with their licenses.
+
 ### Transfers survive a locked screen and a dropped connection (Stage 26)
 
 - **The screen stays on while a file is moving.** A phone that locked its screen mid-transfer

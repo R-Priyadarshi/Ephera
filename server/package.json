@@ -1,14 +1,15 @@
 {
   "name": "server",
   "version": "1.0.0",
-  "description": "## Purpose",
+  "private": true,
+  "description": "Ephera signaling and app server",
   "main": "index.js",
   "scripts": {
     "test": "node test/run-all.js"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "author": "R Priyadarshi",
+  "license": "UNLICENSED",
   "dependencies": {
     "ws": "^8.21.3"
   }

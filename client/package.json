@@ -1,6 +1,7 @@
 {
   "name": "ephera-client",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module"
 }
 

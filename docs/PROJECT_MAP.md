@@ -38,6 +38,10 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
   - Dependency lock for the root package.
 - `README.md`
   - “How to run” and “how to test” entry point.
+- `LICENSE`
+  - All rights reserved. Ephera is not open source.
+- `THIRD_PARTY_NOTICES.md`
+  - The components written by others that ship in the repository, with their licenses.
 - `ZERO_MEMORY_MANIFESTO.md`
   - Non-negotiable constraints (no persistence, no logs, no recovery).
 - `THREAT_MODEL.md`

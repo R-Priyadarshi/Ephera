@@ -326,3 +326,9 @@ npm run perf
 ```
 
 Manual memory verification in Chrome DevTools is still recommended before release (see `PERFORMANCE_HARDENING_CHECKLIST.md`).
+
+## License
+
+Ephera is **not open source**. Copyright © 2025–2026 R Priyadarshi, all rights reserved.
+
+The code may be read. Copying it, reusing any part of it, or running it as another site or service needs written permission; see `LICENSE`. The few components written by others that ship in this repository keep their own licenses, listed in `THIRD_PARTY_NOTICES.md`.
