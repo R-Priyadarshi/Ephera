@@ -7,11 +7,12 @@ Previous checkpoint: 2026-03-09 (backend only)
 ## Summary
 
 Status: **LIVE.** Deployed to `https://ephera.onrender.com` on 2026-11-27; Stage 26 (resume
-and the screen wake lock) followed on 2026-11-28.
+and the screen wake lock) followed on 2026-11-28, and a correction to the landing page's hero
+later the same day.
 
 Everything below describes the code in this repository, which is what the public site now
-serves: after the Stage 26 deploy the client files it serves were compared with this repository
-byte for byte, and the smoke test passed against it. The version replaced on 2026-11-27 could be
+serves: after each of the two deploys on 2026-11-28 the client files it serves were compared
+with this repository byte for byte, and the smoke test passed against it. The version replaced on 2026-11-27 could be
 stopped by a single malformed request or WebSocket frame (see the first two items below).
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
@@ -68,6 +69,11 @@ before its first byte left an "aborted" row behind.
 Linux, Chrome 149. Node 22.22 unless noted. All on the final Stage 26 code, except the two rows
 that say otherwise.
 
+The landing page correction that followed changed only the landing bundle and its source. After
+it the scan, `npm test`, the fast E2E and the layout gate were run again, GitHub `CI` (which
+includes the full E2E and the relay gate) passed on that commit, and the smoke test passed
+against the live site. Performance, soak and cross-browser were not repeated for it.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -123,8 +129,9 @@ Also checked, outside the gates:
 
 ## Still To Do
 
-Done on 2026-11-27 and again for Stage 26 on 2026-11-28: `main` pushed and deployed by Render,
-the `CI` workflow green on the deployed code, and the smoke test run against the live site.
+Done on 2026-11-27, again for Stage 26 on 2026-11-28 and again for the landing page correction
+that day: `main` pushed and deployed by Render, the `CI` workflow green on the deployed code,
+and the smoke test run against the live site.
 
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
