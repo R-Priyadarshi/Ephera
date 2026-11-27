@@ -1,7 +1,9 @@
 const assert = require('assert');
+const crypto = require('crypto');
+const net = require('net');
 const WebSocket = require('ws');
 
-const { createSignalingServer } = require('../signaling');
+const { createSignalingServer, getClientIp, parseTrustedProxyHops } = require('../signaling');
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -1134,6 +1136,301 @@ async function testMaxRoomsRejectsCreateWhenServerBusy() {
   });
 }
 
+/**
+ * A WebSocket client that does only what a test tells it to: it completes the HTTP upgrade
+ * and then never answers a close frame, a ping, or anything else.
+ */
+function rawUpgrade(url, headers = {}) {
+  const target = new URL(url);
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: target.hostname, port: Number(target.port) });
+    socket.on('error', () => {});
+    socket.once('error', reject);
+
+    let head = '';
+    const onData = (chunk) => {
+      head += chunk.toString('latin1');
+      if (!head.includes('\r\n\r\n')) return;
+      socket.off('data', onData);
+      socket.on('data', () => {});
+      resolve({ socket, statusLine: head.split('\r\n')[0] });
+    };
+    socket.on('data', onData);
+
+    socket.once('connect', () => {
+      socket.write([
+        'GET / HTTP/1.1',
+        `Host: ${target.host}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}`,
+        'Sec-WebSocket-Version: 13',
+        ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+        '',
+        '',
+      ].join('\r\n'));
+    });
+  });
+}
+
+function maskedFrame(opcode, payload = '') {
+  const data = Buffer.from(payload);
+  assert.ok(data.length < 126, 'maskedFrame only builds short frames');
+  const mask = crypto.randomBytes(4);
+  const frame = Buffer.alloc(6 + data.length);
+  frame[0] = 0x80 | opcode;
+  frame[1] = 0x80 | data.length;
+  mask.copy(frame, 2);
+  for (let i = 0; i < data.length; i++) frame[6 + i] = data[i] ^ mask[i % 4];
+  return frame;
+}
+
+function waitForRawClose(socket) {
+  return new Promise((resolve) => {
+    if (socket.destroyed) return resolve();
+    socket.once('close', () => resolve());
+  });
+}
+
+async function testRefusedSocketCannotCrashServer() {
+  // A refused connection is still a WebSocket until it closes. One frame with a reserved
+  // opcode used to raise an unhandled 'error' event on it and stop the whole process.
+  const cases = [
+    { label: 'origin', opts: { enforceSameOrigin: true }, occupy: 0, headers: { Origin: 'http://evil.example' } },
+    { label: 'address-cap', opts: { maxConnectionsPerIp: 1 }, occupy: 1, headers: {} },
+    { label: 'global-cap', opts: { maxConnections: 1 }, occupy: 1, headers: {} },
+  ];
+
+  for (const c of cases) {
+    await withServer(c.opts, async ({ url }) => {
+      const sameOrigin = { headers: { Origin: `http://${new URL(url).host}` } };
+      const held = [];
+      for (let i = 0; i < c.occupy; i++) held.push(await openClientWithOptions(url, sameOrigin));
+
+      let uncaught = null;
+      const onUncaught = (err) => { uncaught = err; };
+      process.on('uncaughtException', onUncaught);
+      try {
+        const { socket, statusLine } = await withTimeout(rawUpgrade(url, c.headers), 2000, `${c.label}: upgrade`);
+        assert.ok(statusLine.includes(' 101 '), `${c.label}: expected an upgrade, got "${statusLine}"`);
+
+        socket.write(maskedFrame(0x3, 'x'));
+        await sleep(150);
+        assert.strictEqual(uncaught, null, `${c.label}: a refused socket raised "${uncaught && uncaught.message}"`);
+
+        // The server drops the connection itself; this client never answered the close frame.
+        await withTimeout(waitForRawClose(socket), 2500, `${c.label}: refused socket was not dropped`);
+      } finally {
+        process.off('uncaughtException', onUncaught);
+      }
+
+      for (const ws of held) {
+        try { ws.close(); } catch {}
+        await withTimeout(waitForClose(ws), 1000, `${c.label}: close held`);
+      }
+
+      const ok = await openClientWithOptions(url, sameOrigin);
+      await createRoom(ok, `room-after-refusal-${c.label}`, `${c.label}: create after refusal`);
+      try { ok.close(); } catch {}
+      await withTimeout(waitForClose(ok), 1000, `${c.label}: close ok`);
+    });
+  }
+}
+
+async function testRefusedSocketsDoNotUseUpCapacity() {
+  await withServer({ maxConnections: 4, maxConnectionsPerIp: 2, trustProxy: true }, async ({ server, url }) => {
+    const fromA = { 'X-Forwarded-For': '203.0.113.1' };
+    const fromB = { 'X-Forwarded-For': '203.0.113.2' };
+    const a1 = await openClientWithOptions(url, { headers: fromA });
+    const a2 = await openClientWithOptions(url, { headers: fromA });
+
+    // Address A keeps knocking. Every attempt is refused and never answers the close frame.
+    const refused = [];
+    for (let i = 0; i < 8; i++) {
+      const { socket } = await withTimeout(rawUpgrade(url, fromA), 2000, 'refused upgrade');
+      refused.push(socket);
+    }
+
+    // Another address still gets in: refused sockets are not counted as connections.
+    const b = await openClientWithOptions(url, { headers: fromB });
+    await createRoom(b, 'room-capacity', 'create while refused sockets linger');
+
+    // And the server drops them rather than waiting for the client to do it.
+    await withTimeout(Promise.all(refused.map(waitForRawClose)), 2500, 'refused sockets were not dropped');
+    await sleep(50);
+    assert.strictEqual(server.wss.clients.size, 3);
+
+    for (const ws of [a1, a2, b]) {
+      try { ws.close(); } catch {}
+      await withTimeout(waitForClose(ws), 1000, 'close capacity client');
+    }
+  });
+}
+
+async function testKickedSocketIsDroppedAndFreesItsSeat() {
+  await withServer({ maxMessagesPerWindow: 5, messageRateWindowMs: 5000 }, async ({ url }) => {
+    const roomJoinKey = makeRoomJoinKey('kick');
+    const host = await openClient(url);
+    await createRoom(host, 'room-kick', 'kick create', roomJoinKey);
+
+    const join = JSON.stringify({ type: 'join-room', roomId: 'room-kick', roomJoinKey });
+    const { socket } = await withTimeout(rawUpgrade(url), 2000, 'kick upgrade');
+
+    const peerJoinedP = nextJsonMessage(host);
+    socket.write(maskedFrame(0x1, join));
+    const peerJoined = await withTimeout(peerJoinedP, 1000, 'kick peer-joined');
+    assert.strictEqual(peerJoined.type, 'peer-joined');
+
+    // Flood past the per-socket budget, and never answer the close frame that follows.
+    const peerLeftP = nextJsonMessage(host);
+    for (let i = 0; i < 12; i++) socket.write(maskedFrame(0x1, '{"type":"x"}'));
+    const peerLeft = await withTimeout(peerLeftP, 1000, 'kick peer-left');
+    assert.strictEqual(peerLeft.type, 'peer-left');
+    await withTimeout(waitForRawClose(socket), 2500, 'kicked socket was not dropped');
+
+    // The seat is free again.
+    const next = await openClient(url);
+    next.send(join);
+    const joined = await withTimeout(nextJsonMessage(next), 1000, 'join after kick');
+    assert.strictEqual(joined.type, 'room-joined');
+
+    for (const ws of [host, next]) {
+      try { ws.close(); } catch {}
+      await withTimeout(waitForClose(ws), 1000, 'close kick client');
+    }
+  });
+}
+
+async function testAddressBudgetSparesLightSockets() {
+  await withServer({
+    maxMessagesPerWindow: 1000,
+    maxMessagesPerIpPerWindow: 40,
+    messageRateWindowMs: 5000,
+  }, async ({ url }) => {
+    const light = await openClient(url);
+    const heavyA = await openClient(url);
+    const heavyB = await openClient(url);
+
+    // Two sockets use up almost the whole budget of the address they share with `light`...
+    for (let i = 0; i < 19; i++) {
+      heavyA.send('{"type":"x"}');
+      heavyB.send('{"type":"x"}');
+    }
+    await sleep(100);
+
+    // ...and one of them goes over it.
+    const heavyClosedP = waitForClose(heavyA);
+    for (let i = 0; i < 6; i++) {
+      try { heavyA.send('{"type":"x"}'); } catch {}
+    }
+    const heavyClosed = await withTimeout(heavyClosedP, 2000, 'heavy socket was not closed');
+    assert.ok(heavyClosed.code === 1008 || heavyClosed.code === 1006);
+
+    // The address is over budget now. A socket that sent next to nothing is not punished.
+    await createRoom(light, 'room-fair-share', 'light socket create over budget');
+    assert.strictEqual(light.readyState, WebSocket.OPEN);
+
+    for (const ws of [light, heavyB]) {
+      try { ws.close(); } catch {}
+      await withTimeout(waitForClose(ws), 1000, 'close fair-share client');
+    }
+  });
+}
+
+async function testTrustProxyIgnoresForgedAddresses() {
+  await withServer({ maxConnectionsPerIp: 1, trustProxy: true }, async ({ url }) => {
+    // The proxy appends the address it saw. Whatever the client wrote in front of it is noise.
+    const first = await openClientWithOptions(url, {
+      headers: { 'X-Forwarded-For': '198.51.100.1, 203.0.113.10' },
+    });
+
+    const forged = new WebSocket(url, { headers: { 'X-Forwarded-For': '198.51.100.2, 203.0.113.10' } });
+    forged.on('error', () => {});
+    const forgedClosed = await withTimeout(waitForClose(forged), 2000, 'forged address close');
+    assert.ok(forgedClosed.code === 1013 || forgedClosed.code === 1006);
+
+    const other = await openClientWithOptions(url, {
+      headers: { 'X-Forwarded-For': '198.51.100.1, 203.0.113.11' },
+    });
+
+    for (const ws of [first, other]) {
+      try { ws.close(); } catch {}
+      await withTimeout(waitForClose(ws), 1000, 'close forged-address client');
+    }
+  });
+
+  const req = (forwardedFor, remoteAddress = '10.0.0.5') => ({
+    headers: forwardedFor === undefined ? {} : { 'x-forwarded-for': forwardedFor },
+    socket: { remoteAddress },
+  });
+
+  assert.strictEqual(getClientIp(req('203.0.113.10'), 0), '10.0.0.5');
+  assert.strictEqual(getClientIp(req('198.51.100.9, 203.0.113.10'), 1), '203.0.113.10');
+  assert.strictEqual(getClientIp(req('198.51.100.9, 203.0.113.10'), true), '203.0.113.10');
+  assert.strictEqual(getClientIp(req('6.6.6.6, 203.0.113.10, 172.16.0.1'), 2), '203.0.113.10');
+  assert.strictEqual(getClientIp(req('203.0.113.10'), 2), '203.0.113.10');
+  assert.strictEqual(getClientIp(req('203.0.113.10:4711'), 1), '203.0.113.10');
+  assert.strictEqual(getClientIp(req('not-an-address'), 1), '10.0.0.5');
+  assert.strictEqual(getClientIp(req(''), 1), '10.0.0.5');
+  assert.strictEqual(getClientIp(req(undefined), 1), '10.0.0.5');
+  assert.strictEqual(getClientIp(req(undefined, '::ffff:127.0.0.1'), 0), '127.0.0.1');
+  assert.strictEqual(getClientIp({ headers: {}, socket: {} }, 0), 'unknown');
+
+  // IPv6 clients are counted per /64, so picking another address in the same network
+  // does not give a fresh budget.
+  assert.strictEqual(getClientIp(req('[2001:db8:1:2:aaaa:bbbb:cccc:dddd]:443'), 1), '2001:db8:1:2::/64');
+  assert.strictEqual(getClientIp(req('2001:DB8:1:2::1'), 1), '2001:db8:1:2::/64');
+  assert.strictEqual(getClientIp(req('2001:db8:1:3::1'), 1), '2001:db8:1:3::/64');
+  assert.strictEqual(getClientIp(req('2001:0db8:0000:0042:0000:8a2e:0370:7334'), 1), '2001:db8:0:42::/64');
+  assert.strictEqual(getClientIp(req('::ffff:203.0.113.7'), 1), '203.0.113.7');
+  assert.strictEqual(getClientIp(req(undefined, 'fe80::1%eth0'), 0), 'fe80:0:0:0::/64');
+
+  assert.strictEqual(parseTrustedProxyHops('2'), 2);
+  assert.strictEqual(parseTrustedProxyHops('on'), 1);
+  assert.strictEqual(parseTrustedProxyHops('0'), 0);
+  assert.strictEqual(parseTrustedProxyHops('maybe'), 0);
+  assert.strictEqual(parseTrustedProxyHops(''), 0);
+  assert.strictEqual(parseTrustedProxyHops(undefined), 0);
+}
+
+async function testRoomOpsCooldownSurvivesReconnect() {
+  await withServer({
+    maxRoomOpsPerIpPerWindow: 2,
+    roomOpsWindowMs: 5000,
+    roomOpsCooldownMs: 400,
+  }, async ({ url }) => {
+    const miss = (label) => JSON.stringify({ type: 'join-room', roomId: `room-cooldown-${label}` });
+
+    const a = await openClient(url);
+    for (let i = 0; i < 2; i++) {
+      a.send(miss(`a-${i}`));
+      const err = await withTimeout(nextJsonMessage(a), 1000, `cooldown miss ${i}`);
+      assert.strictEqual(err.message, 'Join unavailable');
+    }
+    a.send(miss('a-throttled'));
+    const throttled = await withTimeout(nextJsonMessage(a), 1000, 'cooldown throttled');
+    assert.strictEqual(throttled.message, 'Too many room operations; retry later');
+
+    try { a.close(); } catch {}
+    await withTimeout(waitForClose(a), 1000, 'close a');
+
+    // Dropping every socket and coming back does not buy a fresh budget.
+    const b = await openClient(url);
+    b.send(miss('b-still-throttled'));
+    const still = await withTimeout(nextJsonMessage(b), 1000, 'cooldown after reconnect');
+    assert.strictEqual(still.message, 'Too many room operations; retry later');
+    assert.ok(still.retryAfterMs >= 1);
+
+    await sleep(450);
+    b.send(miss('b-after-cooldown'));
+    const after = await withTimeout(nextJsonMessage(b), 1000, 'cooldown expired');
+    assert.strictEqual(after.message, 'Join unavailable');
+
+    try { b.close(); } catch {}
+    await withTimeout(waitForClose(b), 1000, 'close b');
+  });
+}
+
 async function runSignalingTestSuite() {
   // Keep output terse; failures will throw.
   await testRelaySignal();
@@ -1168,6 +1465,12 @@ async function runSignalingTestSuite() {
   await testOwnerTransferAfterOwnerDisconnects();
   await testOwnerOnlyCloseRoom();
   await testMaxRoomsRejectsCreateWhenServerBusy();
+  await testRefusedSocketCannotCrashServer();
+  await testRefusedSocketsDoNotUseUpCapacity();
+  await testKickedSocketIsDroppedAndFreesItsSeat();
+  await testAddressBudgetSparesLightSockets();
+  await testTrustProxyIgnoresForgedAddresses();
+  await testRoomOpsCooldownSurvivesReconnect();
 }
 
 module.exports = {

@@ -50,6 +50,21 @@ It relays connection metadata between peers so they can establish direct peer-to
 
 ---
 
+## Static Files (App Server)
+
+`serve.js` also serves the browser client. `static.js` is the one resolver behind it (and behind the
+two dev runners):
+
+- It never throws. A malformed encoding, a NUL or other control character, a backslash or a `..`
+  segment is answered with `400`; anything that is not part of the shipped client is `404`.
+- Only known static file types are served. `client/test/`, `client/premium-dashboard/`, dotfiles and
+  unknown extensions are not reachable.
+- Only `GET` and `HEAD` are accepted.
+- The request handler is wrapped as well: an unexpected exception becomes a `500`, never a process
+  exit. Every room lives in RAM, so a crash would end every waiting session at once.
+
+---
+
 ## Hardening Defaults
 
 - Max 2 peers per room
@@ -89,8 +104,11 @@ It relays connection metadata between peers so they can establish direct peer-to
 - Client join-link secret hygiene:
   - Join links carry `roomJoinKey` (and optional passphrase) in URL fragment (`#...`), not query params
   - URL fragments are not sent to HTTP/WebSocket servers, reducing accidental secret exposure in access logs
-- `TRUST_PROXY=1` (optional) enables `X-Forwarded-For` for per-IP controls
-  - Default is off (`TRUST_PROXY=0`) to prevent header spoofing
+- `TRUST_PROXY=N` (optional): number of trusted reverse proxies in front of the server
+  - Default is `0`: per-IP controls use the connecting socket's address
+  - With `N`, the client address is the Nth entry from the right of `X-Forwarded-For`, so entries a
+    client wrote itself are ignored; it must be an IP address, and IPv6 is counted per /64
+  - `1`, `true`, `yes` and `on` all mean one proxy
 - App-server mode (`serve.js`) enforces same-origin WebSocket `Origin` checks by default
   - `ENFORCE_SAME_ORIGIN=1` (default), set `0` only in controlled environments
 - Deterministic app-server shutdown drain:

@@ -13,9 +13,18 @@
  * - Process death = total amnesia
  */
 
+const net = require('net');
 const { WebSocketServer } = require('ws');
 const { randomBytes } = require('crypto');
 const { createRoomStore } = require('./rooms');
+
+// A socket the server has refused or kicked gets this long to complete the closing
+// handshake (so the client can read the close code) before the connection is dropped.
+const CLOSE_GRACE_MS = 1000;
+// Above this many sockets waiting out the grace period, further ones are dropped at once.
+const MAX_CLOSING_SOCKETS = 256;
+const IP_RATE_SWEEP_INTERVAL_MS = 30 * 1000;
+const MAX_TRUSTED_PROXY_HOPS = 8;
 
 const DEFAULT_MAX_PEERS_PER_ROOM = 2;
 const DEFAULT_MAX_PAYLOAD_BYTES = 256 * 1024; // signaling-only; must still allow SDP + ICE
@@ -126,31 +135,100 @@ function normalizeIp(value) {
   return ip;
 }
 
-function firstForwardedFor(headers) {
-  if (!headers || typeof headers !== 'object') return '';
-  const raw = headers['x-forwarded-for'];
-  if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (typeof item !== 'string') continue;
-      const first = item.split(',')[0].trim();
-      if (first) return first;
-    }
-    return '';
-  }
-  if (typeof raw === 'string') return raw.split(',')[0].trim();
-  return '';
+/**
+ * TRUST_PROXY is the number of reverse proxies in front of this server that are trusted to
+ * report the address they received the request from. 0 (the default) trusts none.
+ * `1`, `true`, `yes` and `on` all mean one proxy.
+ */
+function parseTrustedProxyHops(value, fallback = 0) {
+  const clamp = (n) => Math.max(0, Math.min(MAX_TRUSTED_PROXY_HOPS, Math.floor(n)));
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value === 'number') return Number.isFinite(value) ? clamp(value) : fallback;
+  if (typeof value !== 'string') return fallback;
+  const s = value.trim().toLowerCase();
+  if (!s) return fallback;
+  if (s === 'true' || s === 'yes' || s === 'on') return 1;
+  if (s === 'false' || s === 'no' || s === 'off') return 0;
+  if (/^\d{1,3}$/.test(s)) return clamp(Number(s));
+  return fallback;
 }
 
-function getClientIp(req, trustProxy = false) {
-  if (trustProxy) {
-    const forwarded = normalizeIp(firstForwardedFor(req && req.headers ? req.headers : null));
-    if (forwarded) return forwarded;
+function forwardedForChain(headers) {
+  if (!headers || typeof headers !== 'object') return [];
+  const raw = headers['x-forwarded-for'];
+  const text = Array.isArray(raw)
+    ? raw.filter((item) => typeof item === 'string').join(',')
+    : (typeof raw === 'string' ? raw : '');
+  if (!text) return [];
+  return text.split(',').map((part) => part.trim()).filter(Boolean);
+}
+
+// Proxies write addresses as "1.2.3.4", "1.2.3.4:5678", "2001:db8::1" or "[2001:db8::1]:5678".
+function stripForwardedPort(entry) {
+  const s = String(entry || '').trim();
+  const bracketed = /^\[([^\]]+)\](?::\d{1,5})?$/.exec(s);
+  if (bracketed) return bracketed[1];
+  if (/^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/.test(s)) return s.slice(0, s.lastIndexOf(':'));
+  return s;
+}
+
+// One customer network normally holds a whole IPv6 /64, so a limit keyed on the full
+// address is evaded by picking another address in the same network.
+function ipv6Prefix64(ip) {
+  let text = ip;
+  const lastColon = text.lastIndexOf(':');
+  const tail = text.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const octets = tail.split('.').map((n) => Number(n));
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`;
   }
 
-  const remote = normalizeIp(req && req.socket && typeof req.socket.remoteAddress === 'string'
+  const gap = text.indexOf('::');
+  const left = (gap >= 0 ? text.slice(0, gap) : text).split(':').filter(Boolean);
+  const right = gap >= 0 ? text.slice(gap + 2).split(':').filter(Boolean) : [];
+  const zeros = new Array(Math.max(0, 8 - left.length - right.length)).fill('0');
+  const hextets = [...left, ...zeros, ...right];
+  return `${hextets.slice(0, 4).map((h) => parseInt(h, 16).toString(16)).join(':')}::/64`;
+}
+
+/**
+ * The key per-address limits are counted under: a validated IPv4 address, or the /64 of an
+ * IPv6 address. Returns '' for anything that is not an IP address.
+ */
+function rateLimitKeyForAddress(value) {
+  const ip = normalizeIp(value);
+  const family = net.isIP(ip);
+  if (family === 4) return ip;
+  if (family !== 6) return '';
+
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (mapped && net.isIPv4(mapped[1])) return mapped[1];
+  return ipv6Prefix64(ip.toLowerCase());
+}
+
+/**
+ * The address per-IP limits apply to.
+ *
+ * Without trusted proxies it is the address of the connecting socket. With N trusted
+ * proxies it is the Nth entry from the right of `X-Forwarded-For`: each proxy appends the
+ * address it received the request from, so entries further left were written by something
+ * that is not trusted (ultimately the client) and are ignored.
+ */
+function getClientIp(req, trustedProxyHops = 0) {
+  const remote = rateLimitKeyForAddress(req && req.socket && typeof req.socket.remoteAddress === 'string'
     ? req.socket.remoteAddress
-    : '');
-  return remote || 'unknown';
+    : '') || 'unknown';
+
+  const hops = parseTrustedProxyHops(trustedProxyHops, 0);
+  if (hops <= 0) return remote;
+
+  const chain = forwardedForChain(req && req.headers ? req.headers : null);
+  if (chain.length === 0) return remote;
+
+  const entry = chain[Math.max(0, chain.length - hops)];
+  return rateLimitKeyForAddress(stripForwardedPort(entry)) || remote;
 }
 
 function effectiveRequestProtocol(req) {
@@ -299,9 +377,9 @@ function createSignalingServer(options = {}) {
     false
   );
 
-  const trustProxy = parseBooleanFlag(
+  const trustedProxyHops = parseTrustedProxyHops(
     options.trustProxy ?? process.env.TRUST_PROXY,
-    false
+    0
   );
 
   const allowedOrigins = parseAllowedOrigins(
@@ -386,10 +464,34 @@ function createSignalingServer(options = {}) {
       ipConnectionCounts.set(ip, next);
       return;
     }
+    // Only the connection count goes. The rate windows and cooldowns outlive the sockets
+    // (see sweepIpRateState), otherwise reconnecting would hand out a fresh budget.
     ipConnectionCounts.delete(ip);
-    ipMessageRates.delete(ip);
-    ipRoomOps.delete(ip);
-    ipOwnerOps.delete(ip);
+  }
+
+  function sweepIpRateState() {
+    const now = Date.now();
+    for (const [ip, state] of ipMessageRates) {
+      if ((now - state.windowStartedAt) >= messageRateWindowMs) ipMessageRates.delete(ip);
+    }
+    for (const [ip, state] of ipRoomOps) {
+      if (state.cooldownUntil <= now && (now - state.windowStartedAt) >= roomOpsWindowMs) ipRoomOps.delete(ip);
+    }
+    for (const [ip, state] of ipOwnerOps) {
+      if (state.cooldownUntil <= now && (now - state.windowStartedAt) >= ownerOpsWindowMs) ipOwnerOps.delete(ip);
+    }
+  }
+
+  let ipRateSweepTimer = setInterval(sweepIpRateState, IP_RATE_SWEEP_INTERVAL_MS);
+  try { ipRateSweepTimer.unref(); } catch {}
+
+  // An address over its message budget is not punished as a whole: only sockets that have
+  // sent more than an equal share of the budget are closed. Many clients can share one
+  // address (a reverse proxy, a carrier NAT), and one of them flooding must not get the
+  // others disconnected.
+  function fairMessageShare(ip) {
+    const sockets = Math.max(1, ipConnectionCounts.get(ip) || 1);
+    return Math.max(1, Math.floor(maxMessagesPerIpPerWindow / sockets));
   }
 
   function exceededIpMessageRate(ip) {
@@ -508,41 +610,90 @@ function createSignalingServer(options = {}) {
     try { t.unref(); } catch {}
   }
 
+  // Sockets that passed the admission checks below and have not closed yet. Refused and
+  // kicked sockets are not in this count, so they cannot use up the capacity.
+  let admittedConnections = 0;
+
+  const droppedSockets = new WeakSet();
+  let closingSocketCount = 0;
+
+  /**
+   * Close a socket the server does not want (refused at connect, or kicked for abuse) and
+   * make sure the connection really goes away. A client that never answers the close frame
+   * would otherwise keep the socket open for the WebSocket library's 30 s close timeout.
+   */
+  function dropSocket(socket, code) {
+    if (droppedSockets.has(socket)) return;
+    droppedSockets.add(socket);
+
+    if (socket.readyState === 3) return;
+    if (closingSocketCount >= MAX_CLOSING_SOCKETS) {
+      try { socket.terminate(); } catch {}
+      return;
+    }
+
+    closingSocketCount += 1;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      closingSocketCount = Math.max(0, closingSocketCount - 1);
+    };
+    const timer = setTimeout(() => {
+      try { socket.terminate(); } catch {}
+      settle();
+    }, CLOSE_GRACE_MS);
+    try { timer.unref(); } catch {}
+
+    socket.once('close', settle);
+    try { socket.close(code); } catch {}
+  }
+
+  // The listening server can report errors long after start-up (for example when the
+  // process runs out of file descriptors). Without a listener that would be fatal.
+  wss.on('error', () => {});
+
   wss.on('connection', (socket, req) => {
+    // First, before anything below can return: a WebSocket without an 'error' listener
+    // turns one malformed frame into an uncaught exception that stops the whole process.
+    socket.on('error', () => {});
+
     socket.isAlive = true;
     socket.on('pong', () => { socket.isAlive = true; });
 
     // Backstop against socket-flood pressure.
-    if (wss.clients.size > maxConnections) {
-      try { socket.close(1013); } catch {}
+    if (admittedConnections >= maxConnections) {
+      dropSocket(socket, 1013);
       return;
     }
 
-    const clientIp = getClientIp(req, trustProxy);
-    if (incrementIpConnections(clientIp) > maxConnectionsPerIp) {
-      decrementIpConnections(clientIp);
-      try { socket.close(1013); } catch {}
+    const clientIp = getClientIp(req, trustedProxyHops);
+    if ((ipConnectionCounts.get(clientIp) || 0) >= maxConnectionsPerIp) {
+      dropSocket(socket, 1013);
       return;
     }
 
     if (allowedOrigins && !allowedOrigins.any) {
       const origin = (req && req.headers && typeof req.headers.origin === 'string') ? req.headers.origin : '';
       if (!origin || !allowedOrigins.set.has(origin)) {
-        decrementIpConnections(clientIp);
-        try { socket.close(1008); } catch {}
+        dropSocket(socket, 1008);
         return;
       }
     } else if (enforceSameOrigin && !isSameOriginRequest(req)) {
-      decrementIpConnections(clientIp);
-      try { socket.close(1008); } catch {}
+      dropSocket(socket, 1008);
       return;
     }
+
+    admittedConnections += 1;
+    incrementIpConnections(clientIp);
 
     const state = {
       peerId: generatePeerId(),
       currentRoomId: null,
       rateWindowStartedAt: Date.now(),
       rateCount: 0,
+      kicked: false,
     };
     socketStates.set(socket, state);
 
@@ -552,11 +703,21 @@ function createSignalingServer(options = {}) {
       cleanedUp = true;
       detachFromRoom(socket, state);
       decrementIpConnections(clientIp);
+      admittedConnections = Math.max(0, admittedConnections - 1);
       socketStates.delete(socket);
     };
 
     socket.on('close', cleanupSocket);
     socket.on('error', cleanupSocket);
+
+    // Abuse: free the room seat and the connection slot now, ignore anything else the
+    // socket sends, and drop the connection.
+    function kick(code) {
+      if (state.kicked) return;
+      state.kicked = true;
+      cleanupSocket();
+      dropSocket(socket, code);
+    }
 
     function exceededMessageRate() {
       const now = Date.now();
@@ -570,19 +731,18 @@ function createSignalingServer(options = {}) {
     }
 
     socket.on('message', (data) => {
-      if (exceededIpMessageRate(clientIp)) {
-        try { socket.close(1008); } catch {}
-        return;
-      }
+      if (state.kicked) return;
 
-      if (exceededMessageRate()) {
-        try { socket.close(1008); } catch {}
+      const socketOverBudget = exceededMessageRate();
+      const addressOverBudget = exceededIpMessageRate(clientIp);
+      if (socketOverBudget || (addressOverBudget && state.rateCount > fairMessageShare(clientIp))) {
+        kick(1008);
         return;
       }
 
       // Extra belt-and-suspenders cap (ws maxPayload also applies).
       if (byteLengthUtf8(data) > maxPayloadBytes) {
-        try { socket.close(1009); } catch {}
+        kick(1009);
         return;
       }
 
@@ -873,6 +1033,8 @@ function createSignalingServer(options = {}) {
   async function close() {
     try { if (pingTimer) clearInterval(pingTimer); } catch {}
     pingTimer = null;
+    try { if (ipRateSweepTimer) clearInterval(ipRateSweepTimer); } catch {}
+    ipRateSweepTimer = null;
 
     try { rooms.destroyAll(); } catch {}
     try { ipConnectionCounts.clear(); } catch {}
@@ -956,4 +1118,6 @@ module.exports = {
   DEFAULT_JOIN_KEY_BYTES,
   DEFAULT_PEER_ID_BYTES,
   createSignalingServer,
+  getClientIp,
+  parseTrustedProxyHops,
 };

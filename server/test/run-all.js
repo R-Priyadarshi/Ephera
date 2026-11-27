@@ -2,6 +2,7 @@ const { runSignalingTestSuite } = require('./signaling.test');
 const { runSignalingStressTestSuite } = require('./signaling.stress.test');
 const { runSignalingFuzzTestSuite } = require('./signaling.fuzz.test');
 const { runServeTestSuite } = require('./serve.test');
+const { runStaticTestSuite } = require('./static.test');
 
 async function main() {
   console.log('--- STARTING SIGNALING TESTS ---');
@@ -15,6 +16,10 @@ async function main() {
   console.log('--- STARTING SIGNALING FUZZ TESTS ---');
   await runSignalingFuzzTestSuite();
   console.log('--- SIGNALING FUZZ TESTS PASSED ---');
+
+  console.log('--- STARTING STATIC FILE TESTS ---');
+  runStaticTestSuite();
+  console.log('--- STATIC FILE TESTS PASSED ---');
 
   console.log('--- STARTING APP SERVER TESTS ---');
   await runServeTestSuite();

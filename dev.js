@@ -11,10 +11,10 @@
  */
 
 const http = require('http');
-const fs = require('fs');
 const path = require('path');
 
 const { createSignalingServer } = require('./server/signaling');
+const { serveStatic } = require('./server/static');
 
 const ROOT = __dirname;
 const CLIENT_DIR = path.join(ROOT, 'client');
@@ -25,32 +25,6 @@ const SIGNALING_PORT = (() => {
   const n = Number(process.env.SIGNALING_PORT);
   return Number.isFinite(n) ? n : CLIENT_PORT;
 })();
-
-function contentType(filePath) {
-  const ext = path.extname(filePath).toLowerCase();
-  switch (ext) {
-    case '.html': return 'text/html; charset=utf-8';
-    case '.js': return 'text/javascript; charset=utf-8';
-    case '.css': return 'text/css; charset=utf-8';
-    case '.json': return 'application/json; charset=utf-8';
-    case '.svg': return 'image/svg+xml';
-    case '.png': return 'image/png';
-    case '.jpg':
-    case '.jpeg': return 'image/jpeg';
-    case '.webp': return 'image/webp';
-    case '.wasm': return 'application/wasm';
-    default: return 'application/octet-stream';
-  }
-}
-
-function safeResolve(urlPath) {
-  const raw = decodeURIComponent((urlPath || '/').split('?')[0] || '/');
-  const rel = raw === '/' ? '/index.html' : raw;
-  const p = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
-  const full = path.join(CLIENT_DIR, p);
-  if (!full.startsWith(CLIENT_DIR)) return null;
-  return full;
-}
 
 function setSecurityHeaders(res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -73,65 +47,39 @@ let stopping = false;
 let signaling = null;
 
 const server = http.createServer((req, res) => {
-  const pathname = (() => {
-    try {
-      return decodeURIComponent((req.url || '/').split('?')[0] || '/');
-    } catch {
-      return null;
-    }
-  })();
+  try {
+    const raw = typeof req.url === 'string' && req.url ? req.url : '/';
+    const cut = raw.search(/[?#]/);
+    const pathname = cut >= 0 ? raw.slice(0, cut) : raw;
 
-  if (!pathname) {
-    res.statusCode = 400;
-    setSecurityHeaders(res);
-    res.end('Bad Request');
-    return;
-  }
-
-  if (pathname === '/healthz') {
-    writeJson(res, 200, {
-      ok: true,
-      service: 'ephera-dev',
-      signalingReady: true,
-      stopping: !!stopping,
-    });
-    return;
-  }
-
-  if (pathname === '/readyz') {
-    writeJson(res, stopping ? 503 : 200, {
-      ok: !stopping,
-      signalingReady: true,
-      stopping: !!stopping,
-    });
-    return;
-  }
-
-  if (pathname === '/runtime-config') {
-    writeJson(res, 200, { v: 1 });
-    return;
-  }
-
-  const filePath = safeResolve(pathname);
-  if (!filePath) {
-    res.statusCode = 400;
-    setSecurityHeaders(res);
-    res.end('Bad Request');
-    return;
-  }
-
-  fs.readFile(filePath, (err, data) => {
-    setSecurityHeaders(res);
-    if (err) {
-      res.statusCode = 404;
-      res.end('Not Found');
+    if (pathname === '/healthz') {
+      writeJson(res, 200, {
+        ok: true,
+        service: 'ephera-dev',
+        signalingReady: true,
+        stopping: !!stopping,
+      });
       return;
     }
 
-    res.statusCode = 200;
-    res.setHeader('Content-Type', contentType(filePath));
-    res.end(data);
-  });
+    if (pathname === '/readyz') {
+      writeJson(res, stopping ? 503 : 200, {
+        ok: !stopping,
+        signalingReady: true,
+        stopping: !!stopping,
+      });
+      return;
+    }
+
+    if (pathname === '/runtime-config') {
+      writeJson(res, 200, { v: 1 });
+      return;
+    }
+
+    serveStatic(CLIENT_DIR, req, res, { setHeaders: setSecurityHeaders });
+  } catch {
+    try { res.statusCode = 500; res.end(); } catch {}
+  }
 });
 
 server.listen(CLIENT_PORT, '0.0.0.0', () => {

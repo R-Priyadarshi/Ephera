@@ -21,7 +21,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+const net = require('net');
 const { createSignalingServer } = require('./signaling');
+const { serveStatic } = require('./static');
 
 const ROOT = path.join(__dirname, '..');
 const CLIENT_DIR = path.join(ROOT, 'client');
@@ -70,40 +72,6 @@ const ENFORCE_SAME_ORIGIN_RAW = (typeof process.env.ENFORCE_SAME_ORIGIN === 'str
 const SHUTDOWN_GRACE_MS_RAW = (typeof process.env.SHUTDOWN_GRACE_MS === 'string' && process.env.SHUTDOWN_GRACE_MS.trim())
   ? process.env.SHUTDOWN_GRACE_MS.trim()
   : '';
-
-function contentType(filePath) {
-  const ext = path.extname(filePath).toLowerCase();
-  switch (ext) {
-    case '.html': return 'text/html; charset=utf-8';
-    case '.js': return 'text/javascript; charset=utf-8';
-    case '.css': return 'text/css; charset=utf-8';
-    case '.json': return 'application/json; charset=utf-8';
-    case '.svg': return 'image/svg+xml';
-    case '.png': return 'image/png';
-    case '.jpg':
-    case '.jpeg': return 'image/jpeg';
-    case '.webp': return 'image/webp';
-    case '.wasm': return 'application/wasm';
-    default: return 'application/octet-stream';
-  }
-}
-
-function parsePathname(urlPath) {
-  try {
-    return decodeURIComponent((urlPath || '/').split('?')[0] || '/');
-  } catch {
-    return null;
-  }
-}
-
-function safeResolve(pathname) {
-  if (typeof pathname !== 'string' || !pathname) return null;
-  const rel = pathname === '/' ? '/index.html' : pathname;
-  const p = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
-  const full = path.join(CLIENT_DIR, p);
-  if (!full.startsWith(CLIENT_DIR)) return null;
-  return full;
-}
 
 function sanitizeIceUrl(value) {
   if (typeof value !== 'string') return null;
@@ -320,12 +288,35 @@ function writeJson(res, statusCode, obj) {
   }
 }
 
+/**
+ * Whether to tell the browser to keep using HTTPS for this host.
+ *
+ * Only when the request arrived over HTTPS (directly, or through a proxy that says so),
+ * and never for localhost or a bare address: a browser applies the rule to every port
+ * of a host, so it would break whatever else runs there over plain HTTP.
+ */
+function wantsStrictTransport(req) {
+  if (!req || !req.headers) return false;
+  const forwarded = typeof req.headers['x-forwarded-proto'] === 'string'
+    ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
+    : '';
+  const secure = !!(req.socket && req.socket.encrypted) || forwarded === 'https';
+  if (!secure) return false;
+
+  const host = String(req.headers.host || '').trim().toLowerCase()
+    .replace(/:\d+$/, '')
+    .replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || net.isIP(host)) return false;
+  return true;
+}
+
 function setSecurityHeaders(res) {
   // Keep these headers conservative to avoid breaking WebRTC.
   // No request logging; no identifying headers.
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  if (wantsStrictTransport(res.req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   if (stopping) res.setHeader('Connection', 'close');
 
   // Narrow CSP that still allows ws/wss signaling and module scripts.
@@ -365,60 +356,53 @@ const server = tls
 
 let signalingReady = false;
 
+function routePath(req) {
+  const raw = req && typeof req.url === 'string' && req.url ? req.url : '/';
+  const cut = raw.search(/[?#]/);
+  return cut >= 0 ? raw.slice(0, cut) : raw;
+}
+
 function onRequest(req, res) {
-  const pathname = parsePathname(req.url || '/');
-  if (!pathname) {
-    res.statusCode = 400;
-    setSecurityHeaders(res);
-    res.end('Bad Request');
-    return;
-  }
+  // A request must never be able to take the process down: every room on this
+  // server lives in RAM, so one uncaught exception would end every session.
+  try {
+    const pathname = routePath(req);
 
-  if (pathname === '/healthz') {
-    writeJson(res, 200, {
-      ok: true,
-      service: 'ephera-app',
-      signalingReady: !!signalingReady,
-      stopping: !!stopping,
-    });
-    return;
-  }
-
-  if (pathname === '/readyz') {
-    const ready = signalingReady && !stopping;
-    writeJson(res, ready ? 200 : 503, {
-      ok: ready,
-      signalingReady: !!signalingReady,
-      stopping: !!stopping,
-    });
-    return;
-  }
-
-  if (pathname === '/runtime-config') {
-    writeJson(res, 200, runtimeConfigFactory());
-    return;
-  }
-
-  const filePath = safeResolve(pathname);
-  if (!filePath) {
-    res.statusCode = 400;
-    setSecurityHeaders(res);
-    res.end('Bad Request');
-    return;
-  }
-
-  fs.readFile(filePath, (err, data) => {
-    setSecurityHeaders(res);
-    if (err) {
-      res.statusCode = 404;
-      res.end('Not Found');
+    if (pathname === '/healthz') {
+      writeJson(res, 200, {
+        ok: true,
+        service: 'ephera-app',
+        signalingReady: !!signalingReady,
+        stopping: !!stopping,
+      });
       return;
     }
 
-    res.statusCode = 200;
-    res.setHeader('Content-Type', contentType(filePath));
-    res.end(data);
-  });
+    if (pathname === '/readyz') {
+      const ready = signalingReady && !stopping;
+      writeJson(res, ready ? 200 : 503, {
+        ok: ready,
+        signalingReady: !!signalingReady,
+        stopping: !!stopping,
+      });
+      return;
+    }
+
+    if (pathname === '/runtime-config') {
+      writeJson(res, 200, runtimeConfigFactory());
+      return;
+    }
+
+    serveStatic(CLIENT_DIR, req, res, { setHeaders: setSecurityHeaders });
+  } catch {
+    try {
+      if (!res.headersSent) {
+        setSecurityHeaders(res);
+        res.statusCode = 500;
+      }
+      res.end();
+    } catch {}
+  }
 }
 
 let stopping = false;
@@ -444,12 +428,20 @@ signaling.ready
     signalingReady = true;
   })
   .catch(() => shutdown(1));
-signaling.wss.on('error', () => shutdown(1));
+// Failing to start is fatal. An error after that is not: a listening server reports
+// transient trouble this way (for example running out of file descriptors while accepting),
+// and stopping would end every room for something that passes on its own.
+let listening = false;
+const onServerError = () => {
+  if (!listening) shutdown(1);
+};
+signaling.wss.on('error', onServerError);
 
-server.on('error', () => shutdown(1));
+server.on('error', onServerError);
 server.on('connection', trackSocket);
 
 server.listen(PORT, HOST, () => {
+  listening = true;
   // Intentionally silent by default.
   // Set VERBOSE=1 if you want local startup output.
   if (process.env.VERBOSE === '1') {

@@ -23,6 +23,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const { createSignalingServer } = require('./server/signaling');
+const { serveStatic } = require('./server/static');
 
 const ROOT = __dirname;
 const CLIENT_DIR = path.join(ROOT, 'client');
@@ -40,32 +41,6 @@ const TLS_CERT_PATH = process.env.TLS_CERT_PATH;
 const DEV_TLS_DIR = path.join(ROOT, '.ephera-dev-tls');
 const DEFAULT_TLS_KEY_PATH = path.join(DEV_TLS_DIR, 'key.pem');
 const DEFAULT_TLS_CERT_PATH = path.join(DEV_TLS_DIR, 'cert.pem');
-
-function contentType(filePath) {
-  const ext = path.extname(filePath).toLowerCase();
-  switch (ext) {
-    case '.html': return 'text/html; charset=utf-8';
-    case '.js': return 'text/javascript; charset=utf-8';
-    case '.css': return 'text/css; charset=utf-8';
-    case '.json': return 'application/json; charset=utf-8';
-    case '.svg': return 'image/svg+xml';
-    case '.png': return 'image/png';
-    case '.jpg':
-    case '.jpeg': return 'image/jpeg';
-    case '.webp': return 'image/webp';
-    case '.wasm': return 'application/wasm';
-    default: return 'application/octet-stream';
-  }
-}
-
-function safeResolve(urlPath) {
-  const raw = decodeURIComponent((urlPath || '/').split('?')[0] || '/');
-  const rel = raw === '/' ? '/index.html' : raw;
-  const p = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
-  const full = path.join(CLIENT_DIR, p);
-  if (!full.startsWith(CLIENT_DIR)) return null;
-  return full;
-}
 
 function sanitizeDnsName(value) {
   if (typeof value !== 'string') return null;
@@ -174,28 +149,32 @@ const tls = loadTls();
 let stopping = false;
 let signaling = null;
 
-const clientServer = https.createServer(tls, (req, res) => {
-  const filePath = safeResolve(req.url || '/');
-  if (!filePath) {
-    res.statusCode = 400;
-    res.end('Bad Request');
-    return;
-  }
+function setSecurityHeaders(res) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+}
 
-  fs.readFile(filePath, (err, data) => {
-    if (err) {
-      res.statusCode = 404;
-      res.end('Not Found');
+const clientServer = https.createServer(tls, (req, res) => {
+  try {
+    const raw = typeof req.url === 'string' && req.url ? req.url : '/';
+    const cut = raw.search(/[?#]/);
+    const pathname = cut >= 0 ? raw.slice(0, cut) : raw;
+
+    // Mirror the app server so the client's runtime-config probe gets JSON
+    // instead of a 404 when running the secure dev runner.
+    if (pathname === '/runtime-config') {
+      setSecurityHeaders(res);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end('{"v":1}');
       return;
     }
 
-    res.statusCode = 200;
-    res.setHeader('Content-Type', contentType(filePath));
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.end(data);
-  });
+    serveStatic(CLIENT_DIR, req, res, { setHeaders: setSecurityHeaders });
+  } catch {
+    try { res.statusCode = 500; res.end(); } catch {}
+  }
 });
 
 let signalingHttp = null;

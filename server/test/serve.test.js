@@ -286,6 +286,75 @@ async function testStaticHeadersAndPathGuards() {
   }
 }
 
+function httpRequest(port, method, pathname) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: pathname }, (res) => {
+      const chunks = [];
+      res.on('data', (d) => chunks.push(d));
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode || 0,
+          headers: res.headers || {},
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+// Regression: `GET /%00` used to throw inside the request handler and take the
+// whole process (and every RAM-only room with it) down.
+async function testHostileStaticPathsNeverCrashServer() {
+  const app = await startAppServer();
+  try {
+    const hostile = [
+      '/%00',
+      '/app.js%00',
+      '/%E0%A4%A',
+      '/%',
+      '/..%2f..%2fpackage.json',
+      '/..%5c..%5cserver%5cserve.js',
+      `/${'a'.repeat(4000)}`,
+    ];
+
+    for (const p of hostile) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await httpGet(app.port, p);
+      assert.strictEqual(res.status, 400, `${p} should be rejected as a bad request`);
+      assert.strictEqual(res.headers['cache-control'], 'no-store');
+      assert.strictEqual(res.headers['x-content-type-options'], 'nosniff');
+      assert.strictEqual(app.proc.exitCode, null, `app server died after ${p}`);
+    }
+
+    for (const p of ['/test/run-all.js', '/premium-dashboard/src/App.jsx', '/package.json', '/.env']) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await httpGet(app.port, p);
+      assert.strictEqual(res.status, 404, `${p} must not be public`);
+    }
+
+    const post = await httpRequest(app.port, 'POST', '/');
+    assert.strictEqual(post.status, 405);
+    assert.strictEqual(post.headers.allow, 'GET, HEAD');
+
+    const head = await httpRequest(app.port, 'HEAD', '/app.js');
+    assert.strictEqual(head.status, 200);
+    assert.strictEqual(head.body, '');
+    assert.ok(Number(head.headers['content-length']) > 0);
+
+    // Still alive and still serving the app after all of the above.
+    const health = await httpGet(app.port, '/healthz');
+    assert.strictEqual(health.status, 200);
+    const appJs = await httpGet(app.port, '/app.js');
+    assert.strictEqual(appJs.status, 200);
+    assert.ok((appJs.headers['content-type'] || '').includes('text/javascript'));
+    assert.strictEqual(app.proc.exitCode, null);
+  } finally {
+    await app.stop();
+  }
+}
+
 async function testGracefulShutdownWithHungConnection() {
   const app = await startAppServer({ SHUTDOWN_GRACE_MS: '200' });
   const socket = net.connect({ host: '127.0.0.1', port: app.port });
@@ -363,6 +432,95 @@ async function testDefaultSameOriginPolicyOnAppServer() {
     await createRoom(ok, 'room-origin-policy', 'origin-policy create');
     try { ok.close(); } catch {}
     await withTimeout(waitForClose(ok), 1000, 'origin-policy close');
+  } finally {
+    await app.stop();
+  }
+}
+
+function httpGetWithHeaders(port, pathname, headers) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'GET', path: pathname, headers }, (res) => {
+      res.resume();
+      res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers || {} }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function testStrictTransportOnlyForRealHttpsHosts() {
+  const app = await startAppServer();
+  const hsts = 'strict-transport-security';
+
+  try {
+    // Behind a TLS-terminating proxy, on a real host name: keep the browser on HTTPS.
+    const proxied = await httpGetWithHeaders(app.port, '/index.html', { Host: 'files.example', 'X-Forwarded-Proto': 'https' });
+    assert.strictEqual(proxied.status, 200);
+    assert.strictEqual(proxied.headers[hsts], 'max-age=31536000');
+
+    // Plain HTTP: the header would be ignored, and must not be claimed.
+    const plain = await httpGetWithHeaders(app.port, '/index.html', { Host: 'files.example' });
+    assert.strictEqual(plain.headers[hsts], undefined);
+
+    // Never for localhost or an address: it would apply to every other port there.
+    for (const host of ['localhost:8443', `127.0.0.1:${app.port}`, '[::1]:8443', 'dev.localhost']) {
+      const local = await httpGetWithHeaders(app.port, '/index.html', { Host: host, 'X-Forwarded-Proto': 'https' });
+      assert.strictEqual(local.headers[hsts], undefined, `unexpected HSTS for ${host}`);
+    }
+
+    // Error responses carry it too.
+    const missing = await httpGetWithHeaders(app.port, '/nope.txt', { Host: 'files.example', 'X-Forwarded-Proto': 'https' });
+    assert.strictEqual(missing.status, 404);
+    assert.strictEqual(missing.headers[hsts], 'max-age=31536000');
+  } finally {
+    await app.stop();
+  }
+}
+
+async function testRefusedWebSocketCannotStopAppServer() {
+  // The default policy refuses a WebSocket without a same-origin Origin header. A refused
+  // socket that then sends a frame with a reserved opcode used to stop the whole process.
+  const app = await startAppServer();
+
+  try {
+    const socket = net.connect({ host: '127.0.0.1', port: app.port });
+    socket.on('error', () => {});
+    const closed = waitForSocketClose(socket);
+
+    const statusLine = await withTimeout(new Promise((resolve) => {
+      let head = '';
+      socket.on('data', (chunk) => {
+        head += chunk.toString('latin1');
+        if (head.includes('\r\n\r\n')) resolve(head.split('\r\n')[0]);
+      });
+      socket.once('connect', () => {
+        socket.write([
+          'GET / HTTP/1.1',
+          `Host: 127.0.0.1:${app.port}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}`,
+          'Sec-WebSocket-Version: 13',
+          '',
+          '',
+        ].join('\r\n'));
+      });
+    }), 2000, 'refused upgrade response');
+    assert.ok(statusLine.includes(' 101 '), `expected an upgrade, got "${statusLine}"`);
+
+    // Masked frame, FIN set, reserved opcode 0x3, one byte of payload.
+    socket.write(Buffer.from([0x83, 0x81, 0x00, 0x00, 0x00, 0x00, 0x78]));
+
+    // The server drops the connection itself, and keeps running.
+    await withTimeout(closed, 2500, 'refused socket was not dropped');
+    assert.strictEqual(app.proc.exitCode, null, 'app server exited after a refused WebSocket sent a bad frame');
+    const health = await httpGet(app.port, '/healthz');
+    assert.strictEqual(health.status, 200);
+
+    const ok = await openClient(`ws://127.0.0.1:${app.port}`);
+    await createRoom(ok, 'room-after-refused-frame', 'create after refused frame');
+    try { ok.close(); } catch {}
+    await withTimeout(waitForClose(ok), 1000, 'close after refused frame');
   } finally {
     await app.stop();
   }
@@ -542,8 +700,11 @@ async function testInvalidDynamicTurnEnvFailsFast() {
 
 async function runServeTestSuite() {
   await testStaticHeadersAndPathGuards();
+  await testHostileStaticPathsNeverCrashServer();
   await testGracefulShutdownWithHungConnection();
   await testDefaultSameOriginPolicyOnAppServer();
+  await testStrictTransportOnlyForRealHttpsHosts();
+  await testRefusedWebSocketCannotStopAppServer();
   await testDisableSameOriginPolicyOverride();
   await testHealthAndRuntimeConfigEndpoints();
   await testRuntimeConfigDynamicTurnCredentials();
