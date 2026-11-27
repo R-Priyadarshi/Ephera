@@ -53,7 +53,7 @@ function HeroVisual() {
             animate={{ opacity: [0.42, 1, 0.42], scale: [1, 1.14, 1] }}
             transition={{ duration: 1.9, repeat: Infinity }}
           />
-          <span className="landing-kicker text-cyan-100/76">No relay payload</span>
+          <span className="landing-kicker text-cyan-100/76">No stored payload</span>
         </div>
       </div>
 
@@ -88,7 +88,7 @@ function HeroVisual() {
           </div>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1">
+        <div className="grid gap-4 sm:grid-cols-2 min-[900px]:grid-cols-1">
           {metrics.map(([label, value]) => (
             <div key={label} className="landing-panel px-5 py-5 sm:px-6">
               <p className="landing-kicker">{label}</p>
@@ -97,9 +97,9 @@ function HeroVisual() {
           ))}
 
           <div className="landing-panel px-5 py-5 sm:px-6">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
               <p className="landing-kicker">Transfer pulse</p>
-              <p className="landing-kicker text-cyan-100/74">Direct only</p>
+              <p className="landing-kicker text-cyan-100/74">Direct first</p>
             </div>
             <div className="mt-5 flex h-20 items-end gap-2 rounded-[18px] border border-white/8 bg-[#09131e] px-4 py-4">
               {pulseBars.map((height, index) => (
@@ -127,7 +127,7 @@ export default function HeroScene({ onLaunchDashboard, scrollToSection }) {
   return (
     <section id="hero" className="landing-section landing-scroll-anchor pt-8 sm:pt-14 lg:pt-18">
       <div className="landing-container">
-        <div className="grid items-center gap-10 lg:grid-cols-12 lg:gap-12 xl:gap-16">
+        <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12 xl:gap-16">
           <div className="lg:col-span-5 lg:py-6">
             <p className="landing-kicker">Zero-memory peer-to-peer transport</p>
             <motion.h1

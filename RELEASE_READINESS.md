@@ -88,8 +88,12 @@ Also checked, outside the gates:
 - Accessibility pass over nine dashboard states at 1280 px and 390 px (before Stage 25, which did
   not change the layout): every control has an accessible name and a visible focus ring, no text
   below WCAG AA contrast, touch targets of at least 24 px. A scripted check, not a formal audit.
-- The landing page and the intro are visually unchanged, and the checked-in landing bundle is
-  byte-identical to a fresh build of its source.
+- The intro is visually unchanged. So is the landing page, except for its hero, corrected on
+  2026-11-28: two labels that predated the relay, and the stat cards between 900 and 1279 px,
+  which overlapped (see `CHANGELOG.md`). The cards were measured at 23 widths from 320 to
+  1920 px. At six widths outside that range the position and size of every element in the page
+  flow were compared with the previous version: only the two labels and their row differ. The
+  checked-in landing bundle is byte-identical to a fresh build of its source.
 - Relay settings in an invite link are read from the fragment, removed from the address bar, and
   never appear in a request (checked in Chrome).
 

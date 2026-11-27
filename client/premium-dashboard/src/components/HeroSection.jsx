@@ -64,7 +64,7 @@ export default function HeroSection({ stages }) {
             <div className="rounded-[24px] border border-white/10 bg-[linear-gradient(180deg,rgba(7,24,35,0.85),rgba(5,14,22,0.95))] p-4">
               <div className="mb-4 flex items-center justify-between">
                 <p className="text-[10px] font-mono uppercase tracking-[0.24em] text-white/45">Node relation</p>
-                <p className="text-[10px] font-mono uppercase tracking-[0.24em] text-cyan-100/70">No relay payload</p>
+                <p className="text-[10px] font-mono uppercase tracking-[0.24em] text-cyan-100/70">No stored payload</p>
               </div>
               <div className="relative h-[132px] overflow-hidden rounded-[20px] border border-white/8 bg-[#08131c]">
                 <div className="absolute left-10 top-20 h-px w-[104px] rotate-[16deg] bg-gradient-to-r from-cyan-300/70 to-transparent" />

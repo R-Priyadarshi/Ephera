@@ -2,6 +2,20 @@
 
 ## 2026-11-28
 
+### Landing page
+
+- Two labels in the hero dated from before the site had a relay and are corrected: "No relay
+  payload" now reads "No stored payload", and "Direct only" reads "Direct first". Connections
+  are direct whenever the two networks allow it; the relay carries data it cannot read only when
+  they do not.
+- Between 900 and 1279 px wide (tablets, small laptop windows) the four cards beside the transfer
+  scene were squeezed to 80–150 px each: labels overlapped, text ran out of the cards and the
+  pulse bars disappeared. The cause is an old `.grid` rule in the landing stylesheet that turns
+  any grid without explicit columns into two columns from 900 px. The hero and its cards now
+  state their columns, and the pulse card's two labels stack when they do not fit side by side.
+- Checked at 23 widths from 320 to 1920 px (the published page failed at 10 of them). At widths
+  outside 900–1279 px nothing else on the page changed position or size.
+
 ### License
 
 - The project now states its terms: all rights reserved, not open source (`LICENSE`). The
