@@ -1,0 +1,39 @@
+name: keep-awake
+
+# Render's free plan stops the app after 15 minutes without a visitor, and the next visitor
+# then waits about half a minute while it starts again. This opens the health check every
+# 10 minutes from 06:00 to 02:00 India time (UTC+5:30), so the site is ready during the day.
+#
+# From 02:00 to 06:00 it is left to sleep on purpose: the free plan's 750 hours a month are
+# shared by every service on the account, and 20 hours a day uses about 620 of them.
+#
+# Runs are placed 3 minutes past the 10-minute marks because GitHub delays scheduled runs most
+# at the start of each hour. A failed run means the site did not answer for several minutes.
+# GitHub turns scheduled workflows off after 60 days without a commit; turn this one back on
+# with `gh workflow enable keep-awake.yml`.
+
+on:
+  schedule:
+    - cron: '33,43,53 0 * * *'            # 06:03 to 06:23 India time
+    - cron: '3,13,23,33,43,53 1-19 * * *' # 06:33 to 01:23
+    - cron: '3,13,23 20 * * *'            # 01:33 to 01:53
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Open the health check
+        run: |
+          for attempt in 1 2 3; do
+            if curl -fsS -m 90 -o /dev/null https://ephera.onrender.com/healthz; then
+              echo "The site answered (attempt $attempt)."
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::https://ephera.onrender.com/healthz did not answer."
+          exit 1

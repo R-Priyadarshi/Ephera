@@ -77,9 +77,8 @@ Also checked, outside the gates:
 - **The deployed site, beyond the smoke test.** The live site passed the three smoke checks. The
   hostile-input tests ran locally and in CI only; none of them was pointed at the live site.
 - **`TRUST_PROXY=1` on Render.** Set in `render.yaml` on reasoning, not on a measurement; see
-  "Behind A Reverse Proxy" in `docs/DEPLOYMENT.md` for the reasoning and how to check it. Whether
-  the variable is set on the live service at all was not checked either: `render.yaml` only
-  applies to a service created from it as a Blueprint.
+  "Behind A Reverse Proxy" in `docs/DEPLOYMENT.md` for the reasoning and how to check it. The
+  variable itself is set on the live service (checked on 2026-11-27).
 - **A real folder picker.** Saving into a folder is tested with a stand-in for the browser's
   folder picker, which cannot be automated. The rules a real file system applies to names
   (reserved characters, length) are handled in code but were not exercised against one.
@@ -94,7 +93,6 @@ on the deployed code, and the smoke test run against the live site.
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.
-2. In the Render dashboard, confirm that `TRUST_PROXY` is set on the service (see "Not Verified").
 
 ## Known Limits
 
@@ -118,7 +116,9 @@ on the deployed code, and the smoke test run against the live site.
   itself between the two devices. New rooms start with a passphrase for this reason.
 - **Received file names are made portable.** Characters Windows refuses (`< > : " | ? *`) become
   `_` on every platform, and very long names are shortened.
-- **Free-tier hosting sleeps.** The first visit after idle time waits for the service to start.
+- **Free-tier hosting sleeps at night.** The `keep-awake` workflow keeps the site running from
+  06:00 to 02:00 India time. Outside those hours, and when a scheduled run is late, the first
+  visitor waits about half a minute for the service to start.
 
 See `THREAT_MODEL.md` for the full security picture.
 

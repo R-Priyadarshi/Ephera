@@ -53,7 +53,8 @@ buffer sampling), `npm run e2e:soak`, and `npm run e2e:cross-browser` (needs
 engine fails instead of being skipped).
 
 Note: GitHub disables scheduled workflows after 60 days without repository activity. If the nightly
-runs stop, re-enable the workflow with `gh workflow enable ci.yml`.
+runs stop, re-enable the workflow with `gh workflow enable ci.yml`. The same applies to
+`keep-awake.yml`, which keeps the live site awake during the day.
 
 Workflow file:
 

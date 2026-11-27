@@ -304,3 +304,4 @@ example.com {
 - Ephera signaling rooms are RAM-only. Restarting the server destroys all rooms.
 - Keep the signaling + static server same-origin if possible (simplest and safest).
 - For NAT traversal at scale, prefer server-driven defaults (`TURN_URLS_JSON`/`TURN_AUTH_SECRET` + `ICE_TRANSPORT_POLICY`) over URL params.
+- On Render's free plan the service stops after 15 idle minutes. `.github/workflows/keep-awake.yml` opens `/healthz` every 10 minutes from 06:00 to 02:00 India time. Change the window in its `cron` lines, keeping in mind that the plan's 750 free hours a month are shared by every service on the account and that running out suspends all of them until the next month.
