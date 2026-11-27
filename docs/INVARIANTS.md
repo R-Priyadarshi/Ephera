@@ -219,6 +219,9 @@
     the same file id; an offset it cannot honour is refused and nothing partial is kept
   - A continued transfer is a new transfer: new transfer id, new key, its own receipt
   - A file completed before the drop must be confirmed again, never saved twice
+  - At most one receive loop may work on a file at a time: a transfer that names a file an
+    earlier attempt is still working on must wait for that attempt before it is decided, for
+    a bounded time (`INBOUND_ATTEMPT_WAIT_MS`), and be refused after that
 
 - Screen Wake Lock (Stage 26):
   - The lock may be held only while a transfer runs or waits to continue

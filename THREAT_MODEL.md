@@ -335,6 +335,7 @@ What a peer can and cannot do with it:
 | acknowledges more than it stored | The sender's count is clamped to what it sent. A receiver that over-reports only gets an offset it then has to refuse itself |
 | names an offset beyond what the receiver holds, or another total for the same file | Refused (`cannot_resume`); the kept half is dropped. A gap is never accepted |
 | names a file id the receiver does not hold | Treated as a new file from offset 0, or refused if it claims an offset |
+| names a file an earlier transfer is still writing here | Waits for the earlier transfer, at most 60 seconds, then is refused. Meanwhile it holds one of the receiver's transfer slots, like any open transfer, and at most one flow window of its data |
 | is a different device that joined the room while the first was away | Sent nothing. A transfer continues only to the device whose per-session marker it was sent to |
 | does not know the passphrase | Cannot pass the proof on the new connection, so nothing continues; continued data would be under a key it cannot derive anyway |
 | replays frames from before the drop | They do not open: the new connection has new nonces, so new keys (Stage 25) |

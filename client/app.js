@@ -5207,7 +5207,17 @@ async function handleOutboundControlFrame(frame, type) {
     }
     renderStateStrip();
   } else {
-    try { if (entry.row) entry.row.setStatus('receiver aborted'); } catch {}
+    const reason = normalizeReceiptReason(obj.reason);
+    const refusal = reason ? describeReceiverRefusal(reason) : null;
+    try {
+      if (entry.row) {
+        entry.row.setStatus(refusal ? refusal.status : 'receiver aborted');
+        if (refusal) {
+          entry.row.setProgress(-1);
+          entry.row.setOutcome(refusal.outcome, { warn: true });
+        }
+      }
+    } catch {}
     if (entry.ledgerTransfer) {
       updateTransferLedgerTransfer(entry.ledgerTransfer, {
         state: 'receipt-abort',
@@ -5744,6 +5754,27 @@ async function triggerIceRestart(reason) {
 
 /* ---------- Sender ---------- */
 
+// What a transfer looks like on the sending device once the receiver has refused or
+// stopped it, by the reason the receiver gave.
+function describeReceiverRefusal(reason) {
+  if (reason === 'too_large') {
+    return {
+      status: 'refused by receiver (too large)',
+      outcome: 'The other device receives in download mode, which holds files in memory and has a size limit. Ask them to choose “Save to a folder” (Chrome or Edge on a computer) for a file this large.',
+    };
+  }
+  if (reason === 'cannot_resume') {
+    return {
+      status: 'could not continue',
+      outcome: 'The other device no longer has the first part of this file, so it could not continue. Send the file again.',
+    };
+  }
+  return {
+    status: 'cancelled by receiver',
+    outcome: 'The other device stopped this transfer. Nothing was kept on their side.',
+  };
+}
+
 async function startOutboundTransfer(entry, { weight, passphrase, markE2E = false, ledgerTransfer = null, resume = null } = {}) {
   const file = entry && entry.file ? entry.file : entry;
   if (!file || !transport) return false;
@@ -5928,6 +5959,11 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
   try {
     await startPromise;
 
+    // The receiver refused or stopped this transfer while the last of it was going out.
+    // The send finished all the same, but nothing was delivered: settle it below like
+    // any other refusal instead of calling it sent.
+    if (!cancelled && localSender.cancelReason) throw new Error(String(localSender.cancelReason));
+
     row.setBytes(totalBytes || sentBytes);
     if (totalBytes > 0) row.setProgress(100);
     row.setSpeed('');
@@ -6015,26 +6051,12 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
 
     if (cancelled || cancellationReason) {
       const state = receiverCancelled ? 'receiver-cancelled' : 'cancelled';
-      const tooLarge = receiverCancelled && localSender.peerAbortReason === 'too_large';
-      const cannotResume = receiverCancelled && localSender.peerAbortReason === 'cannot_resume';
-      const status = tooLarge
-        ? 'refused by receiver (too large)'
-        : (cannotResume
-          ? 'could not continue'
-          : (receiverCancelled ? 'cancelled by receiver' : 'cancelled'));
+      const refusal = receiverCancelled ? describeReceiverRefusal(localSender.peerAbortReason) : null;
+      const status = refusal ? refusal.status : 'cancelled';
       row.setStatus(status);
       row.setProgress(-1);
       row.setSpeed('');
-      if (cannotResume) {
-        row.setOutcome('The other device no longer has the first part of this file, so it could not continue. Send the file again.', { warn: true });
-      } else if (tooLarge) {
-        row.setOutcome(
-          'The other device receives in download mode, which holds files in memory and has a size limit. Ask them to choose “Save to a folder” (Chrome or Edge on a computer) for a file this large.',
-          { warn: true }
-        );
-      } else if (receiverCancelled) {
-        row.setOutcome('The other device stopped this transfer. Nothing was kept on their side.', { warn: true });
-      }
+      if (refusal) row.setOutcome(refusal.outcome, { warn: true });
       addActivity('warn', `Outbound ${status}: ${displayName}`);
       if (ledgerTransfer) {
         updateTransferLedgerTransfer(ledgerTransfer, {
@@ -6575,6 +6597,46 @@ function getCompletedFile(fileId) {
   return value;
 }
 
+// Stage 26: one receive loop per file at a time. An earlier attempt at a file can still be
+// running here when its continuation arrives: it had the rest of the file queued when the
+// link dropped, or it is in the middle of a write. What it leaves behind (the complete
+// file, a partial one, or nothing) decides what the continuation is, so the continuation
+// waits for it. Bounded by the number of transfers that can be open at once.
+const INBOUND_ATTEMPT_WAIT_MS = 60 * 1000;
+const inboundAttempts = new Map();
+
+// Resolves with this loop's claim on the file once no earlier loop is working on it, or
+// with null if one still is after INBOUND_ATTEMPT_WAIT_MS. Looking and claiming happen in
+// one step, so two loops that waited for the same one cannot both go ahead.
+async function claimInboundAttempt(fileId) {
+  const deadline = Date.now() + INBOUND_ATTEMPT_WAIT_MS;
+  for (;;) {
+    const earlier = inboundAttempts.get(fileId);
+    if (!earlier) {
+      const attempt = { fileId, settled: null, done: null };
+      attempt.settled = new Promise((resolve) => { attempt.done = resolve; });
+      inboundAttempts.set(fileId, attempt);
+      return attempt;
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
+    if (E2E_STATE) E2E_STATE.inboundAttemptWaits = (E2E_STATE.inboundAttemptWaits || 0) + 1;
+    let timer = null;
+    // eslint-disable-next-line no-await-in-loop
+    await Promise.race([
+      earlier.settled,
+      new Promise((resolve) => { timer = setTimeout(resolve, left); }),
+    ]);
+    clearTimeout(timer);
+  }
+}
+
+function releaseInboundAttempt(attempt) {
+  if (!attempt) return;
+  if (inboundAttempts.get(attempt.fileId) === attempt) inboundAttempts.delete(attempt.fileId);
+  attempt.done();
+}
+
 // The session is over: nothing interrupted outlives it.
 function clearResumeState() {
   endLinkRecovery({ quiet: true });
@@ -6697,6 +6759,7 @@ async function handleIncomingSession(session) {
   let targetReady = false;
   let keptAsPartial = false;
   let alreadyComplete = null;
+  let inboundAttempt = null;
   const sessionEpochAtStart = sessionEpoch;
 
   // At most one receipt per transfer: the receipt has a single nonce under the transfer
@@ -6841,6 +6904,15 @@ async function handleIncomingSession(session) {
     let next = await reader.read();
     if (cancelled) throw new Error('cancelled');
     await applyMeta();
+
+    // Stage 26: an earlier attempt at this same file may still be finishing here. Let it,
+    // before deciding what this transfer is: decided any sooner, a continuation would be
+    // refused, or saved as a second copy, while the first attempt completes the file.
+    if (resumeFields) {
+      inboundAttempt = await claimInboundAttempt(resumeFields.fileId);
+      if (cancelled) throw new Error('cancelled');
+      if (!inboundAttempt) throw new ResumeRefusedError();
+    }
 
     // Stage 26: the rest of a file that was cut off, a file this device already has, or
     // a new file (client/resume.js).
@@ -7010,7 +7082,7 @@ async function handleIncomingSession(session) {
         }
       }
 
-      if (IS_E2E && E2E_RECV_DELAY_MS > 0) {
+      if (IS_E2E && E2E_RECV_DELAY_MS > 0 && !alreadyComplete) {
         // Test-only slow consumer simulation. With flow control negotiated the
         // sender is paced to this rate; without it the bounded receive queue
         // overflows and the transfer aborts by design.
@@ -7219,6 +7291,8 @@ async function handleIncomingSession(session) {
     });
     addActivity('warn', `Inbound ${cancelled ? 'cancelled' : 'aborted'}: ${id.slice(0, 8)} (${err && err.message ? err.message : 'receive failed'})`);
   } finally {
+    // Whatever this attempt leaves behind is in place by now: a continuation may decide.
+    releaseInboundAttempt(inboundAttempt);
     try { reader.releaseLock(); } catch {}
     // A paused file keeps the Discard button keepInboundPartial() gave its row.
     if (!keptAsPartial) row.setCancel(null);

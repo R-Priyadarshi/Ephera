@@ -3763,6 +3763,26 @@ async function run() {
         const stillOpen = await sender.evaluate(() => window.__epheraE2E.transportOpen);
         if (!stillOpen) throw new Error('A refused file tore down the whole session');
 
+        console.log(`--- E2E (${label}): a small file over what is left is refused with the reason too ---`);
+        // Small enough to be handed over in one go, so the refusal arrives after the sender
+        // has finished sending. The row must say why, not "sent".
+        await sender.setInputFiles('#file-input', [{
+          name: 'small-over-limit.bin',
+          mimeType: 'application/octet-stream',
+          buffer: Buffer.alloc(768 * 1024, 0x42),
+        }]);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        const smallRow = () => sender.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-out'))
+          .map((row) => row.textContent).find((text) => text.includes('small-over-limit.bin')) || '');
+        try {
+          await sender.waitForFunction(() => Array.from(document.querySelectorAll('#transfers .transfer-out'))
+            .some((row) => row.textContent.includes('small-over-limit.bin') && row.textContent.includes('refused by receiver (too large)')), null, { timeout: 15_000 });
+        } catch {
+          throw new Error(`The sender did not say why the small file was refused: ${(await smallRow()).slice(0, 140)}`);
+        }
+        if (!(await smallRow()).includes('download mode')) throw new Error('The sender was not told what to do about the small refused file');
+
         console.log(`--- E2E (${label}): removing the held file frees the budget for the next one ---`);
         await receiver.evaluate(() => {
           const remove = Array.from(document.querySelectorAll('#transfers .transfer-action')).find((b) => b.textContent === 'Remove');
@@ -4540,6 +4560,83 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: twelve files interrupted at different stages each arrived exactly once ---`);
     }
 
+    async function runResumeSlowReceiverScenario() {
+      const label = 'resume-slow-receiver';
+      // A slow receiver is still writing a file after the sender has handed all of it over.
+      // The link drops then and is back before the receiver has finished. The first attempt
+      // completes the file by itself, so its continuation must neither be refused nor be
+      // saved as a second copy: it waits for the first attempt and is confirmed.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&recvDelayMs=250' });
+      const files = [
+        // Fits in one flow window: sent in one go, with nothing confirmed when the link drops.
+        { name: 'slow-a.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(44 * 64 * 1024) },
+        // Larger than the window: part of it is confirmed by the time all of it has been sent.
+        { name: 'slow-b.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(50 * 64 * 1024) },
+      ];
+      const names = files.map((f) => f.name);
+
+      try {
+        await installFakeFolderPicker(receiver);
+        await receiver.evaluate(() => document.getElementById('pick-receive-folder').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): everything is sent, the receiver is still writing, and the link drops ---`);
+        await sender.setInputFiles('#file-input', files);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        await sender.waitForFunction(() => {
+          const rows = Array.from(document.querySelectorAll('#transfers .transfer-out'));
+          return rows.length === 2 && rows.every((r) => r.textContent.includes('sent (awaiting receipt)'));
+        }, null, { timeout: 40_000 });
+        const before = await receiver.evaluate(() => ({
+          done: window.__epheraE2E.recvDoneCount || 0,
+          saved: window.__epheraFakeFs.list().length,
+        }));
+        if (before.done !== 0) throw new Error('The receiver finished a file before the link dropped; the scenario tested nothing');
+        await receiver.evaluate(() => window.__epheraE2E.dropLink());
+        await Promise.all([sender, receiver].map((page) => page.waitForFunction(() => (window.__epheraE2E.linkRecoveries || 0) >= 1, null, { timeout: 8_000 })));
+
+        console.log(`--- E2E (${label}): each file is confirmed once and saved once ---`);
+        await waitLinkVerified(sender, receiver);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 2, null, { timeout: 60_000 });
+        const saved = await receiver.evaluate(async () => {
+          const out = {};
+          for (const name of window.__epheraFakeFs.list()) out[name] = await window.__epheraFakeFs.sha256(name);
+          return out;
+        });
+        if (Object.keys(saved).sort().join('|') !== names.join('|')) {
+          throw new Error(`Saved files differ from the files sent: ${Object.keys(saved).sort().join(', ')}`);
+        }
+        for (const f of files) {
+          if (saved[f.name] !== sha256Hex(f.buffer)) throw new Error(`${f.name} arrived damaged`);
+        }
+
+        const s = await resumeState(sender);
+        const r = await resumeState(receiver);
+        if (s.error || r.error) throw new Error(`Unexpected error state: ${s.error || r.error}`);
+        if (r.refused !== 0) throw new Error('A continuation was refused although the first attempt completed the file');
+        if (s.resumedOut !== 2) throw new Error(`Expected both files to be continued, got ${s.resumedOut}`);
+        if (s.outRows.length !== 2 || !s.outRows.every((t) => t.includes('delivered (saved)'))) {
+          throw new Error(`Sender rows: ${JSON.stringify(s.outRows.map((t) => t.slice(0, 70)))}`);
+        }
+        if (r.inRows.length !== 2 || !r.inRows.every((t) => t.includes('received'))) {
+          throw new Error(`Receiver rows: ${JSON.stringify(r.inRows.map((t) => t.slice(0, 70)))}`);
+        }
+        const counts = await Promise.all([
+          sender.evaluate(() => window.__epheraE2E.deliveredCount || 0),
+          receiver.evaluate(() => window.__epheraE2E.inboundAttemptWaits || 0),
+        ]);
+        if (counts[0] !== 2) throw new Error(`Sender counted ${counts[0]} deliveries for 2 files`);
+        // The link has to have come back while the first attempt was still writing, or
+        // this run did not test the wait.
+        if (counts[1] < 1) throw new Error('No continuation had to wait for a first attempt');
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: files the receiver was still writing were confirmed once, not refused and not saved twice ---`);
+    }
+
     async function runResumeDownloadModeScenario() {
       const label = 'resume-download-mode';
       // The guest sends; the host holds the file in memory (download mode) and is the one
@@ -5052,6 +5149,7 @@ async function run() {
       await runResumeAfterDropScenario();
       await runResumeAfterNetworkLossScenario();
       await runResumeManyFilesScenario();
+      await runResumeSlowReceiverScenario();
       await runResumeDownloadModeScenario();
       await runResumeRefusedScenario();
       await runResumeImposterScenario();
@@ -5379,6 +5477,7 @@ async function run() {
     await runResumeAfterDropScenario();
     await runResumeAfterNetworkLossScenario();
     await runResumeManyFilesScenario();
+    await runResumeSlowReceiverScenario();
     await runResumeDownloadModeScenario();
     await runResumeRefusedScenario();
     await runResumeImposterScenario();
