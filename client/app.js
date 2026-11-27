@@ -1652,7 +1652,7 @@ function renderInviteQr(payload) {
     lastInviteQrPayload = text;
     if (clearInviteQrBtn) clearInviteQrBtn.disabled = false;
     if (showInviteQrBtn) showInviteQrBtn.hidden = true;
-    setQrPairingState('Scan this code with the other device’s camera.', true);
+    setQrPairingState('Point the other device’s camera or Google Lens at this code. It opens Ephera and joins the room.', true);
     updateQrE2EState();
     return true;
   } catch {

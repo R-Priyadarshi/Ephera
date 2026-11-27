@@ -2054,6 +2054,26 @@ async function run() {
           throw new Error(`Expected visible invite QR with payload, got ${JSON.stringify(qr)}`);
         }
 
+        // A phone's camera app or Google Lens opens whatever the QR holds, so it must be a
+        // plain link to this app that joins by itself, with the secrets only in the fragment.
+        let qrLink = null;
+        try { qrLink = new URL(qr.payload); } catch {}
+        if (!qrLink || qrLink.origin !== new URL(appBaseUrl).origin) {
+          throw new Error(`Expected the invite QR to hold a link to the app, got ${String(qr.payload).slice(0, 40)}...`);
+        }
+        if (qrLink.searchParams.get('autojoin') !== '1' || !qrLink.searchParams.get('roomId')) {
+          throw new Error('Expected the invite QR link to carry roomId and autojoin=1');
+        }
+        for (const k of ['roomJoinKey', 'joinKey', 'passphrase']) {
+          if (qrLink.searchParams.has(k)) throw new Error(`Expected ${k} to stay out of the invite QR link's query`);
+        }
+        const qrSecrets = new URLSearchParams(qrLink.hash.replace(/^#/, ''));
+        if (!qrSecrets.get('roomJoinKey')) throw new Error('Expected the invite QR link fragment to carry roomJoinKey');
+        const senderPass = await sender.evaluate(() => String((document.getElementById('passphrase') || {}).value || '').trim());
+        if (senderPass && qrSecrets.get('passphrase') !== senderPass) {
+          throw new Error('Expected the invite QR link fragment to carry the passphrase');
+        }
+
         const m = String(qr.dataUrl || '').match(/^data:image\/png;base64,(.+)$/);
         if (!m || !m[1]) throw new Error('Invite QR data URL is not PNG base64');
         const qrPath = path.join(tmpDir, `${label}.png`);

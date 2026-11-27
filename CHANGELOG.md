@@ -2,6 +2,15 @@
 
 ## 2026-11-27
 
+### Invite QR opens with any phone camera
+
+- **The invite QR code now holds a plain join link.** It used to hold a block of JSON that only
+  Ephera's own scanner understood, so a phone's camera app or Google Lens showed text instead of
+  a link, although the page told people to use their camera. The link joins the room when
+  opened; the join key and passphrase sit in the fragment, which is never sent to a server and is
+  removed from the address bar once read. Ephera's scanner reads the link too, and still reads
+  QR codes shown by older versions.
+
 ### Fixed after two independent reviews (Stage 25)
 
 Server:
