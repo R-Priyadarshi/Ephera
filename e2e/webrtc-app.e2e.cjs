@@ -2996,8 +2996,25 @@ async function run() {
 	                  entry.first16 = [];
 	                  entry.last16 = [];
 
+	                  entry.seeks = 0;
+
 	                  let aborted = false;
 	                  let closed = false;
+	                  // Where the next write goes; null means at the end. Like the real
+	                  // stream, a write behind the end overwrites what is there.
+	                  let cursor = null;
+
+	                  const flatten = () => {
+	                    if (entry.chunks.length === 1) return entry.chunks[0];
+	                    const flat = new Uint8Array(entry.size);
+	                    let off = 0;
+	                    for (const c of entry.chunks) {
+	                      flat.set(c, off);
+	                      off += c.byteLength;
+	                    }
+	                    entry.chunks = [flat];
+	                    return flat;
+	                  };
 
 	                  return {
 	                    async write(v) {
@@ -3006,8 +3023,31 @@ async function run() {
 	                      const u8 = normalizeChunk(v);
 	                      const copy = new Uint8Array(u8.byteLength);
 	                      copy.set(u8);
-	                      entry.chunks.push(copy);
-	                      entry.size += copy.byteLength;
+	                      if (cursor === null || cursor === entry.size) {
+	                        entry.chunks.push(copy);
+	                        entry.size += copy.byteLength;
+	                        if (cursor !== null) cursor = entry.size;
+	                        return;
+	                      }
+	                      if (cursor > entry.size) throw new Error('fake folder: write past the end of the file');
+	                      const end = cursor + copy.byteLength;
+	                      let flat = flatten();
+	                      if (end > flat.byteLength) {
+	                        const grown = new Uint8Array(end);
+	                        grown.set(flat, 0);
+	                        flat = grown;
+	                      }
+	                      flat.set(copy, cursor);
+	                      entry.chunks = [flat];
+	                      entry.size = flat.byteLength;
+	                      cursor = end;
+	                    },
+	                    async seek(position) {
+	                      if (aborted) throw new Error('writable aborted');
+	                      if (closed) throw new Error('writable closed');
+	                      if (!Number.isSafeInteger(position) || position < 0) throw new TypeError('invalid seek position');
+	                      cursor = position;
+	                      entry.seeks += 1;
 	                    },
 	                    async close() {
 	                      if (aborted) throw new Error('writable aborted');
@@ -3041,6 +3081,17 @@ async function run() {
 	            const e = files[name];
 	            if (!e || !e.data) return null;
 	            return { name, size: e.size >>> 0, sum: e.sum >>> 0, first16: e.first16, last16: e.last16 };
+	          },
+	          // Finished files only. The sum above does not depend on byte order; this does.
+	          async sha256(name) {
+	            const e = files[name];
+	            if (!e || !e.data) return null;
+	            const d = await crypto.subtle.digest('SHA-256', e.data);
+	            return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');
+	          },
+	          seeks(name) {
+	            const e = files[name];
+	            return e ? (e.seeks || 0) : 0;
 	          },
 	        };
 
@@ -4193,6 +4244,629 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: no overwrite, no lost twin, portable names, no leftovers ---`);
     }
 
+    /* ---------- Stage 26: resume after a dropped connection, screen wake lock ---------- */
+
+    const sha256Hex = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
+    const MIB = 1024 * 1024;
+
+    function waitLinkVerified(...pages) {
+      return Promise.all(pages.map((page) => page.waitForFunction(
+        () => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true,
+        null,
+        { timeout: 25_000 }
+      )));
+    }
+
+    // A host and a guest connected in one room with the same passphrase.
+    async function connectPair({ label, hostExtra = '', guestExtra = '', hostCtxOptions = null, guestCtxOptions = null, initScript = null }) {
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
+      const hostCtx = await newContext(hostCtxOptions || {});
+      const guestCtx = await newContext(guestCtxOptions || {});
+      if (initScript) {
+        await hostCtx.addInitScript(initScript);
+        await guestCtx.addInitScript(initScript);
+      }
+      const host = await hostCtx.newPage();
+      const guest = await guestCtx.newPage();
+      await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${hostExtra}${secretHash}`, { waitUntil: 'domcontentloaded' });
+      await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+      await guest.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${guestExtra}${secretHash}`, { waitUntil: 'domcontentloaded' });
+      await waitLinkVerified(host, guest);
+      return { host, guest, hostCtx, guestCtx, roomId, roomJoinKey };
+    }
+
+    function waitRowText(page, direction, text, timeout = 8_000) {
+      return page.waitForFunction(
+        ({ d, t }) => Array.from(document.querySelectorAll(`#transfers .transfer-${d}`)).some((r) => r.textContent.includes(t)),
+        { d: direction, t: text },
+        { timeout }
+      );
+    }
+
+    function resumeState(page) {
+      return page.evaluate(() => {
+        const s = window.__epheraE2E;
+        return {
+          error: s.error || '',
+          linkRecoveries: s.linkRecoveries || 0,
+          resumedOut: s.resumedOutboundCount || 0,
+          resumedIn: s.resumedInboundCount || 0,
+          outOffset: s.lastOutboundResumeOffset || 0,
+          inOffset: s.lastResumeOffset || 0,
+          partialsKept: s.inboundPartialsKept || 0,
+          refused: s.resumeRefusedCount || 0,
+          wakeLockWanted: !!s.wakeLockWanted,
+          recvBytes: s.recvBytes || 0,
+          noticeVisible: !document.getElementById('notice').hidden,
+          outRows: Array.from(document.querySelectorAll('#transfers .transfer-out')).map((r) => r.textContent),
+          inRows: Array.from(document.querySelectorAll('#transfers .transfer-in')).map((r) => r.textContent),
+        };
+      });
+    }
+
+    async function runResumeAfterDropScenario() {
+      const label = 'resume-after-drop';
+      // The host sends; the guest saves into a folder, slowly enough for the test to cut in.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&recvDelayMs=6' });
+      const name = 'resume-me.bin';
+      const body = crypto.randomBytes(16 * MIB);
+
+      // Stored so far of the file being received, across resumes.
+      const waitStored = (target) => receiver.waitForFunction((t) => {
+        const s = window.__epheraE2E;
+        const base = s.resumedInboundCount ? (s.lastResumeOffset || 0) : 0;
+        return base + (s.recvBytes || 0) >= t;
+      }, target, { timeout: 40_000 });
+
+      try {
+        await installFakeFolderPicker(receiver);
+        await receiver.evaluate(() => document.getElementById('pick-receive-folder').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        const idle = [await resumeState(sender), await resumeState(receiver)];
+        if (idle.some((s) => s.wakeLockWanted)) throw new Error('The screen lock was wanted before any transfer');
+
+        console.log(`--- E2E (${label}): the link drops a third of the way in ---`);
+        await sendOneFile(sender, name, body);
+        await waitStored(5 * MIB);
+        await sender.evaluate(() => window.__epheraE2E.dropLink());
+        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+
+        const pausedSender = await resumeState(sender);
+        const pausedReceiver = await resumeState(receiver);
+        if (pausedReceiver.partialsKept !== 1) throw new Error(`Receiver kept ${pausedReceiver.partialsKept} partial files, expected 1`);
+        if (!pausedSender.wakeLockWanted || !pausedReceiver.wakeLockWanted) throw new Error('The screen lock was let go while a transfer was waiting to continue');
+        if (pausedSender.outRows.length !== 1 || pausedReceiver.inRows.length !== 1) {
+          throw new Error(`Expected one row per device while paused, got ${pausedSender.outRows.length}/${pausedReceiver.inRows.length}`);
+        }
+        const storedAtFirstDrop = pausedReceiver.recvBytes;
+        const unfinished = await receiver.evaluate((n) => ({ list: window.__epheraFakeFs.list(), done: !!window.__epheraFakeFs.digest(n) }), name);
+        if (unfinished.list.join('|') !== name || unfinished.done) throw new Error(`Unexpected folder state while paused: ${JSON.stringify(unfinished)}`);
+
+        console.log(`--- E2E (${label}): it continues on a new connection, from what the receiver confirmed ---`);
+        await waitLinkVerified(sender, receiver);
+        await sender.waitForFunction(() => (window.__epheraE2E.resumedOutboundCount || 0) === 1, null, { timeout: 20_000 });
+        await receiver.waitForFunction(() => (window.__epheraE2E.resumedInboundCount || 0) === 1, null, { timeout: 20_000 });
+        const first = { sender: await resumeState(sender), receiver: await resumeState(receiver) };
+        if (first.sender.outOffset !== first.receiver.inOffset) {
+          throw new Error(`Devices disagree on the resume point: ${first.sender.outOffset} vs ${first.receiver.inOffset}`);
+        }
+        if (first.sender.outOffset < 1 * MIB || first.sender.outOffset > storedAtFirstDrop) {
+          throw new Error(`Resume point ${first.sender.outOffset} is not within what was stored (${storedAtFirstDrop})`);
+        }
+
+        console.log(`--- E2E (${label}): it drops again, this time from the other device ---`);
+        await waitStored(11 * MIB);
+        await receiver.evaluate(() => window.__epheraE2E.dropLink());
+        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+        await waitLinkVerified(sender, receiver);
+        await sender.waitForFunction(() => (window.__epheraE2E.resumedOutboundCount || 0) === 2, null, { timeout: 20_000 });
+        await receiver.waitForFunction(() => (window.__epheraE2E.resumedInboundCount || 0) === 2, null, { timeout: 20_000 });
+        const second = { sender: await resumeState(sender), receiver: await resumeState(receiver) };
+        if (second.sender.outOffset !== second.receiver.inOffset) {
+          throw new Error(`Devices disagree on the second resume point: ${second.sender.outOffset} vs ${second.receiver.inOffset}`);
+        }
+        if (second.sender.outOffset <= first.sender.outOffset) {
+          throw new Error(`The second resume did not start later than the first (${second.sender.outOffset} vs ${first.sender.outOffset})`);
+        }
+
+        console.log(`--- E2E (${label}): the saved file is byte-identical ---`);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 1, null, { timeout: 60_000 });
+        const saved = await receiver.evaluate(async (n) => ({
+          list: window.__epheraFakeFs.list(),
+          digest: window.__epheraFakeFs.digest(n),
+          sha256: await window.__epheraFakeFs.sha256(n),
+          seeks: window.__epheraFakeFs.seeks(n),
+        }), name);
+        if (saved.list.join('|') !== name) throw new Error(`Expected exactly one saved file, got ${saved.list.join(', ')}`);
+        if (!saved.digest || saved.digest.size !== body.length) throw new Error(`Saved size ${saved.digest && saved.digest.size} differs from ${body.length}`);
+        if (saved.sha256 !== sha256Hex(body)) throw new Error('The resumed file differs from the file that was sent');
+        if (saved.seeks !== 2) throw new Error(`Expected the file to be repositioned twice, got ${saved.seeks}`);
+
+        const done = { sender: await resumeState(sender), receiver: await resumeState(receiver) };
+        if (done.sender.outRows.length !== 1 || !done.sender.outRows[0].includes('delivered (saved)')) {
+          throw new Error(`Sender rows after the resume: ${JSON.stringify(done.sender.outRows)}`);
+        }
+        if (done.receiver.inRows.length !== 1 || !done.receiver.inRows[0].includes('received')) {
+          throw new Error(`Receiver rows after the resume: ${JSON.stringify(done.receiver.inRows)}`);
+        }
+        if (done.sender.error || done.receiver.error) throw new Error(`Unexpected error state: ${done.sender.error || done.receiver.error}`);
+        if (done.sender.noticeVisible || done.receiver.noticeVisible) throw new Error('The "connection lost" notice was still showing after the reconnect');
+        await Promise.all([sender, receiver].map((page) => page.waitForFunction(() => window.__epheraE2E.wakeLockWanted === false, null, { timeout: 5_000 })));
+
+        console.log(`--- E2E (${label}): the restored connection takes a new file ---`);
+        const after = crypto.randomBytes(300 * 1024);
+        await sendOneFile(sender, 'after-resume.bin', after);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 2, null, { timeout: 20_000 });
+        const afterSha = await receiver.evaluate(() => window.__epheraFakeFs.sha256('after-resume.bin'));
+        if (afterSha !== sha256Hex(after)) throw new Error('A file sent after the resume arrived damaged');
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a transfer cut off twice continued each time and arrived byte-identical ---`);
+    }
+
+    async function runResumeAfterNetworkLossScenario() {
+      const label = 'resume-after-network-loss';
+      // What a phone changing networks looks like: the peer link and the link to the
+      // signaling server go at the same moment, and come back a little later.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&recvDelayMs=6' });
+      const name = 'network-loss.bin';
+      const body = crypto.randomBytes(14 * MIB);
+
+      const waitStored = (target) => receiver.waitForFunction((t) => {
+        const s = window.__epheraE2E;
+        const base = s.resumedInboundCount ? (s.lastResumeOffset || 0) : 0;
+        return base + (s.recvBytes || 0) >= t;
+      }, target, { timeout: 40_000 });
+      const loseNetwork = (page) => page.evaluate(() => {
+        window.__epheraE2E.closeSignaling();
+        window.__epheraE2E.dropLink();
+      });
+
+      try {
+        await installFakeFolderPicker(receiver);
+        await receiver.evaluate(() => document.getElementById('pick-receive-folder').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): the device that made the room loses its network ---`);
+        await sendOneFile(sender, name, body);
+        await waitStored(4 * MIB);
+        await loseNetwork(sender);
+        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+        await waitLinkVerified(sender, receiver);
+        await receiver.waitForFunction(() => (window.__epheraE2E.resumedInboundCount || 0) === 1, null, { timeout: 30_000 });
+
+        console.log(`--- E2E (${label}): then the device that joined loses its network ---`);
+        await waitStored(9 * MIB);
+        await loseNetwork(receiver);
+        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+        await waitLinkVerified(sender, receiver);
+        await receiver.waitForFunction(() => (window.__epheraE2E.resumedInboundCount || 0) === 2, null, { timeout: 30_000 });
+
+        console.log(`--- E2E (${label}): the saved file is byte-identical ---`);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 1, null, { timeout: 60_000 });
+        const saved = await receiver.evaluate(async (n) => ({
+          list: window.__epheraFakeFs.list(),
+          sha256: await window.__epheraFakeFs.sha256(n),
+        }), name);
+        if (saved.list.join('|') !== name) throw new Error(`Expected exactly one saved file, got ${saved.list.join(', ')}`);
+        if (saved.sha256 !== sha256Hex(body)) throw new Error('The file differs from the file that was sent');
+        const s = await resumeState(sender);
+        const r = await resumeState(receiver);
+        if (s.error || r.error) throw new Error(`Unexpected error state: ${s.error || r.error}`);
+        if (s.outRows.length !== 1 || r.inRows.length !== 1) throw new Error(`Expected one row per device, got ${s.outRows.length}/${r.inRows.length}`);
+        const signaling = await Promise.all([sender, receiver].map((page) => page.evaluate(() => window.__epheraE2E.signalingConnected === true)));
+        if (signaling.some((ok) => !ok)) throw new Error('A device did not get its signaling connection back');
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a transfer continued after each device in turn lost its whole network ---`);
+    }
+
+    async function runResumeManyFilesScenario() {
+      const label = 'resume-many-files';
+      // Twelve files in one go: when the link drops, some are done, several are in flight,
+      // some have barely started and the rest are still queued. Each has to arrive once.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&recvDelayMs=60' });
+      const files = [];
+      for (let i = 0; i < 12; i++) {
+        files.push({
+          name: `batch-${String(i).padStart(2, '0')}.bin`,
+          mimeType: 'application/octet-stream',
+          buffer: crypto.randomBytes(300 * 1024 * (i + 1)),
+        });
+      }
+      const names = files.map((f) => f.name);
+
+      try {
+        await installFakeFolderPicker(receiver);
+        await receiver.evaluate(() => document.getElementById('pick-receive-folder').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): the link drops with files done, in flight, and still queued ---`);
+        await sender.setInputFiles('#file-input', files);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) >= 2, null, { timeout: 40_000 });
+        await receiver.evaluate(() => window.__epheraE2E.dropLink());
+        await Promise.all([sender, receiver].map((page) => page.waitForFunction(() => (window.__epheraE2E.linkRecoveries || 0) >= 1, null, { timeout: 8_000 })));
+        const deliveredAtDrop = await sender.evaluate(() => window.__epheraE2E.deliveredSavedCount || 0);
+        if (deliveredAtDrop >= files.length) throw new Error('The link dropped too late to interrupt anything');
+
+        console.log(`--- E2E (${label}): every file arrives exactly once (${deliveredAtDrop} were done before the drop) ---`);
+        await waitLinkVerified(sender, receiver);
+        await sender.waitForFunction((n) => (window.__epheraE2E.deliveredSavedCount || 0) === n, files.length, { timeout: 120_000 });
+        const saved = await receiver.evaluate(async () => {
+          const out = {};
+          for (const name of window.__epheraFakeFs.list()) out[name] = await window.__epheraFakeFs.sha256(name);
+          return out;
+        });
+        if (Object.keys(saved).sort().join('|') !== names.join('|')) {
+          throw new Error(`Saved files differ from the files sent: ${Object.keys(saved).sort().join(', ')}`);
+        }
+        for (const f of files) {
+          if (saved[f.name] !== sha256Hex(f.buffer)) throw new Error(`${f.name} arrived damaged`);
+        }
+
+        const s = await resumeState(sender);
+        const r = await resumeState(receiver);
+        if (s.error || r.error) throw new Error(`Unexpected error state: ${s.error || r.error}`);
+        if (s.outRows.length !== files.length || !s.outRows.every((t) => t.includes('delivered (saved)'))) {
+          throw new Error(`Sender rows: ${JSON.stringify(s.outRows.map((t) => t.slice(0, 60)))}`);
+        }
+        if (r.inRows.length !== files.length || !r.inRows.every((t) => t.includes('received'))) {
+          throw new Error(`Receiver rows: ${JSON.stringify(r.inRows.map((t) => t.slice(0, 60)))}`);
+        }
+        const delivered = await sender.evaluate(() => window.__epheraE2E.deliveredCount || 0);
+        if (delivered !== files.length) throw new Error(`Sender counted ${delivered} deliveries for ${files.length} files`);
+        if (s.resumedOut < 1) throw new Error('Nothing was continued');
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: twelve files interrupted at different stages each arrived exactly once ---`);
+    }
+
+    async function runResumeDownloadModeScenario() {
+      const label = 'resume-download-mode';
+      // The guest sends; the host holds the file in memory (download mode) and is the one
+      // that offers the replacement connection.
+      const { host: receiver, guest: sender, hostCtx, guestCtx } = await connectPair({
+        label,
+        hostExtra: '&recvDelayMs=6',
+        hostCtxOptions: { acceptDownloads: true },
+      });
+      const name = 'resume-download.bin';
+      const body = crypto.randomBytes(10 * MIB);
+
+      try {
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await receiver.waitForFunction(() => window.__epheraE2E.receiveDestinationMode === 'download', null, { timeout: 5_000 });
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        const downloads = [];
+        receiver.on('download', (d) => downloads.push(d));
+
+        console.log(`--- E2E (${label}): the link drops while the file is held in memory ---`);
+        await sendOneFile(sender, name, body);
+        await receiver.waitForFunction((t) => (window.__epheraE2E.recvBytes || 0) >= t, 4 * MIB, { timeout: 40_000 });
+        await receiver.evaluate(() => window.__epheraE2E.dropLink());
+        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+        if (downloads.length !== 0) throw new Error('A download was offered for an unfinished file');
+
+        console.log(`--- E2E (${label}): it continues and the download is byte-identical ---`);
+        await waitLinkVerified(sender, receiver);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredDownloadCount || 0) === 1, null, { timeout: 60_000 });
+        for (let i = 0; i < 100 && downloads.length === 0; i++) {
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        if (downloads.length !== 1) throw new Error(`Expected one download, got ${downloads.length}`);
+        if (downloads[0].suggestedFilename() !== name) throw new Error(`Download was named ${downloads[0].suggestedFilename()}`);
+        const saved = fs.readFileSync(await downloads[0].path());
+        if (!saved.equals(body)) throw new Error(`The resumed download differs from the sent file (${saved.length} vs ${body.length} bytes)`);
+
+        const s = await resumeState(sender);
+        const r = await resumeState(receiver);
+        if (s.resumedOut !== 1 || r.resumedIn !== 1) throw new Error(`Expected one resume on each device, got ${s.resumedOut}/${r.resumedIn}`);
+        if (s.outOffset !== r.inOffset || s.outOffset < 1 * MIB) throw new Error(`Unexpected resume point: ${s.outOffset} vs ${r.inOffset}`);
+        if (s.error || r.error) throw new Error(`Unexpected error state: ${s.error || r.error}`);
+        if (r.inRows.length !== 1) throw new Error(`Receiver shows ${r.inRows.length} rows for one file`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a file held in memory continued after a drop and downloaded intact ---`);
+    }
+
+    async function runResumeRefusedScenario() {
+      const label = 'resume-refused';
+      // The guest sends; the host saves into a folder. The host is the device that offers
+      // the replacement connection, 750 ms after it notices the drop, so what the test does
+      // on the host right after the drop happens before any reconnect.
+      const { host: receiver, guest: sender, hostCtx, guestCtx } = await connectPair({ label, hostExtra: '&recvDelayMs=6' });
+      const name = 'refused.bin';
+      const body = crypto.randomBytes(8 * MIB);
+
+      const receivedSince = (before, target) => receiver.waitForFunction(
+        ({ b, t }) => (window.__epheraE2E.recvTotalBytes || 0) - b >= t,
+        { b: before, t: target },
+        { timeout: 40_000 }
+      );
+      const recvTotal = () => receiver.evaluate(() => window.__epheraE2E.recvTotalBytes || 0);
+      // Drop the link, wait for the paused row, then press the button with that label.
+      const dropThenPress = (buttonId) => receiver.evaluate(async (id) => {
+        window.__epheraE2E.dropLink();
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline) {
+          const discard = Array.from(document.querySelectorAll('#transfers .transfer-in .transfer-cancel'))
+            .find((b) => !b.hidden && b.textContent === 'Discard');
+          if (discard) {
+            if (id) document.getElementById(id).click();
+            else discard.click();
+            return;
+          }
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        throw new Error('The paused file never offered Discard');
+      }, buttonId);
+
+      try {
+        await installFakeFolderPicker(receiver);
+        await receiver.evaluate(() => document.getElementById('pick-receive-folder').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): the receiver discards its half while the link is down ---`);
+        let before = await recvTotal();
+        await sendOneFile(sender, name, body);
+        await receivedSince(before, 3 * MIB);
+        await dropThenPress('');
+        await receiver.waitForFunction(() => window.__epheraFakeFs.list().length === 0, null, { timeout: 5_000 });
+
+        console.log(`--- E2E (${label}): the sender is told it cannot continue, and nothing partial is kept ---`);
+        await waitLinkVerified(sender, receiver);
+        await receiver.waitForFunction(() => (window.__epheraE2E.resumeRefusedCount || 0) === 1, null, { timeout: 20_000 });
+        await waitRowText(sender, 'out', 'could not continue', 10_000);
+        const refused = { sender: await resumeState(sender), receiver: await resumeState(receiver) };
+        if (refused.sender.outOffset < 1 * MIB) throw new Error(`The sender did not try to continue (offset ${refused.sender.outOffset})`);
+        if (!refused.sender.outRows.some((t) => t.includes('Send the file again'))) throw new Error('The sender was not told to send the file again');
+        if (refused.sender.error || refused.receiver.error) throw new Error(`Unexpected error state: ${refused.sender.error || refused.receiver.error}`);
+        const leftovers = await receiver.evaluate(() => window.__epheraFakeFs.list());
+        if (leftovers.length !== 0) throw new Error(`A refused resume left files behind: ${leftovers.join(', ')}`);
+        const delivered = await sender.evaluate(() => window.__epheraE2E.deliveredCount || 0);
+        if (delivered !== 0) throw new Error('A refused file was reported as delivered');
+
+        console.log(`--- E2E (${label}): sending it again works ---`);
+        await sendOneFile(sender, name, body);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 1, null, { timeout: 60_000 });
+        const again = await receiver.evaluate(async (n) => ({ list: window.__epheraFakeFs.list(), sha256: await window.__epheraFakeFs.sha256(n) }), name);
+        if (again.list.join('|') !== name || again.sha256 !== sha256Hex(body)) throw new Error(`The file sent again did not arrive intact: ${again.list.join(', ')}`);
+
+        console.log(`--- E2E (${label}): a device that leaves while a transfer is paused ends it at once ---`);
+        before = await recvTotal();
+        await sendOneFile(sender, 'left-behind.bin', crypto.randomBytes(8 * MIB));
+        await receivedSince(before, 3 * MIB);
+        await dropThenPress('disconnect');
+        // The sender is told, instead of waiting two minutes for a device that is gone.
+        await sender.waitForFunction(() => {
+          const notice = document.getElementById('notice');
+          return !notice.hidden && document.getElementById('notice-text').textContent.includes('left the room');
+        }, null, { timeout: 8_000 });
+        const gone = await sender.evaluate(() => ({
+          rows: document.querySelectorAll('#transfers .transfer').length,
+          canCreate: !document.getElementById('create-room').disabled,
+          wakeLockWanted: !!window.__epheraE2E.wakeLockWanted,
+          recovering: !!window.__epheraE2E.linkRecoveryActive,
+        }));
+        if (gone.rows !== 0 || !gone.canCreate || gone.wakeLockWanted || gone.recovering) {
+          throw new Error(`The sender did not end its session cleanly: ${JSON.stringify(gone)}`);
+        }
+        await receiver.waitForFunction((n) => window.__epheraFakeFs.list().join('|') === n, name, { timeout: 5_000 });
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a resume that cannot be honoured is refused cleanly, and leaving ends a paused transfer ---`);
+    }
+
+    // The device's network goes away mid-session: it can neither say goodbye nor come back.
+    async function vanish(page, ctx) {
+      await page.evaluate(() => {
+        class OfflineSocket {
+          constructor() { throw new Error('offline'); }
+        }
+        OfflineSocket.CONNECTING = 0;
+        OfflineSocket.OPEN = 1;
+        OfflineSocket.CLOSING = 2;
+        OfflineSocket.CLOSED = 3;
+        const live = window.__epheraE2E;
+        live.closeSignaling();
+        window.WebSocket = OfflineSocket;
+        live.dropLink();
+      });
+      await ctx.close();
+    }
+
+    async function runResumeImposterScenario() {
+      const label = 'resume-imposter';
+      // The host sends. The receiving device's network vanishes mid-transfer, and somebody
+      // who has the room link but not the passphrase joins in its place.
+      const { host: sender, guest: receiver, hostCtx, guestCtx, roomId, roomJoinKey } = await connectPair({
+        label,
+        guestExtra: '&autoReady=1&recvDelayMs=6',
+      });
+      const imposterCtx = await newContext();
+      const imposter = await imposterCtx.newPage();
+
+      try {
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await sendOneFile(sender, 'not-for-you.bin', crypto.randomBytes(8 * MIB));
+        await receiver.waitForFunction((t) => (window.__epheraE2E.recvBytes || 0) >= t, 3 * MIB, { timeout: 40_000 });
+
+        console.log(`--- E2E (${label}): the receiving device vanishes without a word ---`);
+        await vanish(receiver, guestCtx);
+        await waitRowText(sender, 'out', 'paused at');
+
+        console.log(`--- E2E (${label}): a device with the room link but the wrong passphrase joins ---`);
+        await imposter.goto(
+          `${appBaseUrl}/index.html?e2e=1&role=join&autoReady=1&roomId=${encodeURIComponent(roomId)}#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=not-the-passphrase`,
+          { waitUntil: 'domcontentloaded' }
+        );
+        await Promise.all([
+          sender.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 25_000 }),
+          imposter.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 25_000 }),
+        ]);
+        // Give a resume every chance to start.
+        await new Promise((r) => setTimeout(r, 4000));
+
+        const host = await resumeState(sender);
+        const other = await imposter.evaluate(() => ({
+          recvTotalBytes: window.__epheraE2E.recvTotalBytes || 0,
+          rows: document.querySelectorAll('#transfers .transfer').length,
+          verified: !!window.__epheraE2E.passphraseVerified,
+        }));
+        if (host.resumedOut !== 0) throw new Error('A paused transfer was continued to a device that did not prove the passphrase');
+        if (!host.outRows.some((t) => t.includes('paused at'))) throw new Error(`The paused transfer did not stay paused: ${JSON.stringify(host.outRows)}`);
+        if (other.verified || other.recvTotalBytes !== 0 || other.rows !== 0) throw new Error(`The other device received something: ${JSON.stringify(other)}`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+        try { await imposterCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a paused transfer is not continued to a device that cannot prove the passphrase ---`);
+    }
+
+    async function runResumeOtherDeviceScenario() {
+      const label = 'resume-other-device';
+      // No passphrase: the room link is all it takes to join. The receiving device vanishes
+      // mid-transfer and a different device opens the same link.
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const roomJoinKey = generateRoomJoinKey(label);
+      const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}`;
+      const hostCtx = await newContext();
+      const guestCtx = await newContext();
+      const otherCtx = await newContext();
+      const sender = await hostCtx.newPage();
+      const receiver = await guestCtx.newPage();
+      const other = await otherCtx.newPage();
+      const joinUrl = (extra) => `${appBaseUrl}/index.html?e2e=1&role=join&autoReady=1${extra}&roomId=${encodeURIComponent(roomId)}${secretHash}`;
+      const linkUp = (...pages) => Promise.all(pages.map((page) => page.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 25_000 })));
+
+      try {
+        await sender.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('clear-passphrase').click());
+        await receiver.goto(joinUrl('&recvDelayMs=6'), { waitUntil: 'domcontentloaded' });
+        await linkUp(sender, receiver);
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        await sendOneFile(sender, 'for-the-first-device.bin', crypto.randomBytes(8 * MIB));
+        await receiver.waitForFunction((t) => (window.__epheraE2E.recvBytes || 0) >= t, 3 * MIB, { timeout: 40_000 });
+
+        console.log(`--- E2E (${label}): the receiving device vanishes and a different one opens the link ---`);
+        await vanish(receiver, guestCtx);
+        await waitRowText(sender, 'out', 'paused at');
+        await other.goto(joinUrl(''), { waitUntil: 'domcontentloaded' });
+        await linkUp(sender, other);
+
+        console.log(`--- E2E (${label}): the paused file is not continued to it ---`);
+        await waitRowText(sender, 'out', 'A different device connected', 15_000);
+        await new Promise((r) => setTimeout(r, 1500));
+        const host = await resumeState(sender);
+        const got = await other.evaluate(() => ({
+          recvTotalBytes: window.__epheraE2E.recvTotalBytes || 0,
+          rows: document.querySelectorAll('#transfers .transfer').length,
+        }));
+        if (host.resumedOut !== 0) throw new Error('A paused transfer was continued to a different device');
+        if (got.recvTotalBytes !== 0 || got.rows !== 0) throw new Error(`The other device was sent something: ${JSON.stringify(got)}`);
+        if (host.outRows.length !== 1 || !host.outRows[0].includes('not sent')) throw new Error(`Unexpected sender rows: ${JSON.stringify(host.outRows)}`);
+        const noticeTitle = await sender.evaluate(() => (document.getElementById('notice').hidden ? '' : document.getElementById('notice-title').textContent));
+        if (!noticeTitle.includes('different device')) throw new Error(`The sender was not told a different device connected (notice: "${noticeTitle}")`);
+        if (host.wakeLockWanted) throw new Error('The screen lock was kept for a transfer that will not continue');
+
+        console.log(`--- E2E (${label}): a file sent to the new device on purpose arrives ---`);
+        const onPurpose = crypto.randomBytes(200 * 1024);
+        await sendOneFile(sender, 'on-purpose.bin', onPurpose);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 1, null, { timeout: 20_000 });
+        const received = await other.evaluate(() => window.__epheraE2E.recvTotalBytes || 0);
+        if (received !== onPurpose.length) throw new Error(`The new device received ${received} bytes, expected ${onPurpose.length}`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+        try { await otherCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a paused transfer is not continued to a different device ---`);
+    }
+
+    // Runs in the page before the app: a stand-in for the Screen Wake Lock API that counts.
+    const WAKE_LOCK_SCRIPT = () => {
+      const state = { requests: 0, releases: 0, active: 0, types: [] };
+      window.__e2eWakeLock = state;
+      const fake = {
+        async request(type) {
+          state.requests += 1;
+          state.active += 1;
+          state.types.push(type);
+          const listeners = [];
+          const sentinel = {
+            released: false,
+            addEventListener(name, fn) {
+              if (name === 'release') listeners.push(fn);
+            },
+            async release() {
+              if (sentinel.released) return;
+              sentinel.released = true;
+              state.active -= 1;
+              state.releases += 1;
+              for (const fn of listeners) fn();
+            },
+          };
+          return sentinel;
+        },
+      };
+      Object.defineProperty(Navigator.prototype, 'wakeLock', { configurable: true, get: () => fake });
+    };
+
+    async function runWakeLockScenario() {
+      const label = 'wake-lock';
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({
+        label,
+        guestExtra: '&autoReady=1&recvDelayMs=6',
+        initScript: WAKE_LOCK_SCRIPT,
+      });
+      const lock = (page) => page.evaluate(() => ({ ...window.__e2eWakeLock }));
+
+      try {
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        const idle = [await lock(sender), await lock(receiver)];
+        if (idle.some((s) => s.requests !== 0)) throw new Error(`The screen lock was requested while nothing was transferring: ${JSON.stringify(idle)}`);
+
+        console.log(`--- E2E (${label}): both devices keep the screen on while a file moves ---`);
+        await sendOneFile(sender, 'awake.bin', crypto.randomBytes(6 * MIB));
+        await Promise.all([sender, receiver].map((page) => page.waitForFunction(() => window.__e2eWakeLock.active === 1, null, { timeout: 10_000 })));
+        const during = [await lock(sender), await lock(receiver)];
+        if (during.some((s) => s.types.some((t) => t !== 'screen'))) throw new Error(`Unexpected wake lock type: ${JSON.stringify(during)}`);
+
+        console.log(`--- E2E (${label}): and let go when it is done ---`);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 1, null, { timeout: 60_000 });
+        await Promise.all([sender, receiver].map((page) => page.waitForFunction(
+          () => window.__e2eWakeLock.active === 0 && window.__e2eWakeLock.requests >= 1 && window.__e2eWakeLock.releases === window.__e2eWakeLock.requests,
+          null,
+          { timeout: 10_000 }
+        )));
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: the screen lock is held during transfers only ---`);
+    }
+
     async function runConnectDeadlineScenario() {
       const label = 'connect-deadline';
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
@@ -4367,6 +5041,14 @@ async function run() {
       await runReceiveFolderNamesScenario();
       await runConnectDeadlineScenario();
       await runReconnectRefusedThenRecoversScenario();
+      await runResumeAfterDropScenario();
+      await runResumeAfterNetworkLossScenario();
+      await runResumeManyFilesScenario();
+      await runResumeDownloadModeScenario();
+      await runResumeRefusedScenario();
+      await runResumeImposterScenario();
+      await runResumeOtherDeviceScenario();
+      await runWakeLockScenario();
       return;
     }
 
@@ -4686,6 +5368,14 @@ async function run() {
     await runReceiveFolderNamesScenario();
     await runConnectDeadlineScenario();
     await runReconnectRefusedThenRecoversScenario();
+    await runResumeAfterDropScenario();
+    await runResumeAfterNetworkLossScenario();
+    await runResumeManyFilesScenario();
+    await runResumeDownloadModeScenario();
+    await runResumeRefusedScenario();
+    await runResumeImposterScenario();
+    await runResumeOtherDeviceScenario();
+    await runWakeLockScenario();
 
     await runScenario({
       label: 'gc-sessions',
