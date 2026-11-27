@@ -18,7 +18,19 @@
   - Pass Stage 18 owner-control UX regressions (WebRTC E2E `owner-authority-ui` + `owner-disconnect-transfer-ui` scenarios)
   - Pass Stage 19 owner-op abuse throttling regressions (`server/test/signaling.test.js`: owner-op cooldown + non-owner abuse throttle + close-room cooldown)
   - Pass Stage 20 TURN secret hygiene + relay gate aggregation regressions (`server/test/serve.test.js`: weak TURN secret fail-fast; relay required gate path remains non-skippable in CI via `required-checks`)
+  - Pass Stage 21 nonce-domain regressions (`client/test/crypto.nonce-domains.test.js`)
+  - Pass Stage 22 flow-control regressions (`client/test/flow-control.test.js` + WebRTC `slow-receiver-flow-control`)
+  - Pass Stage 23 download-mode regressions (`client/test/download-sink.test.js` + WebRTC `download-mode`)
+  - Pass Stage 24 request-safety regressions (`server/test/static.test.js`, `server/test/serve.test.js` hostile-path test)
+  - Pass Stage 24 session-recovery regressions (WebRTC `failed-join-recovers`, `host-keeps-room-after-early-leave`, `waiting-host-survives-signaling-restart`)
+  - Pass Stage 25 connection-binding regressions (`client/test/link-binding.test.js` + WebRTC `hostile-peer`, `plain-download-name`, `double-join`, `receive-folder-names`, `connect-deadline`, `reconnect-refused`)
+  - Pass Stage 25 signaling-robustness regressions (`server/test/signaling.test.js`: refused/kicked sockets, fair message share, forged `X-Forwarded-For`, cooldown across reconnects; `server/test/serve.test.js`: refused WebSocket cannot stop the app server)
+  - Pass the zero-memory scan: `npm run scan`
   - Pass WebRTC E2E: `npm run e2e`
+  - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths)
+  - Pass the cross-browser gate when the change touches the wire protocol, crypto, flow control,
+    receipts or a receive sink: `npm run e2e:cross-browser` (Chromium, Firefox and WebKit in every
+    pairing, both directions, downloaded bytes compared by SHA-256)
   - Re-run manual memory heap snapshot
   - Explicitly list affected invariants (or state 'none')
 
@@ -26,13 +38,22 @@
 
 Branch protection should require this CI job check before merge:
 
-- `required-checks` (aggregates `core-tests`, `full-gates`, and `relay-required`; fails if any upstream job fails)
+- `required-checks` (aggregates the jobs below; fails if any required upstream job fails)
 
 Upstream CI jobs validated by `required-checks`:
 
-- `core-tests` (`npm test`)
-- `full-gates` (`npm run gates`)
-- `relay-required` (`npm run gates:relay-local` -> includes `npm run e2e:relay:required`)
+- `fast-checks` (every push and pull request): `npm run scan`, `npm test`, `npm run e2e:fast`, `npm run e2e:mobile`
+- `full-e2e` (`main`, schedule, manual): `npm run e2e`
+- `relay-required` (`main`, schedule, manual): `npm run gates:relay-local` -> includes `npm run e2e:relay:required`
+- `nightly-signaling-stress` (schedule, manual): `npm run test:server:stress-heavy`
+
+Not run in CI (run locally before a release): `npm run e2e:perf` (100 MB transfer with heap and
+buffer sampling), `npm run e2e:soak`, and `npm run e2e:cross-browser` (needs
+`npx playwright install firefox webkit`; set `CROSS_BROWSER_REQUIRE=firefox,webkit` so a missing
+engine fails instead of being skipped).
+
+Note: GitHub disables scheduled workflows after 60 days without repository activity. If the nightly
+runs stop, re-enable the workflow with `gh workflow enable ci.yml`.
 
 Workflow file:
 
@@ -62,5 +83,10 @@ NOTE:
 - Logical version name (Stage 18): v0.18.0-owner-control-ux-frozen
 - Logical version name (Stage 19): v0.19.0-owner-op-throttle-frozen
 - Logical version name (Stage 20): v0.20.0-relay-hardening-frozen
+- Logical version name (Stage 21): v0.21.0-nonce-domains-frozen
+- Logical version name (Stage 22): v0.22.0-flow-control-frozen
+- Logical version name (Stage 23): v0.23.0-download-mode-frozen
+- Logical version name (Stage 24): v0.24.0-session-recovery-frozen
+- Logical version name (Stage 25): v0.25.0-connection-binding-frozen
 - This is a conceptual freeze marker, not a git tag yet
 - Git tagging will occur only when the full app is production-ready

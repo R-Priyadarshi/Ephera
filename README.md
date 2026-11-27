@@ -1,26 +1,35 @@
 # Ephera
 
-Ephera is a **zero-memory, trustless, peer-to-peer transport engine**.
+Ephera sends files **directly from one browser to another**. Nothing is uploaded and nothing is stored.
 
 ## Live Website
 
 **Production URL:** https://ephera.onrender.com
 
-- No server-side file storage
-- No logs of payload content
-- No transfer history
-- WebRTC DataChannel for direct P2P bytes
-- A stateless WebSocket server exists only for signaling
-- A responsive, accessible cinematic logo sequence remains on screen until the user enters through the Ephera emblem
+- Files travel over a WebRTC DataChannel between the two devices
+- The server only introduces the two browsers (signaling) and never receives a file
+- No accounts, no server-side storage, no transfer history, no payload logs
+- Optional passphrase adds AES-256-GCM encryption on top of WebRTC's own, verified on both devices before anything is sent
+- Works in every current browser: files are saved straight into a folder where the browser allows it, and delivered as a normal download everywhere else
 
-See `ZERO_MEMORY_MANIFESTO.md` for the non-negotiable constraints.
+See `ZERO_MEMORY_MANIFESTO.md` for the non-negotiable constraints, and `docs/ARCHITECTURE_FREEZE_STAGE_23.0.md` for the one bounded exception to stream-only receiving.
+
+## How It Is Used
+
+1. **Device A** opens the site, presses **Create a room**, and sends the invite (link, QR code, or link and passphrase together).
+2. **Device B** opens the link, pastes the invite, or scans the code. If the link did not carry the passphrase, B is asked for it.
+3. **Device B** chooses how to receive: **Save to a folder**, **Download when finished**, or **Test only**.
+4. **Device A** chooses files and presses **Send**. Each file shows as *delivered* once B confirms it has all of it.
+
+The heading at the top of the dashboard always says what to do next, and the line under **Send** says what is still missing whenever it is locked. Everything an expert may want (manual room values, key rotation, STUN/TURN, statistics, logs) is under **Advanced settings and diagnostics**.
 
 ## Repo Layout
 
-- `client/`: Browser engine + minimal UI (ES modules)
-- `server/`: Stateless signaling server (Node + `ws`)
-- `docs/`: Invariants, gates, and freeze notes
-- `client/test/`: Canonical regression tests (Stage 3/4)
+- `client/`: the browser app. Transfer engine (ES modules, no bundler), the dashboard (`index.html`, `app.js`, `app.css`), and the built landing page (`landing-react/`)
+- `client/premium-dashboard/`: React + Tailwind source of the landing page (`npm run build:embed` inside it rebuilds `client/landing-react/`)
+- `server/`: stateless signaling server (Node + `ws`) and the static app server
+- `docs/`: invariants, change gates, and one freeze note per build stage
+- `client/test/`, `server/test/`, `e2e/`: engine tests, server tests, and real two-browser WebRTC tests
 
 For a file-by-file map, see `docs/PROJECT_MAP.md`.
 
@@ -28,11 +37,10 @@ For a file-by-file map, see `docs/PROJECT_MAP.md`.
 
 1. `npm install` (installs root deps + signaling server deps)
 2. `npm run dev`
-3. Open `http://localhost:3000` in two browser tabs or two machines on the same LAN.
-4. Create a room on one side, join from the other.
-   - The creator gets an ephemeral **Room Auth Key** (shown in UI and embedded in join link).
-5. On the receiving side, click **Pick Receive Folder** (saves) or **Ready (Discard)** (receive without saving). This is the peer “ready” signal.
-6. Send one or more files from the other side (each file is a concurrent transfer).
+3. Open `http://localhost:3000/?dashboard=1` in two browser tabs, or on two machines on the same LAN.
+4. Press **Create a room** in one, open the invite link in the other.
+5. In the receiving tab, choose **Save to a folder**, **Download when finished** or **Test only**. This is the "ready" signal the sender waits for.
+6. Choose one or more files in the other tab and press **Send** (each file is its own concurrent transfer).
 
 Notes:
 - Signaling is same-origin by default (example: `ws://localhost:3000`).
@@ -40,19 +48,18 @@ Notes:
 - ICE servers can be overridden in the client URL:
   - `?stun=stun:stun.l.google.com:19302`
   - `?turn=turn:turn.example.com:3478&turnUser=USER&turnPass=PASS`
-- Or paste `iceServers` JSON in the UI under **Advanced network (ICE/TURN)** (in-memory only).
-- The receiver saves to a user-chosen folder (user action, outside the trust boundary). If no folder is chosen, incoming bytes are discarded to preserve zero-memory behavior.
-- File metadata (name/type/size) is sent over the P2P channel to allow the receiver to save using the original filename and show progress.
-- Recommended: use the **Secure Mode passphrase** on both peers to enable app-layer encryption (AES-256-GCM per chunk). The initiator auto-generates a passphrase on **Create**; share it out-of-band (do not rely on URLs).
-- The in-app **Join link** always places `roomJoinKey` in the URL fragment (`#...`), not query params, so it is not sent in HTTP request lines/server access logs.
-- If you explicitly enable **Include passphrase in join link**, passphrase is also placed in the URL fragment (`#...`) only.
-- ICE/TURN config is excluded from join links unless you explicitly enable **Include ICE/TURN config in join link**.
-- Room owner controls: the room owner can rotate the room auth key and close the room from the **Connection** panel; non-owner peers are fail-closed.
-- Join links include `autojoin=1` so receivers open and join immediately; receiving still requires explicit **Pick Receive Folder** or **Ready (Discard)**.
-- Launchpad supports **Invite Package** intake: paste a full package, JSON payload, or raw join link, then click **Apply** or **Apply + Join**.
-- Launchpad also supports **QR Pairing**: render invite QR locally, scan from QR image, or use camera scan. Scan uses `BarcodeDetector` when available, with local `jsQR` fallback for browsers without detector support.
-- If a share link contains `passphrase`, `roomJoinKey`/`joinKey`, or ICE/TURN config, Ephera strips it from the address bar after reading it (reduces persistence risk).
-- Legacy secret links that used query params are still accepted for compatibility, then stripped immediately.
+- Or paste `iceServers` JSON under **Advanced → Network (STUN and TURN)** (in-memory only).
+- **Save to a folder** needs the File System Access API over HTTPS (Chrome and Edge on a computer). Where it is missing, the choice is not shown and **Download when finished** takes its place. Download mode holds the file in the tab's memory until it is complete, within a hard budget shown on the button.
+- A receiver that is slower than the sender slows the transfer down (flow control); it no longer breaks it.
+- File metadata (name/type/size) is sent over the P2P channel, encrypted when a passphrase is set.
+- Creating a room generates a passphrase. Share it out-of-band, or tick **Put the passphrase in the link** to make the link sufficient on its own.
+- The **Invite link** always places `roomJoinKey` (and the passphrase, if included) in the URL fragment (`#...`), not in query params, so it is not sent in HTTP request lines or server access logs. Ephera strips it from the address bar after reading it.
+- ICE/TURN config is excluded from invite links unless you tick **Include this network setup in the invite link**.
+- The room owner can change the join key and close the room under **Advanced → Room controls**; non-owners are refused.
+- Invite links include `autojoin=1`, so the second device joins immediately; receiving still requires an explicit choice.
+- QR pairing renders the code locally and scans with `BarcodeDetector` when available, with a bundled `jsQR` fallback.
+- If the other device drops out before connecting, or the link to the server blips, the host keeps its room and the invite keeps working.
+- Legacy secret links that used query params are still accepted, then stripped immediately.
 
 ## Run (Single Port / Deploy)
 
@@ -85,7 +92,7 @@ Environment variables:
 - `OWNER_OPS_WINDOW_MS` (optional owner-op budget window; default `60000`)
 - `OWNER_OPS_COOLDOWN_MS` (optional per-IP cooldown after owner-op budget is exceeded; default `30000`)
 - `JOIN_DENY_DELAY_MS` (optional delay for `join-room` denial shaping; default `120`; miss/full return `Join unavailable`)
-- `TRUST_PROXY` (optional, default `0`; set `1` only behind trusted proxy to use `X-Forwarded-For` for per-IP controls)
+- `TRUST_PROXY` (optional, default `0`): number of trusted reverse proxies in front of the server. Per-IP controls then use that many entries from the right of `X-Forwarded-For`, which a client cannot forge. See `docs/DEPLOYMENT.md`
 - `ENFORCE_SAME_ORIGIN` (app-server WS origin policy: default `1`; set `0` only behind trusted edge controls)
 - `SHUTDOWN_GRACE_MS` (optional app-server forced-drain timeout for stuck HTTP sockets on shutdown, range `0..600000`, default `3000`)
 
@@ -167,10 +174,19 @@ Run fast E2E smoke suite (for quick CI/local feedback):
 npm run e2e:fast
 ```
 
-Run the responsive landing/dashboard gate at 320, 360, 390, 430, and 768px. This also validates the cinematic preloader on mobile and desktop, reduced-motion behavior, dismissal controls, and dashboard deep-link bypass:
+Run the layout gate at 320, 360, 390, 430, and 768px. It checks the intro (mobile, desktop, reduced motion, deep-link bypass), the landing page, and a complete two-device session at every width: typed passphrase, download-mode transfer, the Advanced panel, and the notice shown when the other device leaves:
 
 ```bash
 npm run e2e:mobile
+```
+
+Run the cross-browser gate. It puts a different engine on each end (Chromium, Firefox, WebKit, in every
+pairing), drives the real UI, sends files both ways in download mode and compares the SHA-256 of what
+each browser downloaded with what was sent. An engine that is not installed is reported as skipped:
+
+```bash
+npx playwright install firefox webkit   # once
+npm run e2e:cross-browser
 ```
 
 Run deploy-targeted staging smoke (expects a running environment URL):
@@ -190,7 +206,7 @@ npm run e2e:remote
 
 ### CI (GitHub Actions)
 
-- `fast-checks` runs on all pushes/PRs: `npm test` + `npm run e2e:fast` + `npm run e2e:mobile`.
+- `fast-checks` runs on all pushes/PRs: `npm run scan` + `npm test` + `npm run e2e:fast` + `npm run e2e:mobile`.
 - `full-e2e` runs on `main`, scheduled runs, or manual dispatch.
 - `relay-required` runs on `main`, scheduled runs, or manual dispatch.
 - `staging-smoke` is manual (`workflow_dispatch`) and validates create/join, transport open, small transfer, and receiver-cancel abort on a deployed URL.
@@ -273,6 +289,9 @@ This includes gates for:
 - secure runtime path (`dev-secure.js`: HTTPS + WSS, self-signed cert handling)
 - join-link auto-join flow
 - folder-save path verification (in-memory File System Access polyfill, validates saved bytes + `saved` receipt)
+- download mode (downloaded bytes equal the sent file; the memory budget is enforced and explained)
+- a receiver slower than the sender (paced by flow control, receives every byte)
+- recovery: a rejected join, a peer that leaves before connecting, a signaling outage while waiting
 
 Run heavier perf E2E gates (includes 100MB transfer + heap/buffer sampling):
 
@@ -284,6 +303,12 @@ Run optional soak gates (idle connection + extra connect/disconnect cycles):
 
 ```bash
 npm run e2e:soak
+```
+
+Run the zero-memory compliance scan (fails if a browser persistence API or a server disk write appears):
+
+```bash
+npm run scan
 ```
 
 Run everything (unit/regression + E2E):

@@ -19,6 +19,10 @@ The repo includes automated E2E regressions (`npm run e2e`) that cover parts of 
 - Secure runtime gate (HTTPS/WSS via `dev-secure.js`, self-signed cert path)
 - Folder-save flow gate via `showDirectoryPicker` polyfill (saved receipt + byte-integrity verification)
 - Optional perf gate (`npm run e2e:perf`): 100MB transfer with heap + `bufferedAmount` sampling (automated approximation)
+- Slow-receiver gate (`slow-receiver-flow-control`): a receiver that consumes more slowly than the sender
+  produces must be paced by Stage 22 flow control and receive every byte (it used to abort)
+- Download-mode gate (`download-mode`): bytes handed to the browser equal the bytes sent, and the memory
+  budget is enforced
 
 These checks reduce risk, but **they do not replace** the manual verification steps below for release.
 
@@ -164,6 +168,13 @@ Observe sender behavior after 5 seconds of stalled receiver.
 - Sender pauses or transfer stalls gracefully
 - No memory explosion on either side
 - Connection remains open (no unexpected close)
+
+**How this is met (Stage 22):**
+- The receiver acknowledges chunks as it finishes consuming them; the sender keeps at most 48 chunks
+  (about 3 MiB) unacknowledged and waits when that window is full.
+- A stalled consumer therefore stalls the sender at one window. The Stage 3 bounded-queue abort
+  remains underneath as the last line of defence, and still applies if the peer did not negotiate
+  flow control.
 
 **Fail criteria:**
 - Sender continues sending into void

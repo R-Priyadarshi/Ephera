@@ -26,6 +26,8 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     - `npm run e2e:relay:required` for required relay-runtime gating (fails if relay scenario is not executed).
     - `npm run e2e:perf` for heavier perf gates (100MB transfer + heap/buffer sampling).
     - `npm run e2e:soak` for optional soak gates (idle connection + extra connect/disconnect cycles).
+    - `npm run e2e:fast` runs the smoke subset used on every push.
+    - `npm run e2e:mobile` runs the layout gate (landing, intro, and a full two-device session at five widths).
     - `npm run verify` runs `test` then `e2e`.
     - `npm run perf` runs `test` then `e2e:perf`.
     - `npm run gates` runs `scan`, `perf`, then `e2e:soak` (slow, “do everything” mode).
@@ -47,16 +49,43 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `deploy/turn.env.example`
   - Template env for TURN shared secret/TTL/ports/public host.
 
-## `client/` (Browser Engine + Minimal UI)
+## `client/` (Browser Engine + App)
 
 - `client/package.json`
   - Declares `"type": "module"` so Node can run `client/test/*.js` as ESM.
 - `client/index.html`
-  - Minimal UI shell: room controls, secure-mode passphrase, send/receive controls, transfer list.
-- `client/style.css`
-  - UI styling (no framework, no bundler).
+  - One page with three surfaces: the intro, the public landing (mounted into `#landing-react-root`),
+    and the transfer dashboard.
+  - The dashboard is a guided flow: start or join, invite, passphrase, receive and send, transfers.
+    Everything else (room controls, network, browser check, connection details, transfer log, activity)
+    sits under "Advanced settings and diagnostics".
+- `client/app.css`
+  - Styles for the app shell and the dashboard (no framework, no bundler). One column, one next action.
+- `client/preloader.css`, `client/preloader.js`, `client/preloader-boot.js`
+  - The intro sequence. Skipped for deep links (`?dashboard=1`, join links) and automation.
+- `client/landing-react/`
+  - Built output of `client/premium-dashboard/` (`npm run build:embed` there). Do not edit by hand.
+- `client/premium-dashboard/`
+  - React + Tailwind source of the public landing page (despite the folder name). Not served.
+- `client/download-sink.js`
+  - Stage 23 download mode: `DownloadBudget` and `MemoryDownloadSink`. The only place received bytes
+    are held, and only when the receiver chose it. Bounded, RAM-only, released on teardown.
+- `client/invite-package.js`, `client/invite-qr.js`
+  - Parse a pasted invite (text, JSON or link) and build the QR payload.
+- `client/vendor/`
+  - `qrcode-generator.js` and `jsQR.js`, vendored so QR works offline and under the CSP.
 - `client/app.js`
-  - Browser wiring only:
+  - Wiring between the engine, signaling and the page:
+    - `getGuide()` / `renderExperience()`: the single "what to do next" line, the four steps, and
+      which cards are on screen
+    - `showNotice()`: plain-language explanation whenever a session ends or a join fails
+    - Session recovery (Stage 24): `failBeforeRoom()`, `handleRoomMessage()`,
+      `handleSignalingSocketClosed()`, `resetPeerLink()`, `handleTransportEnded()`
+    - Passphrase proof loop (`ensurePassphraseHandshakeLoop()`): keeps offering proof until both
+      devices are verified, however the passphrase was entered
+    - Receive modes: folder (streams to disk), download (Stage 23), discard
+    - Flow control (Stage 22): acknowledges consumed chunks; routes ACKs to outbound senders
+  - Also:
     - WebSocket signaling (create/join room, relay SDP/ICE)
     - Ephemeral room admission key handling (`roomJoinKey`) for create/join/reconnect
     - Secret-link hygiene for `roomJoinKey`/`passphrase`:
@@ -88,10 +117,13 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     - Chunk sizing (~64KB frames), backpressure-safe via `transport.sendStream()`
     - Stage 6 optional encryption (AES-256-GCM per chunk) when passphrase is set
     - Stage 7 optional metadata frame (filename/type/size) with bounds
+    - Stage 21 bounded chunk counter (`MAX_CHUNK_INDEX`)
+    - Stage 22 flow window: `flowWindowChunks`, `handleAck()`
 - `client/receiver.js`
   - Binary protocol decoder:
     - Parses incoming framed messages
-    - Emits session events (start/chunk/end/abort/meta) without owning session lifecycle
+    - Emits session events (start/chunk/end/abort/meta/ack) without owning session lifecycle
+    - `encodeAckFrame()` for Stage 22 flow-control acknowledgements
 - `client/session/SessionManager.js`
   - Routes decoded events to per-transfer sessions by `transferId`
   - Owns session creation/removal and channel-death semantics (abort all)
@@ -103,12 +135,19 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     - Bounded buffering policy (abort if consumer stalls too hard)
     - Holds optional one-shot META (Stage 7)
 - `client/crypto.js`
-  - Stage 6 application-layer crypto (optional):
-    - PBKDF2(passphrase, salt=transferId) -> AES-256-GCM key
+  - Application-layer crypto (passphrase mode):
+    - Stage 25, what the dashboard uses: a link secret per connection
+      (`deriveLinkSecret`: PBKDF2 over the passphrase and both devices' link nonces) and a key
+      per transfer and direction (`deriveTransferKey`: HKDF) -> AES-256-GCM
+    - `deriveAesGcmKey` (PBKDF2 with salt = transferId) remains for the engine's own tests only;
+      the scan fails if `client/app.js` uses it
     - Per-chunk nonces derived from `transferId || chunkIndex`
     - AAD binds ciphertext to protocol header fields
+    - Stage 21 nonce domains: chunks, receipt (`encryptReceipt`) and META never share a nonce
 - `client/meaning.js`
-  - “Meaning” advisory signals (not payload): category/size-range/mime-hint to improve UX hints.
+  - “Meaning” advisory hints (category/size-range/mime-hint). Receive-only since 2026-11-27: the app
+    no longer sends them, because they travelled through the signaling server. An older peer's hint
+    is still shown under Advanced.
 - `client/capabilities.js`
   - Stage 10 protocol compatibility contract:
     - Sanitizes capability payloads
@@ -147,6 +186,19 @@ All tests here run against the real engine stack using loopback transports (fast
   - Stage 10 compatibility regression (version overlap + required-feature contracts + pending/invalid states).
 - `client/test/metadata.test.js`
   - Stage 7 META framing/routing regression (bounded + one-shot).
+- `client/test/handshake-domain.test.js`
+  - Stage 9 reserved transferId domain regression.
+- `client/test/invite-package.test.js`, `client/test/invite-qr.test.js`
+  - Invite parsing and QR payload regressions.
+- `client/test/crypto.nonce-domains.test.js`
+  - Stage 21: META, receipt and chunks never share a keystream; cross-domain opens fail.
+- `client/test/flow-control.test.js`
+  - Stage 22: a slow consumer is paced instead of aborted; ACK input cannot widen the window.
+- `client/test/download-sink.test.js`
+  - Stage 23: byte-exact round trip, budget enforced mid-stream, memory given back.
+- `client/test/link-binding.test.js`
+  - Stage 25: echoed and replayed frames do not open; a transfer ID is accepted once; a sender
+    without a key sends nothing; tiny chunks cannot pile up; an invalid frame is reported.
 
 ## `server/` (Stateless Signaling)
 
@@ -168,7 +220,7 @@ All tests here run against the real engine stack using loopback transports (fast
     - Enforces owner-only room controls (`rotate-room-join-key`, `close-room`) with deterministic owner transfer on owner leave
     - Enforces per-IP owner-op abuse throttle (`MAX_OWNER_OPS_PER_IP_PER_WINDOW`, `OWNER_OPS_WINDOW_MS`, `OWNER_OPS_COOLDOWN_MS`)
     - Enforces per-socket message-rate caps (`MAX_MESSAGES_PER_WINDOW`, `MESSAGE_RATE_WINDOW_MS`)
-    - Optional proxy-aware IP attribution via `TRUST_PROXY=1` (`X-Forwarded-For`)
+    - Optional proxy-aware IP attribution via `TRUST_PROXY=N` (Nth entry from the right of `X-Forwarded-For`)
     - Supports optional strict same-origin Origin policy (`enforceSameOrigin`)
     - Ping/pong keepalive to terminate dead sockets
 - `server/rooms.js`
@@ -188,6 +240,10 @@ All tests here run against the real engine stack using loopback transports (fast
     - Optional dynamic TURN credential minting (`TURN_URLS_JSON` + `TURN_AUTH_SECRET` + `TURN_TTL_SECONDS`)
     - Deterministic shutdown drain for stuck HTTP sockets (`SHUTDOWN_GRACE_MS`)
     - Conservative security headers; no request logs
+    - The request handler cannot be crashed by a request (Stage 24)
+- `server/static.js`
+  - The one static-file resolver, shared by `server/serve.js`, `dev.js` and `dev-secure.js`.
+    Never throws; serves only the shipped client (no tests, build sources, dotfiles or unknown types).
 
 ### `server/test/` (Signaling Regression)
 
@@ -195,6 +251,11 @@ All tests here run against the real engine stack using loopback transports (fast
   - Exercises signaling behaviors: relay, room/full/collision semantics, TTL, payload caps, per-IP controls, room-op throttle, and owner-op abuse throttle.
 - `server/test/serve.test.js`
   - Verifies static/security headers, path guards, app-server health/readiness/runtime-config endpoints, and same-origin WS signaling.
+  - `testHostileStaticPathsNeverCrashServer`: NUL bytes, broken encodings, traversal, private paths, wrong methods.
+- `server/test/static.test.js`
+  - Unit tests for the static resolver.
+- `server/test/signaling.stress.test.js`, `server/test/signaling.fuzz.test.js`
+  - Concurrency stress and seeded fuzzing of the signaling protocol.
 - `server/test/run-all.js`
   - Runs the signaling suite and prints start/pass markers.
 
@@ -240,6 +301,17 @@ All tests here run against the real engine stack using loopback transports (fast
   - Stage 19 owner-op abuse throttling freeze.
 - `docs/ARCHITECTURE_FREEZE_STAGE_20.0.md`
   - Stage 20 TURN secret hygiene + relay required aggregation freeze.
+- `docs/ARCHITECTURE_FREEZE_STAGE_21.0.md`
+  - Stage 21 nonce domains (receipt no longer shares the META nonce).
+- `docs/ARCHITECTURE_FREEZE_STAGE_22.0.md`
+  - Stage 22 receiver-driven flow control.
+- `docs/ARCHITECTURE_FREEZE_STAGE_23.0.md`
+  - Stage 23 download mode (the bounded exception to stream-only receiving).
+- `docs/ARCHITECTURE_FREEZE_STAGE_24.0.md`
+  - Stage 24 app-server request safety + session recovery + the one-next-action contract.
+- `docs/ARCHITECTURE_FREEZE_STAGE_25.0.md`
+  - Stage 25 connection-bound passphrase keys, hostile-peer bounds, receive-target safety,
+    signaling-server robustness (the fixes that came out of two independent reviews).
 - `docs/DEPLOYMENT.md`
   - Reverse proxy examples + “disable access logs” guidance.
 
@@ -260,3 +332,25 @@ All tests here run against the real engine stack using loopback transports (fast
       and a forced-GC session leak gate.
     - Optional perf mode (`npm run e2e:perf` / `E2E_PERF=1`):
       100MB transfer with heap + `bufferedAmount` sampling (automated approximation of manual performance gates).
+    - Stage 22-24 scenarios: `slow-receiver-flow-control`, `download-mode`, `failed-join-recovers`,
+      `host-keeps-room-after-early-leave`, `waiting-host-survives-signaling-restart`.
+    - Stage 25 scenarios: `hostile-peer` (a script injected into the test pages drops, rewrites,
+      records and replays single DataChannel frames, so the test can be the attacker: echoed
+      proof, truncated transfer, forged receipt, replay, text message, garbage frame),
+      `plain-download-name`, `double-join` (also: staged files do not survive a session),
+      `receive-folder-names` (no overwrite, same-named files, portable names, no leftovers),
+      `connect-deadline`, `reconnect-refused` (its own app server with a tiny room-op budget).
+      Local runs only; they are not part of the remote lists.
+    - When a channel never opens, the error carries both pages' state and activity log.
+- `e2e/mobile-layout.e2e.cjs`
+  - Layout gate at 320, 360, 390, 430 and 768 px: no horizontal overflow, no overlapping or clipped
+    content, touch targets of at least 44 px, no text squeezed into a sliver.
+  - Covers the intro, the landing, and a complete two-device session (typed passphrase, download
+    mode, delivery, the Advanced panel, and the notice shown when the other device leaves).
+- `e2e/cross-browser.e2e.cjs`
+  - Cross-browser gate (`npm run e2e:cross-browser`): Chromium, Firefox and WebKit on opposite ends in
+    every pairing. Drives the real UI (create, open the invite link, wait for "Verified", download
+    mode), sends files in both directions and compares the SHA-256 of what was downloaded.
+  - Uses the full `playwright` package; engines that are not installed are reported as skipped.
+- `e2e/staging-smoke.cjs`
+  - Three-check smoke test against a deployed URL.

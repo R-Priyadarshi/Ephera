@@ -2,7 +2,8 @@
 
 **Document Type:** Security Analysis  
 **Scope:** Architecture-level reasoning  
-**Date:** 2024-12-24
+**First written:** 2025-12-24  
+**Revised:** 2026-11-27 (Stages 21-24: nonce domains, flow control, download mode, session recovery)
 
 ---
 
@@ -15,19 +16,25 @@
 - Room ID they created
 - Connection state to receiver
 - ICE candidates and SDP of receiver
+- The receiver's readiness, crypto mode and protocol capabilities
+- Flow-control acknowledgements (how fast the receiver consumes)
+- The delivery receipt: saved, downloaded or discarded, and the byte count
 
 **What they cannot observe:**
-- Receiver's local file system
-- Receiver's browser state beyond connection
-- Whether receiver saved data locally (outside Ephera)
+- Receiver's local file system or folder name
+- Receiver's browser state beyond the connection
+- Anything the receiver does with a file afterwards
 
 **Data at risk:**
 - None from Ephera's perspective — sender controls their own data
 
 **Blast radius limitation:**
-- Sender can only send data; cannot force receiver to persist
-- Receiver's stream consumption does not expose receiver state
-- Connection terminates when receiver disconnects
+- A sender can only send; it cannot make the receiver keep anything
+- File names and paths from the sender are sanitized before they touch the receiver's folder
+  (no path traversal, no overwrite of an existing file)
+- In download mode the receiver's memory use is capped by a budget enforced on the bytes that
+  actually arrive, so a sender that lies about a file's size cannot exhaust the tab
+- Acknowledgements are not trusted on the sending side either (see 1.2)
 
 ---
 
@@ -35,7 +42,7 @@
 
 **What they can observe:**
 - Incoming stream content
-- Meaning signals (mime hint, category, size range)
+- File metadata (name, type, size, relative path)
 - Sender's ICE candidates and SDP
 
 **What they cannot observe:**
@@ -47,35 +54,46 @@
 - Sender's transmitted content (receiver sees everything sent)
 
 **Blast radius limitation:**
-- Ephera does not prevent receiver from saving received data locally
+- Ephera does not prevent a receiver from keeping received data
 - Ephera guarantees no *server-side* or *Ephera-side* persistence
-- Receiver's local actions are outside Ephera's threat model
+- A receiver cannot make a sender exceed its flow window or reorder chunks: acknowledgement values
+  are clamped to what was sent and can only move forward
+- Each inbound passphrase handshake costs a key derivation; that work is rate limited
 
 ---
 
 ### 1.3 Compromised Signaling Server
 
 **What they can observe:**
-- Room IDs
-- Peer connection/disconnection events
-- SDP offers/answers (contains ICE candidates, codec info)
-- Meaning signals (if routed through signaling)
-- Timing metadata (when rooms created, joined, destroyed)
+- Room IDs and join keys (the server checks the key, so it necessarily sees it)
+- Peer connection/disconnection events and their timing
+- SDP offers/answers and ICE candidates (which include IP addresses)
+- Each peer's protocol capabilities, readiness, and whether it uses a passphrase
 
 **What they cannot observe:**
-- File bytes *if the server remains a pure signaling relay* (default Ephera design)
-- Decrypted payload in **passphrase mode** (AES-GCM per chunk), unless the passphrase is leaked
+- File bytes, if they stay a passive relay
+- File names, types or sizes: metadata travels peer-to-peer only (and encrypted in passphrase mode)
+- The passphrase: it is never sent to the server. In an invite link it lives in the URL fragment,
+  which browsers do not transmit
+- Decrypted payload or metadata in **passphrase mode** (AES-256-GCM), unless the passphrase leaks
 
 **Data at risk:**
 - Connection metadata only
-- Room existence patterns
-- Timing correlation attacks possible
-- If the signaling server is malicious and performs an active MITM (by terminating WebRTC as an endpoint), **plain mode** payload content is at risk
+- Room existence patterns; timing correlation is possible
+- If the server is malicious and performs an active MITM (terminating WebRTC as an endpoint for both
+  sides), **plain mode** content is at risk. This is the reason passphrase mode exists and is the
+  default for a new room
 
 **Blast radius limitation:**
 - Server holds no file data — compromise yields zero payload recovery
 - Server state is RAM-only — restart erases all room metadata
 - No logs, no analytics, no persistence layer to exfiltrate
+- In passphrase mode a MITM gets ciphertext it cannot open, and cannot make either side send:
+  both devices must prove to each other, peer-to-peer, that they hold the same passphrase first.
+  Sending a device's own proof back to it, or a proof recorded on an earlier connection, does not
+  count as proof (Stage 25, see 2.4)
+- A MITM also cannot cut a file short, replay an earlier transfer, rename a file or fake a
+  delivery receipt without being noticed (see 2.5). What it can always do is stop the transfer
 
 ---
 
@@ -84,11 +102,12 @@
 **What they can observe:**
 - WebSocket traffic to signaling server (TLS encrypted)
 - WebRTC DTLS handshake metadata
-- IP addresses of peers (unless TURN relay is used)
+- IP addresses of peers (unless a TURN relay is used)
 - Traffic volume and timing patterns
+- That a STUN request went to the configured STUN server (by default a public Google one)
 
 **What they cannot observe:**
-- Payload content (DTLS-SRTP encrypted)
+- Payload content (DTLS encrypted)
 - SDP content (WebSocket TLS encrypted)
 - Room IDs (WebSocket TLS encrypted)
 
@@ -99,17 +118,32 @@
 
 **Blast radius limitation:**
 - Content encryption is mandatory (WebRTC default)
-- No plaintext payload ever leaves browser unencrypted
-- TURN relay (future) could hide peer IPs
+- No plaintext payload ever leaves the browser unencrypted
 
 ---
 
-### 1.5 Malicious Browser Extension
+### 1.5 TURN Relay Operator (only if a relay is configured)
+
+TURN is optional and off by default. The public deployment has none.
+
+**What they can observe:**
+- Both peers' IP addresses, and traffic volume and timing
+- Encrypted packets only (DTLS, with AES-256-GCM underneath in passphrase mode)
+
+**What they cannot observe:**
+- Payload content or file metadata
+
+**Note:** routing through a relay is a deliberate operator choice. It trades the "bytes go only
+between the two devices" property for reachability on networks that block direct connections.
+
+---
+
+### 1.6 Malicious Browser Extension
 
 **What they can observe:**
 - DOM state and JavaScript memory
 - File content in streams (extension has page context access)
-- All room IDs, meaning signals, connection state
+- All room IDs, connection state, the passphrase
 - Potentially screen capture or input logging
 
 **What they cannot observe:**
@@ -125,41 +159,163 @@
 
 ---
 
-## 2. Memory Safety Analysis
+### 1.7 Anonymous Internet Client (abuse of the server)
 
-### 2.1 User Data Memory Points
+**What they can try:**
+- Crash or stall the server with malformed requests or message floods
+- Enumerate or squat rooms; guess join keys
+- Exhaust connection, room or message budgets
+
+**Limits in place:**
+- No request can terminate the app server: static paths are resolved by code that never throws,
+  and the handler itself is wrapped (Stage 24). The same holds for WebSocket connections the
+  server refuses or kicks: they are dropped within a second, do not count as connections, and a
+  malformed frame on one is harmless (Stage 25)
+- Only the shipped client is served; tests and build sources are not reachable
+- Strict message validation, payload caps, connection/room caps, per-socket and per-IP rate limits,
+  room-op and owner-op budgets with cooldowns (Stages 12, 13, 19)
+- Join failures look identical whether the room is missing, full or the key is wrong, and are
+  delayed (Stage 14); join keys carry 192 bits of entropy (Stage 15)
+- Same-origin WebSocket policy by default on the app server (`server/serve.js`); the standalone
+  signaling server needs `ENFORCE_SAME_ORIGIN=1` or `ALLOWED_ORIGINS`
+
+**Shared addresses.** Behind a reverse proxy the per-IP limits see the proxy's address unless
+`TRUST_PROXY` says how many proxies to trust; the address is then taken from the right-hand end of
+`X-Forwarded-For`, which a client cannot forge (Stage 25). Where many people still share one
+address (a carrier NAT, a proxy that is not trusted), one of them flooding cannot get the others
+disconnected: only sockets that sent more than an equal share of the address's budget are closed.
+What sharing an address still allows is using up its connection slots. See `docs/DEPLOYMENT.md`.
+
+---
+
+## 2. Cryptography
+
+### 2.1 Layers
+
+1. **WebRTC DTLS** — always on, negotiated by the browsers. Its fingerprints travel through the
+   signaling server, so on its own it does not defend against an actively malicious server.
+2. **Passphrase mode** (default for a new room) — application-layer AES-256-GCM that does not
+   depend on the server at all.
+
+### 2.2 Passphrase mode
+
+- Each device draws a fresh 16-byte nonce for every connection and tells the other one (not
+  secret; the first frames on the data channel)
+- Link secret: `PBKDF2-HMAC-SHA256(passphrase, salt = label || both nonces, 120,000 iterations)`,
+  computed once per connection
+- Key: `HKDF-SHA256(link secret, info = label || sender nonce || receiver nonce || transferId)`
+  -> AES-256-GCM. A key therefore belongs to **one connection, one direction and one transfer**
+  (Stage 25; before that it depended on the passphrase and the transfer ID only)
+- Generated passphrases carry 96 bits of entropy. A short hand-typed passphrase is only as strong
+  as it is: PBKDF2 slows guessing, it does not prevent it
+- Each chunk is sealed separately; its AAD binds it to the transfer and its position, so chunks
+  cannot be reordered, replayed into another transfer, or truncated without detection
+- No downgrade: a device with a passphrase always encrypts and always expects ciphertext; if the
+  two devices disagree about the mode, nothing is sent. The connection binding is a required
+  capability, so it cannot be negotiated away, and a sender that cannot obtain its key sends
+  nothing rather than plaintext
+
+### 2.3 Nonce domains (Stage 21)
+
+One key per transfer means every message under it needs its own nonce:
+
+| Nonce index | Message | Direction |
+|---|---|---|
+| `0 .. 0xFFFFFFEF` | payload chunks | sender -> receiver |
+| `0xFFFFFFFE` | delivery receipt | receiver -> sender |
+| `0xFFFFFFFF` | transfer metadata | sender -> receiver |
+
+Before Stage 21 the receipt reused the metadata nonce. Two plaintexts under one (key, nonce) pair
+expose their XOR and the GCM authentication key; because the receipt's text is predictable, an
+observer inside the channel could recover the file name, type and size and forge metadata for that
+transfer. File content was never affected. Receipts now use their own nonce and their own AAD
+domain, and a sender fails closed before a chunk index could reach a reserved value.
+
+### 2.4 Passphrase verification
+
+Before sending is unlocked, each device proves to the other, over the DataChannel, that it can
+encrypt under the shared passphrase (an encrypted frame in a reserved ID domain, with a fresh
+random ID and therefore a fresh key every time). The passphrase itself is never transmitted.
+Proof is repeated until both sides are verified, so it converges however and whenever the
+passphrase was entered.
+
+The proof is made with a key for *this* connection in the direction *from the prover*. A device
+looks for a proof made in the other direction, so its own proof sent back to it does not open, and
+neither does one recorded earlier. Before Stage 25 either of those showed "Verified" to a device
+whose peer did not know the passphrase (files it then sent were still encrypted and unreadable to
+that peer, but the indicator was wrong).
+
+### 2.5 What someone inside the channel can and cannot do (passphrase mode)
+
+"Inside the channel" means able to read, drop, change and add frames between the two devices: a
+malicious signaling server that interposed itself, or the other device if it does not know the
+passphrase.
+
+| Attempt | Result |
+|---|---|
+| Read a file, its name, type or size | Ciphertext only |
+| Change, reorder or duplicate chunks | The chunk fails authentication; the transfer is aborted |
+| Cut a file short and close the transfer early | The sender states the file's size in the encrypted metadata; the receiver keeps nothing unless every byte arrived (Stage 25) |
+| Remove or replace the metadata (rename the file, redirect it into another folder) | Encrypted transfers require encrypted metadata; plaintext metadata is refused (Stage 25) |
+| Play back an earlier transfer | A transfer ID is accepted once per connection, and keys differ on every connection (Stage 25) |
+| Tell the sender a file was delivered | Only an encrypted receipt confirms an encrypted transfer, and it must state the number of bytes that were sent (Stage 25) |
+| Make a device show "Verified" | Needs the passphrase (2.4) |
+| Stop a transfer or the whole connection | Always possible; both devices say so |
+| Guess a weak passphrase offline from a recorded proof | Possible. PBKDF2 slows it; a generated passphrase (96 bits) puts it out of reach |
+
+---
+
+## 3. Memory Safety Analysis
+
+### 3.1 User Data Memory Points
 
 | Component | Data Location | Lifetime |
 |-----------|---------------|----------|
-| `EpheraTransport` | RTCDataChannel buffer | Chunk lifetime only |
-| `EpheraSender` | ReadableStream reader | Single chunk at a time |
-| `EpheraReceiver` | ReadableStream controller | Enqueued then released |
-| `MeaningSender` | Local payload object | Destroyed after send |
-| `MeaningReceiver` | Local meaning object | Passed to callback, not stored |
-| `app.js` | File reference | Cleared immediately after stream extraction |
+| `EpheraTransport` | RTCDataChannel buffer | Chunk lifetime only (4 MiB high watermark) |
+| `EpheraSender` | ReadableStream reader | Single chunk at a time; at most one flow window (about 3 MiB) unacknowledged |
+| `TransferSession` | ReadableStream controller | Bounded queue (4 MiB); enqueued then released |
+| Folder receive | `FileSystemWritableFileStream` | Chunk written, then released |
+| Discard receive | — | Chunk verified, then released |
+| **Download receive** (`MemoryDownloadSink`) | Blob owned by the tab | **Whole file**, until removed, session end, or unload |
+| `app.js` | File reference | Released after the stream is taken |
 
-### 2.2 Destruction Guarantees
+### 3.2 Download mode is the exception
+
+Every row above is constant-space except one. Download mode exists because a browser without the
+File System Access API can only hand a person a file as a completed Blob. Its limits:
+
+- chosen explicitly by the receiver; never selected for them
+- RAM only: no IndexedDB, Cache Storage, OPFS, service worker or `localStorage`
+  (`npm run scan` fails the build if one appears)
+- one byte budget for everything held at once (a quarter of reported device memory, 256 MiB to
+  2 GiB; 1 GiB when the browser reports nothing), enforced on bytes that actually arrive
+- a file that does not fit is refused before any of it is kept
+- released on removal, on every session-ending path, and on page unload
+
+A browser may page a large Blob to its own temporary storage. That is the browser's memory
+management; Ephera cannot read it back and does not create it deliberately.
+
+### 3.3 Destruction Guarantees
 
 **Stream chunks:**
 - Receiver enqueues chunk to controller, then releases reference
-- No chunk array accumulation
+- No chunk array accumulation in the engine
 - Constant-space behavior enforced
 
 **File references:**
-- `fileInput.value = ''` immediately after `file.stream()`
-- File object becomes garbage-collectable
+- Picker values are cleared once files are staged; the staged list is cleared on send and on cleanup
 
 **Transport state:**
 - `destroy()` nullifies all handlers and references
 - RTCPeerConnection and RTCDataChannel explicitly closed
 - Event listeners removed before close
 
-**Meaning signals:**
-- Sender auto-destroys after `send()`
-- Receiver auto-destroys after `handle()`
-- No getter to retrieve stored meaning
+**Session state:**
+- `cleanup()` clears the passphrase, the join key, the receive folder handle, held downloads,
+  recovery timers and every per-peer flag
+- The activity list and transfer log are RAM-only, capped, and gone with the tab
 
-### 2.3 Why Recovery is Impossible
+### 3.4 Why Recovery is Impossible
 
 1. **No persistence layer exists** — there is no disk, database, or cache to recover from
 2. **Garbage collection** — JavaScript runtime reclaims unreferenced memory
@@ -167,29 +323,30 @@
 4. **No undo buffer** — streams are consumed, not replayed
 5. **Session scoped** — all state dies with page unload
 
-**Exception:** Browser memory forensics on running process could theoretically extract data. This requires physical access or kernel-level compromise — outside Ephera's threat model.
+**Exception:** Browser memory forensics on a running process could theoretically extract data. This
+requires physical access or kernel-level compromise — outside Ephera's threat model.
 
 ---
 
-## 3. Failure Mode Analysis
+## 4. Failure Mode Analysis
 
-### 3.1 Network Failure Mid-Stream
+### 4.1 Network Failure Mid-Stream
 
 **Behavior:**
-- WebRTC `iceconnectionstatechange` fires with `disconnected` or `failed`
-- `transport.onClose` triggers `cleanup()`
-- All references nullified
-- Partial data on receiver side is abandoned (not accumulated)
+- ICE reports `disconnected` or `failed`; the initiator attempts an ICE restart if signaling is up
+- If the path does not recover within the grace window, the transport is torn down
+- Every active transfer is aborted on both sides; the person is told a transfer was interrupted
 
 **Data state:**
 - Sender: stream cancelled, no retry
-- Receiver: stream errored, no partial reconstruction
+- Receiver: stream errored; a partial file is aborted, never reported as received.
+  A partially collected download is dropped and its memory returned
 
-**Recovery:** Impossible — no state preserved
+**Recovery:** None for the transfer — connect again and send the file from the start
 
 ---
 
-### 3.2 Browser Crash
+### 4.2 Browser Crash
 
 **Behavior:**
 - Process terminates
@@ -199,104 +356,114 @@
 **Data state:**
 - All memory released by OS
 - No persistence to survive crash
+- A file being written into a folder may be left incomplete on disk; that folder is the user's,
+  outside Ephera's boundary
 
 **Recovery:** Impossible — no crash recovery mechanism
 
 ---
 
-### 3.3 Forced Reload (F5 / Ctrl+R)
+### 4.3 Reload or Tab Close
 
 **Behavior:**
-- `window.onbeforeunload` fires `cleanup()`
-- All connections closed
-- Page reloads with fresh state
-
-**Data state:**
-- Previous session completely gone
-- No session restoration
+- If a transfer is running, the browser asks for confirmation first
+- `pagehide` runs `cleanup()`; all connections close
+- A reloaded page starts with fresh state
 
 **Recovery:** Impossible — no session persistence
 
 ---
 
-### 3.4 Tab Suspension (Browser Memory Saver)
+### 4.4 Tab Suspension (Browser Memory Saver)
 
 **Behavior:**
-- Browser may freeze tab and evict JS heap
-- WebSocket and WebRTC connections may close
-- On resume, connections are dead
+- Browser may freeze the tab; WebSocket and WebRTC connections may close
+- With flow control, a frozen receiver simply stops acknowledging and the sender waits at its window
 
-**Data state:**
-- Suspended tabs lose connection state
-- No reconnection logic
-
-**Recovery:** Impossible — reconnection not implemented by design
+**Recovery:** If the channel survived, the transfer continues when the tab resumes. If it did not,
+the session ends and must be started again
 
 ---
 
-### 3.5 Signaling Server Restart
+### 4.5 Signaling Server Restart or Outage
 
 **Behavior:**
-- All in-memory rooms destroyed
-- All WebSocket connections close
-- Clients receive `onclose` events
+- All in-memory rooms are destroyed on the server
+- **Connected peers are unaffected**: an open P2P session, and any transfer on it, continues.
+  Both clients reconnect to signaling in the background (Stage 5)
+- **A host still waiting for its peer** reconnects and recreates its room under the same ID and
+  key, so the invite it already shared keeps working (Stage 24)
+- A device that had joined but not yet connected is told the room is gone
 
-**Data state:**
-- No room recovery
-- No peer rediscovery
-- Clients must create new rooms
-
-**Recovery:** Impossible — server has no persistence
+**Recovery:** Automatic for the two cases above; RAM-only on both sides, nothing is persisted to
+make it possible
 
 ---
 
-## 4. Guarantees
+### 4.6 Peer Leaves Before Connecting
 
-### 4.1 What Ephera Guarantees
+**Behavior:**
+- The host discards the half-built connection and keeps the room
+- The same invite works for the next attempt (Stage 24)
+
+---
+
+## 5. Guarantees
+
+### 5.1 What Ephera Guarantees
 
 | Guarantee | Mechanism |
 |-----------|-----------|
-| No server-side file storage | Server only handles signaling; bytes never touch server |
-| No server-side logging of content | No logging code exists; manifesto prohibits it |
+| No server-side file storage | Server only handles signaling; bytes never touch it |
+| No server-side logging of content | No logging code exists; the zero-memory scan fails on disk writes |
+| No file metadata on the server | Names, types and sizes travel peer-to-peer only |
 | No recovery after session end | RAM-only state; no persistence layer |
-| No admin access to content | Content never reaches server; operator cannot intercept |
-| End-to-end encryption | WebRTC DTLS-SRTP (browser-enforced) + optional passphrase encryption (AES-GCM per chunk) |
-| Deterministic cleanup | Explicit `destroy()` paths; no lazy teardown |
+| No admin access to content | Content never reaches the server |
+| End-to-end encryption | WebRTC DTLS (browser-enforced) + passphrase encryption (AES-256-GCM per chunk), verified before sending |
+| No silent downgrade | Mode mismatch or unverified passphrase blocks sending |
+| Keys bound to the connection | Fresh nonces from both devices and the direction go into every passphrase key; echoed or replayed frames do not open (Stage 25) |
+| A file is whole or absent | The receiver compares what arrived with the size the sender stated (authenticated in passphrase mode) and keeps nothing on a mismatch |
+| Deterministic cleanup | Explicit `destroy()` / `cleanup()` paths; no lazy teardown |
 | Ephemeral rooms | Waiting-room TTL enforced (0-1 peer); auto-destroy when empty |
+| Honest delivery state | "Delivered" only after the receiver's receipt; a partial file is never reported as received |
 
-### 4.2 What Ephera Does NOT Guarantee
+### 5.2 What Ephera Does NOT Guarantee
 
 | Non-Guarantee | Reason |
 |---------------|--------|
 | Prevention of receiver saving data locally | Outside Ephera's control |
 | Protection against compromised browser/extensions | Endpoint security is user responsibility |
-| Anonymity of IP addresses | Direct P2P exposes IPs (TURN not yet implemented) |
+| Anonymity of IP addresses | Direct P2P exposes IPs to the other peer; a TURN relay hides them from the peer but not from the relay |
 | Protection against traffic analysis | Byte counts and timing visible to network observers |
 | Protection against physical memory forensics | Requires OS/hardware-level protection |
-| Guaranteed delivery | No retries; network failures abandon transfer |
+| Secrecy against an active MITM in plain mode | Without a passphrase, a malicious signaling server could interpose |
+| Strength of a weak hand-typed passphrase | Key stretching slows guessing; it does not prevent it |
+| Connectivity on every network | Strict NATs and firewalls need a TURN relay; none is configured on the public site |
+| Guaranteed delivery | No retries; failures abandon the transfer |
 | Resume/retry of failed transfers | By design — no state to resume from |
+| Constant memory in download mode | The file is held (bounded) until it can be handed to the browser |
 
 ---
 
-## 5. Architecture Boundaries
+## 6. Architecture Boundaries
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                     EPHERA TRUST BOUNDARY                       │
 │                                                                 │
 │  ┌─────────────┐          ┌─────────────┐                       │
-│  │   Sender    │◄────────►│  Receiver   │  (WebRTC P2P)         │
-│  │   Browser   │          │   Browser   │                       │
-│  └──────┬──────┘          └──────┬──────┘                       │
+│  │   Sender    │◄────────►│  Receiver   │  (WebRTC P2P:         │
+│  │   Browser   │          │   Browser   │   files, metadata,    │
+│  └──────┬──────┘          └──────┬──────┘   receipts, ACKs)     │
 │         │                        │                              │
 │         │    Signaling Only      │                              │
 │         └──────────┬─────────────┘                              │
 │                    ▼                                            │
 │           ┌───────────────┐                                     │
-│           │   Signaling   │  (Room IDs, SDP, ICE only)          │
-│           │    Server     │  (No file bytes)                    │
-│           │   (RAM only)  │  (No logs)                          │
-│           └───────────────┘                                     │
+│           │   Signaling   │  (Room IDs, join keys, SDP, ICE,    │
+│           │    Server     │   capabilities, readiness)          │
+│           │   (RAM only)  │  (No file bytes, no metadata)       │
+│           └───────────────┘  (No logs)                          │
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘
                               │
@@ -304,23 +471,24 @@
                               │
               OUTSIDE EPHERA'S CONTROL
                               │
-         ┌────────────────────┴────────────────────┐
-         │                                         │
-    ┌────┴────┐    ┌──────────┐    ┌──────────────┴─┐
-    │ Browser │    │ Network  │    │ Local Storage  │
-    │ Plugins │    │ Observer │    │ (User Action)  │
-    └─────────┘    └──────────┘    └────────────────┘
+    ┌──────────┬──────────────┼──────────────┬─────────────────┐
+    │          │              │              │                 │
+┌───┴────┐ ┌───┴─────┐ ┌──────┴───────┐ ┌────┴─────┐ ┌─────────┴──────┐
+│Browser │ │ Network │ │ STUN / TURN  │ │ Saved or │ │ Channel used   │
+│Plugins │ │Observer │ │ (if relayed) │ │downloaded│ │ to share the   │
+│        │ │         │ │              │ │  files   │ │ invite         │
+└────────┘ └─────────┘ └──────────────┘ └──────────┘ └────────────────┘
 ```
 
 ---
 
-## 6. Summary
+## 7. Summary
 
 Ephera provides **transport-layer ephemerality** with **zero server-side persistence**.
 
 It protects against:
 - Operator surveillance
-- Server compromise
+- Server compromise (and, in passphrase mode, an actively malicious server)
 - Post-session forensics (server-side)
 
 It does not protect against:
@@ -329,4 +497,6 @@ It does not protect against:
 - Traffic analysis
 - IP exposure in P2P
 
-The architecture enforces the manifesto's constraints through **absence of capability** — there is no persistence layer to subvert.
+The architecture enforces the manifesto's constraints through **absence of capability** — there is
+no persistence layer to subvert. The one place a whole file is held, download mode, is opt-in,
+bounded, RAM-only and released on every teardown path.

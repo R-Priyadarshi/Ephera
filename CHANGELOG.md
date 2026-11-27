@@ -1,5 +1,155 @@
 # Changelog
 
+## 2026-11-27
+
+### Fixed after two independent reviews (Stage 25)
+
+Server:
+
+- **The server could be stopped by one WebSocket frame.** A connection refused for its origin or
+  for a connection cap had no `error` listener; a frame with a reserved opcode on it raised an
+  unhandled error and ended the process, with every room. This predates the other work in this
+  entry. Refused and kicked sockets are now harmless, are dropped within a second, and hold no
+  capacity. A runtime error on the listening server no longer shuts it down either.
+- **One flooding client could get others disconnected.** Over an address's message budget the
+  server closed whichever socket spoke next. Only sockets that sent more than an equal share are
+  closed now.
+- **`TRUST_PROXY` trusted an address the client could write.** It is now the number of trusted
+  proxies, and the address is taken from the right-hand end of `X-Forwarded-For`, validated, with
+  IPv6 counted per /64. Rate windows and cooldowns no longer reset when a client reconnects.
+
+Passphrase mode, against somebody inside the channel (a malicious signaling server, or a peer
+without the passphrase):
+
+- **"Verified" could be faked** by sending a device's own proof back to it.
+- **A file could be cut short** and still be saved and reported as delivered.
+- **A delivery receipt or a file's metadata could be forged in plaintext** (fake "delivered",
+  renamed or redirected file).
+- **A recorded transfer could be played back**, saving a second copy and making the receiver reuse
+  a nonce for its receipt.
+
+  Passphrase keys now belong to one connection, one direction and one transfer; a transfer ID is
+  accepted once; encrypted transfers need encrypted metadata that states the size, and an
+  encrypted receipt that states the bytes sent. See `docs/ARCHITECTURE_FREEZE_STAGE_25.0.md`.
+
+Receiving and sending:
+
+- **Without a passphrase, received files were named `ephera-<id>.bin`** and lost their folder
+  path: the name was chosen before the sender's metadata had arrived.
+- **A long file name could overwrite an existing file** in the receive folder; two files with the
+  same name arriving together could end up in one file; a failed transfer left an empty file.
+- **Dropping several files staged only the first one.**
+- Names longer than 255 bytes (long non-Latin names) or containing characters Windows refuses
+  could not be saved to a folder. They are shortened and cleaned instead.
+
+Getting stuck:
+
+- A second press on Join opened a second signaling socket that took the other device's seat.
+- A reconnect that was refused for a rate limit or a full server never ended and blocked every
+  later attempt.
+- An offer that was never answered left both devices on "Connecting…" for good (45 s deadline now).
+- Garbage from the other device stopped decoding silently and left both sides waiting; the
+  connection now closes with an explanation on both.
+- Files chosen for one session stayed armed for the next one.
+
+Also:
+
+- "Include relay settings" put TURN credentials in the link's query string; they travel in the
+  fragment now.
+- A hostile peer could queue hundreds of thousands of empty chunks, open unlimited transfers, or
+  make a tab allocate a gigabyte with one text message.
+- The slow key derivation runs once per connection instead of once per file, so a folder of many
+  small files starts sending without a pause per file.
+- `Strict-Transport-Security` is sent for HTTPS requests on real host names.
+- `render.yaml` sets `TRUST_PROXY=1` (not yet verified on a deployed instance; see
+  `docs/DEPLOYMENT.md`).
+
+Tests added: `client/test/link-binding.test.js`; six signaling and two app-server regression
+tests; E2E scenarios `hostile-peer` (a test page plays the attacker at frame level),
+`plain-download-name`, `double-join`, `receive-folder-names`, `connect-deadline` and
+`reconnect-refused`. Each scenario was also run against a copy of the client with the one fix
+removed, and fails there. The scan fails if the dashboard derives a passphrase key that is not
+bound to the connection.
+
+**Compatibility:** a page loaded before this change and one loaded after it refuse to exchange
+files and ask for a reload.
+
+### Fixed
+
+- **App server crash on a single request.** `GET /%00` threw inside the request handler and ended the
+  process, taking every RAM-only room with it. Static files are now resolved by one shared module
+  (`server/static.js`) that never throws; `dev.js` and `dev-secure.js` use it too. The server also no
+  longer serves `client/test/`, the landing page's source folder, dotfiles or unknown file types.
+- **AES-GCM nonce reuse between a transfer's metadata and its delivery receipt.** Both were encrypted
+  under the same key and nonce, which exposed the file name to an observer inside the channel.
+  Receipts now have their own nonce and AAD domain, and chunk indices are bounded below the reserved
+  values (Stage 21).
+- **Transfers aborting when the receiver was slower than the sender.** A 2 ms delay per chunk on the
+  receiving side was enough to lose a 24 MiB transfer. The receiver now acknowledges what it has
+  consumed and the sender keeps a bounded window, so a slow receiver paces the transfer (Stage 22).
+- **Dashboard stuck after a rejected join.** The signaling socket was left open, so the page showed
+  "connected" with every start/join control disabled. A failed join now closes the socket, keeps what
+  was typed, explains itself, and can be retried without a reload.
+- **Passphrase verification hanging when the passphrase was typed after connecting.** One proof was
+  sent on the first keystroke and never again. Proof is now sent when typing settles and repeated
+  until both devices are verified.
+- **Receipt reasons lost.** Control frames were handled concurrently, so an ABORT could overtake the
+  receipt sent just before it. They are now processed in arrival order.
+- **File type and size range relayed through the signaling server.** Every outbound file announced
+  its MIME type, category and size bucket as an advisory signal that the server forwarded, which
+  contradicted "the server sees no file metadata". Nothing about a file goes through signaling any
+  more; the receiver still gets name, type and size from the peer-to-peer metadata frame (encrypted
+  in passphrase mode). A hint from an older peer is still displayed.
+- A transfer cancelled by the receiver stayed "live" in the transfer log forever.
+- Flaky E2E scenario `owner-disconnect-transfer-ui` (it raced the original owner's automatic
+  reconnect and failed about one run in twenty).
+
+### Added
+
+- **Download mode** (Stage 23): browsers that cannot write into a folder (Firefox, Safari, most
+  phones) can now receive files. The file is collected in bounded memory and handed to the browser
+  as a normal download. Opt-in, RAM only, one hard byte budget, released on every teardown path.
+- **Session recovery** (Stage 24): a host keeps its room, and the invite it shared, when the other
+  device drops out before connecting, when a connection attempt fails, and when the link to the
+  signaling server drops while it is waiting.
+- A notice whenever a session ends or a join fails, saying what happened and what to do.
+- The browser asks for confirmation before a tab with a running transfer is closed.
+- The sender is told when a file was refused for being too large for the receiver's download mode.
+- E2E scenarios: `slow-receiver-flow-control`, `download-mode`, `failed-join-recovers`,
+  `host-keeps-room-after-early-leave`, `waiting-host-survives-signaling-restart`.
+  When a channel never opens, the failure now includes both pages' state and activity log.
+- **Cross-browser gate** (`npm run e2e:cross-browser`): Chromium, Firefox and WebKit on opposite
+  ends in every pairing, driven through the real UI, files sent both ways in download mode and
+  verified by SHA-256.
+- Unit tests: `crypto.nonce-domains`, `flow-control`, `download-sink`, `server/test/static.test.js`.
+- `npm run scan` runs in CI (`fast-checks`), and now also fails if the client sends any application
+  message other than readiness and capabilities through the signaling server.
+
+### Changed
+
+- **The dashboard was rebuilt as a guided flow.** One column, one next action: start or join, invite,
+  passphrase, receive and send, transfers. The idle page went from about 7,500 px tall on a desktop
+  (first action more than two screens down, Send five screens down) to under 900 px; on a 390 px
+  phone from about 13,100 px to about 1,400 px. Every previous control still exists, under
+  "Advanced settings and diagnostics".
+- Plain-language copy throughout: the heading always states the next step, and the line under Send
+  names what is missing.
+- `client/style.css` and `client/premium-shell.css` (about 10,500 lines of layered overrides) were
+  replaced by `client/app.css` and `client/preloader.css`. The landing page and the intro are
+  unchanged: their computed styles were compared element by element before and after.
+- The landing page's how-to manual was rewritten to describe the controls that now exist.
+- Progress updates are coalesced instead of re-rendering the transfer log on every 64 KiB chunk.
+- "Create a room" always creates a brand-new room ID and join key.
+- The mobile layout gate now runs a complete two-device session at each width.
+- `THREAT_MODEL.md` and `RELEASE_READINESS.md` were rewritten to describe the system as it is now
+  (optional TURN, reconnection, nonce domains, download mode, what the signaling server can see).
+
+### Removed
+
+- "Copy Destination" and "Open Folder" in the receive panel (no practical use).
+- Stale helper scripts at the repository root (`check-collisions.cjs`, `snapshot.cjs`,
+  `snapshot-dashboard.cjs`, `verify-mobile.cjs`); `npm run e2e:mobile` covers what they did.
+
 ## 2026-03-09
 
 - Added public staging deployment blueprint:

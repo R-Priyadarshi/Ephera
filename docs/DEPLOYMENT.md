@@ -5,7 +5,11 @@ Ephera is designed to be deployed as a **single origin**:
 - Static client: `GET /`
 - Signaling WebSocket: `WS /` (upgrade)
 
-No payload bytes ever transit the server (signaling only).
+No file bytes ever transit the Ephera server (signaling only).
+
+If you configure a TURN relay (optional, off by default), encrypted packets pass through that relay
+when two devices cannot reach each other directly. The relay sees ciphertext only: WebRTC's DTLS,
+plus AES-256-GCM underneath it when a passphrase is set. The public deployment has no TURN relay.
 
 ## Recommended Deployment
 
@@ -135,6 +139,10 @@ Behavior:
 - Each `GET /runtime-config` call mints a fresh TURN `username` + `credential` pair in RAM.
 - Credentials are HMAC-SHA1 signed and expire after `TURN_TTL_SECONDS`.
 - No TURN credential history is persisted by Ephera.
+- The endpoint answers any caller (the page needs the credentials before it joins a room), so
+  anybody can obtain a short-lived credential for your relay. Keep `TURN_TTL_SECONDS` short and
+  cap what a credential is worth on the relay itself: in coturn, `total-quota`, `user-quota`
+  and `max-bps`.
 
 Validation rules:
 - `TURN_URLS_JSON` and `TURN_AUTH_SECRET` must be set together.
@@ -156,9 +164,52 @@ ENFORCE_SAME_ORIGIN=0 npm start
 
 If disabling same-origin checks, pair with explicit edge controls (network ACLs, auth gateway, or strict `ALLOWED_ORIGINS`).
 
+## Behind A Reverse Proxy: Set `TRUST_PROXY`
+
+The per-IP limits (`MAX_CONNECTIONS_PER_IP`, `MAX_MESSAGES_PER_IP_PER_WINDOW`, the room-op and
+owner-op budgets) are keyed on the client address the server sees. Behind a TLS-terminating proxy or
+a platform load balancer that address is the proxy's, so **every visitor shares one budget**: 64
+concurrent signaling sockets in total, and one person hammering "join" puts everyone into the
+cooldown.
+
+`TRUST_PROXY` is the **number of proxies in front of Ephera that you trust** (`0`, the default,
+trusts none; `1`, `true`, `yes` and `on` all mean one).
+
+- Each proxy appends the address it received the request from to `X-Forwarded-For`. With
+  `TRUST_PROXY=N`, Ephera takes the Nth entry **from the right**. Whatever a client wrote into the
+  header itself sits further left and is ignored, so a client cannot choose the address its limits
+  are counted under. (Before Stage 25 the left-most entry was used, which a client can forge
+  whenever the proxy appends instead of overwriting.)
+- The value has to be an IP address; anything else falls back to the connecting socket's address.
+  IPv6 clients are counted per /64 network.
+- Set it only if Ephera is reachable **solely** through those proxies. If clients can also reach
+  the port directly, they can write the header themselves.
+- One proxy you run yourself (the Nginx and Caddy examples below): `TRUST_PROXY=1`.
+- If you set the number too low you get the address of one of your own proxies (limits are shared
+  again, which is safe). If you set it too high you count an entry a client may have written
+  (limits can be evaded). When unsure, use the lower number.
+
+`render.yaml` in this repo sets `TRUST_PROXY=1`. **This has not been checked against a deployed
+instance.** The reasoning: requests reach a Render service only through Render's edge, and an edge
+proxy appends the address it saw, so the right-most entry is not something a visitor can write.
+It is either the visitor's address (limits per visitor) or an intermediate edge address (limits
+shared by the visitors behind that edge). Both are at least as good as leaving the variable unset,
+which gives the whole site one budget. To see what your deployment counts, open more sockets
+than `MAX_CONNECTIONS_PER_IP` from one network and check that a second network is still admitted.
+Remove the variable to go back to the old behaviour. Note that `render.yaml` only applies to
+services created from it as a Blueprint; otherwise set the variable in the Render dashboard.
+
+Even on a shared address, one flooding client cannot get the others disconnected: when an
+address is over its message budget, only sockets that sent more than an equal share of it are
+closed. Sharing an address still means sharing its connection slots.
+
 ## Signaling Abuse Controls
 
-The signaling server supports built-in guardrails (all RAM-only, no telemetry):
+The signaling server supports built-in guardrails (all RAM-only, no telemetry). A connection that
+is refused (wrong origin, over a cap) or kicked (over a rate limit) is dropped by the server
+within a second, whether or not the client cooperates, and does not count against any cap.
+Rate windows and cooldowns belong to the address, not to its sockets: reconnecting does not reset
+them.
 
 - `ALLOWED_ORIGINS` (comma-separated, or `*`)
 - `MAX_CONNECTIONS` (default `2048`)

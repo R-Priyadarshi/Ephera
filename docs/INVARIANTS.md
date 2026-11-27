@@ -11,7 +11,8 @@
 
 - Memory Safety:
   - O(1) memory per active session
-  - No buffers, arrays, or accumulation
+  - No buffers, arrays, or accumulation in the transfer engine
+    (the one bounded, opt-in exception is the Stage 23 download sink, which sits outside the engine)
   - All references released on teardown
 
 - Ownership Model:
@@ -100,7 +101,8 @@
 - TURN Secret Hygiene + Relay Required Aggregation (Stage 20):
   - Dynamic TURN runtime config must fail closed when `TURN_AUTH_SECRET` is weak (placeholder or length < 16)
   - Relay local gate must fail closed before runtime when relay secret/TTL env is invalid
-  - CI aggregate required status must fail if any of `core-tests`, `full-gates`, or `relay-required` fails
+  - CI aggregate required status (`required-checks`) must fail if any required upstream job fails
+    (`fast-checks` always; `full-e2e` and `relay-required` on `main`, schedule and manual runs)
 
 - Metadata (Stage 7):
   - META is optional and must be one-shot per transfer (duplicates abort the session)
@@ -112,5 +114,95 @@
   - Receiver cancel/abort may send ABORT to request the sender stop sending (best-effort)
   - Control messages must be P2P (DataChannel) and must not depend on signaling availability
   - Control handling must not add per-CHUNK overhead beyond constant-time type filtering
+
+- Nonce Domains (Stage 21):
+  - One AES-GCM key is derived per transfer; no two messages under it may share a nonce, in either direction
+  - Payload chunks use indices `0 .. 0xFFFFFFEF`; the receipt uses `0xFFFFFFFE`; transfer META uses `0xFFFFFFFF`
+  - Receipt and META ciphertexts must not be interchangeable (distinct AAD domain)
+  - A sender must fail closed rather than emit a chunk index above `MAX_CHUNK_INDEX`
+
+- Flow Control (Stage 22):
+  - When both peers advertise `flow-v1`, the sender must keep at most its window (48 chunks) unacknowledged
+  - The window must stay below the receiver's bounded queue; the Stage 3 overflow abort remains the last line of defence
+  - ACK values are untrusted input: they may only move the window forward and never past what was sent
+  - Cancel, abort and channel death must release a sender waiting on the window
+  - Without negotiated `flow-v1`, no `MSG_ACK` is sent and no window is applied
+  - Flow control must not add buffering on either side
+
+- Download Mode (Stage 23):
+  - Holding a received file in memory is allowed only in the receiver-selected download mode
+  - It must use no browser storage API and must be bounded by one shared byte budget, enforced on bytes that actually arrive
+  - A file that does not fit must be refused before any of it is kept, and the sender told why
+  - Every held file must be released on removal, on any session end, and on page unload
+
+- App Server Request Safety (Stage 24):
+  - No request may terminate the app server
+  - Only the shipped browser client is served: no tests, build sources, dotfiles or unknown file types
+  - Static requests accept `GET` and `HEAD` only
+
+- Session Recovery (Stage 24):
+  - A failure before a room is entered must leave no open socket and no disabled control behind
+  - A host that has shared an invite keeps its room through a peer drop-out and through a signaling outage
+  - Recovery state is RAM-only and is cleared on cleanup
+  - Passphrase verification must converge whenever both devices hold the same passphrase, however it was entered;
+    inbound handshake work must stay rate limited
+  - ABORT and META control frames must be processed in arrival order
+  - Every session ending the person did not ask for must be explained on screen
+  - The dashboard must state one next action for every reachable state
+
+- Signaling Payload Boundary (Stage 24):
+  - The client may send only these application messages through the signaling server:
+    `ready` (readiness and crypto mode) and `capabilities` (protocol versions and feature names),
+    alongside SDP and ICE candidates
+  - Nothing about a file (name, path, type, size, count, or any hint derived from them) may go through
+    signaling; it belongs on the peer-to-peer channel, encrypted in passphrase mode
+  - `npm run scan` fails if any other application message type is sent through signaling
+
+- Connection Binding (Stage 25):
+  - Every passphrase key the dashboard uses must be derived from the connection: both devices' fresh
+    link nonces, the direction, and the transfer ID (`deriveLinkSecret` + `deriveTransferKey`).
+    `npm run scan` fails if the dashboard derives a key from the transfer ID alone
+  - The binding is a required capability and has no fallback: without the peer's nonce there is no key,
+    and without a key nothing is sent
+  - A peer nonce equal to the local one must be refused
+  - A transfer ID must be accepted at most once per connection, and at most one receipt may be
+    encrypted per transfer
+  - With a passphrase: metadata must be present, encrypted and state the file size; a plaintext
+    receipt must never confirm an encrypted transfer
+  - A receiver must keep nothing unless the bytes it received match the size the sender stated;
+    a sender must not show "delivered" unless the receipt states the number of bytes it sent
+
+- Hostile Peer Bounds (Stage 25):
+  - The receive queue must be bounded in chunks as well as in bytes
+  - Concurrent inbound transfers and transfers per connection must be bounded; a refused transfer is
+    answered with an abort
+  - A frame the decoder cannot accept must end the connection and be explained on screen; it must
+    never be swallowed
+  - Non-binary DataChannel messages must be ignored
+  - The dashboard must send at most a fixed number of files at once and queue the rest; nothing
+    queued for one connection may be sent on the next
+
+- Receive Target Safety (Stage 25):
+  - The output name is chosen only after the sender's metadata had its chance to arrive (first CHUNK or END)
+  - An existing file must never be opened for writing: uniqueness is part of the name, never appended
+    after length limits are applied, and concurrent transfers resolve their targets one at a time
+  - A file a failed or cancelled transfer created must be removed again
+
+- Signaling Server Robustness (Stage 25):
+  - Every WebSocket must have an `error` listener before the connection handler can return
+  - Refused and kicked sockets must be dropped by the server within a bounded time and must not
+    count against connection caps
+  - With trusted proxies the client address is the Nth entry from the right of `X-Forwarded-For`
+    (N = trusted proxies), validated as an IP address; IPv6 clients are counted per /64
+  - An address over its message budget must only cost the sockets that sent more than an equal share
+  - Rate windows and cooldowns must outlive the sockets that caused them
+  - A runtime error on a listening server must not stop the process
+
+- Session Entry (Stage 25):
+  - At most one signaling socket may exist per session; an attempt to enter a room must always
+    settle (entered, refused, timed out, or superseded)
+  - A connection attempt without an open channel must end at a deadline, with the room kept for the host
+  - Files staged for one session must not survive `cleanup()`
+  - Relay settings in invite links must travel in the URL fragment
 
 If a behavior is not listed here, it is forbidden.
