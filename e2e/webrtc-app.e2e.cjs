@@ -4336,6 +4336,14 @@ async function run() {
 
         const pausedSender = await resumeState(sender);
         const pausedReceiver = await resumeState(receiver);
+        // The paused transfer has to stay on screen: it is where the person sees what is
+        // happening, and where the Cancel and Discard buttons are.
+        const rowsOnScreen = await Promise.all([[sender, 'out'], [receiver, 'in']].map(([page, dir]) => page.evaluate((d) => {
+          const row = document.querySelector(`#transfers .transfer-${d}`);
+          const button = row ? row.querySelector('.transfer-cancel') : null;
+          return !!(row && row.getClientRects().length > 0 && button && !button.hidden && button.getClientRects().length > 0);
+        }, dir)));
+        if (rowsOnScreen.some((shown) => !shown)) throw new Error('A paused transfer was not on screen while the devices reconnected');
         if (pausedReceiver.partialsKept !== 1) throw new Error(`Receiver kept ${pausedReceiver.partialsKept} partial files, expected 1`);
         if (!pausedSender.wakeLockWanted || !pausedReceiver.wakeLockWanted) throw new Error('The screen lock was let go while a transfer was waiting to continue');
         if (pausedSender.outRows.length !== 1 || pausedReceiver.inRows.length !== 1) {

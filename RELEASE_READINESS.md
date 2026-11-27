@@ -1,19 +1,20 @@
 # Ephera Release Readiness
 
-Date: 2026-11-27  
+Date: 2026-11-28  
 Scope: the whole application (transfer engine, signaling and app server, dashboard)  
 Previous checkpoint: 2026-03-09 (backend only)
 
 ## Summary
 
-Status: **LIVE.** Deployed to `https://ephera.onrender.com` on 2026-11-27.
+Status: **LIVE.** Deployed to `https://ephera.onrender.com` on 2026-11-27; Stage 26 (resume
+and the screen wake lock) followed on 2026-11-28.
 
 Everything below describes the code in this repository, which is what the public site now
-serves. The version it replaced could be stopped by a single malformed request or WebSocket
-frame (see the first two items below). After the deploy, the smoke test passed against the live
-site and the GitHub `CI` workflow passed on the deployed code.
+serves: after the Stage 26 deploy the client files it serves were compared with this repository
+byte for byte, and the smoke test passed against it. The version replaced on 2026-11-27 could be
+stopped by a single malformed request or WebSocket frame (see the first two items below).
 
-What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27):
+What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
 - Two ways to stop the server from outside are closed: a request with a NUL byte in its path, and
   a malformed frame on a WebSocket the server had refused.
@@ -27,7 +28,11 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27):
 - Receiving works in browsers without folder access (download mode).
 - The dashboard was rebuilt as a guided flow; a session that ends or fails explains itself and can
   be retried without a reload; a host keeps its room and invite through drop-outs.
-- Freeze notes exist through Stage 25.
+- A transfer cut off by a dropped connection continues from where it stopped once the two
+  devices are connected again, and the page keeps the screen on while a file is moving
+  (Stage 26). Nothing is stored for it; see "Known Limits" for what that means.
+- The invite QR code is a plain link that any phone camera opens.
+- Freeze notes exist through Stage 26.
 
 ## Review
 
@@ -39,24 +44,44 @@ not confirm have no automated test: several files dropped at once (see "Not Veri
 settings moving into the link's fragment (checked by hand in Chrome). What the reviews raised and
 is **not** changed is listed under "Known Limits".
 
-## Gates Run On 2026-11-27
+Stage 26 was not reviewed independently. It was checked this way instead:
 
-Linux, Chrome 149. Node 22.22 unless noted. All on the final code.
+- Its browser scenarios were run against copies of the released client with one safeguard removed
+  each. All thirteen removals make the scenario that covers them fail. With the same-device check
+  removed, the passphrase check alone still kept a paused transfer from a device that could not
+  prove the passphrase.
+- The new scenarios were repeated to look for failures that depend on timing: none in more than
+  thirty runs.
+- The change was read through again after the tests passed, and the paused state was looked at on
+  a phone-sized and a desktop-sized screen.
+
+Tests, reading and screenshots found these defects before release, all fixed: the sending device
+did not request the wake lock; a signaling socket that closed during a reconnect ended the
+session; paused transfers were hidden while reconnecting; a paused transfer would have continued
+to a different device that joined the room; a paused row showed bytes sent instead of bytes
+confirmed. Two more were fixed from reading alone and have no test of their own: a paused
+transfer could be lost if the link dropped again in the instant it restarted, and a file cut off
+before its first byte left an "aborted" row behind.
+
+## Gates Run On 2026-11-28
+
+Linux, Chrome 149. Node 22.22 unless noted. All on the final Stage 26 code, except the two rows
+that say otherwise.
 
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
-| Full E2E | `npm run e2e` | pass, 48 scenario checks, 97 s |
+| Full E2E | `npm run e2e` | pass, 56 scenario checks (8 of them Stage 26), 181 s |
 | Layout gate, 5 widths | `npm run e2e:mobile` | pass |
-| Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 2.9 MB |
+| Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0 in all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` against a local coturn 4.6.2 container | pass: full suite plus a relay-only session using server-issued TURN credentials |
-| Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass (3 checks) |
-| Deployed-site smoke test, against the live site after the deploy | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass (3 checks: create and join, small transfer, receiver cancel) |
-| GitHub `CI` on the deployed code | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass |
+| TURN relay | `npm run e2e:relay:required` | pass in CI on the Stage 26 code (`relay-required` job, with a coturn service). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
+| Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on 2026-11-27, before Stage 26 (3 checks) |
+| Deployed-site smoke test, against the live site after the Stage 26 deploy | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass (3 checks: create and join, small transfer, receiver cancel) |
+| GitHub `CI` on the deployed Stage 26 code | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass |
 
 Also checked, outside the gates:
 
@@ -84,15 +109,25 @@ Also checked, outside the gates:
   (reserved characters, length) are handled in code but were not exercised against one.
 - **A real drag and drop of several files.** The fix reads the drop the way the browser requires;
   an automated test cannot reproduce the browser emptying the drop after its event.
+- **A real network change.** Resume is tested by closing the data channel, and the signaling
+  socket with it, from a test hook. A phone actually moving from Wi-Fi to mobile data, where the
+  browser takes seconds to notice, has not been tried.
+- **A real screen.** The wake lock is tested against a stand-in for the browser's API. That a
+  phone's screen really stays on during a transfer has not been checked on a device.
+- **Resume across browser engines.** The resume scenarios run in Chromium. Firefox and WebKit
+  ran the ordinary transfers of the cross-browser gate on this code, not a dropped connection.
 
 ## Still To Do
 
-Done on 2026-11-27: `main` pushed and deployed by Render, the `CI` workflow re-enabled and green
-on the deployed code, and the smoke test run against the live site.
+Done on 2026-11-27 and again for Stage 26 on 2026-11-28: `main` pushed and deployed by Render,
+the `CI` workflow green on the deployed code, and the smoke test run against the live site.
 
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.
+2. In the same session: send a large file and switch the phone's network off for a few seconds
+   mid-transfer (both pages should say "Reconnecting…" and the file should continue), and leave
+   the phone untouched during a long transfer to see that its screen stays on.
 
 ## Known Limits
 
@@ -115,7 +150,11 @@ on the deployed code, and the smoke test run against the live site.
 - **Download mode holds the whole file in the tab's memory**, within a hard budget (a quarter of
   device memory, 256 MiB to 2 GiB). Larger files need a browser with folder access. This is the one
   deliberate exception to stream-only receiving (`docs/ARCHITECTURE_FREEZE_STAGE_23.0.md`).
-- **No resume.** A transfer interrupted by a dropped connection starts again from the beginning.
+- **Resume needs both pages to stay open.** A transfer cut off by a dropped connection continues
+  from where it stopped once the two devices are connected again (Stage 26), within two minutes
+  for the connection and ten minutes per file. Reloading or closing either page loses it, because
+  nothing is stored. A browser may still suspend a page it has put in the background; the screen
+  wake lock only prevents the screen from locking.
 - **Plain mode trusts the signaling server.** Without a passphrase, a malicious server could place
   itself between the two devices. New rooms start with a passphrase for this reason.
 - **Received file names are made portable.** Characters Windows refuses (`< > : " | ? *`) become
