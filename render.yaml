@@ -14,3 +14,9 @@ services:
         value: 0.0.0.0
       - key: ENFORCE_SAME_ORIGIN
         value: "1"
+      # Number of trusted proxies in front of the app. Per-address limits then use the
+      # right-most X-Forwarded-For entry (written by the platform's edge, not by the
+      # visitor) instead of one budget for the whole site. Not yet checked against a
+      # deployed instance; see "Behind A Reverse Proxy" in docs/DEPLOYMENT.md.
+      - key: TRUST_PROXY
+        value: "1"
