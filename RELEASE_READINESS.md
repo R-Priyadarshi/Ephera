@@ -7,13 +7,15 @@ Previous checkpoint: 2026-03-09 (backend only)
 ## Summary
 
 Status: **LIVE.** Deployed to `https://ephera.onrender.com` on 2026-11-27; Stage 26 (resume
-and the screen wake lock) followed on 2026-11-28, and a correction to the landing page's hero
-later the same day.
+and the screen wake lock) followed on 2026-11-28, then two corrections the same day: the
+landing page's labels and hero, and a fix for a resume defect together with the landing page
+between 900 and 1279 px.
 
 Everything below describes the code in this repository, which is what the public site now
-serves: after each of the two deploys on 2026-11-28 the client files it serves were compared
-with this repository byte for byte, and the smoke test passed against it. The version replaced on 2026-11-27 could be
-stopped by a single malformed request or WebSocket frame (see the first two items below).
+serves: after each of the three deploys on 2026-11-28 the client files it serves were
+compared with this repository byte for byte, and the smoke test passed against it. The
+version replaced on 2026-11-27 could be stopped by a single malformed request or WebSocket
+frame (see the first two items below).
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -70,6 +72,13 @@ a continuation waits for an earlier attempt), has a scenario that forces it
 found that a refusal arriving after the sender had handed a whole file over left it labelled
 "sent"; fixed and tested in `download-mode`.
 
+CI failed once more on the commit that carried this fix, in `sender-close-mid-transfer`. That
+one was the test: it allowed 20 seconds for something the app takes about 16 to do when a page
+is gone before its connection has closed (see "Known Limits"), and the CI machine needed
+longer. It was reproduced on two CPUs, where the page goes first in most runs. The limit is
+now 60 seconds, the test accepts the goodbye and the close in either order, and it still fails
+with the goodbye removed. The app was not changed.
+
 Tests, reading and screenshots found these defects before release, all fixed: the sending device
 did not request the wake lock; a signaling socket that closed during a reconnect ended the
 session; paused transfers were hidden while reconnecting; a paused transfer would have continued
@@ -89,15 +98,15 @@ between 900 and 1279 px), except the rows that say otherwise.
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
-| Full E2E | `npm run e2e` | pass, 57 scenario checks (9 of them Stage 26), 214 s |
+| Full E2E | `npm run e2e` | pass, 57 scenario checks (9 of them Stage 26), 200 s. Run again after the `sender-close-mid-transfer` test was corrected (see "Review") |
 | Layout gate | `npm run e2e:mobile` | pass: 5 widths up to 768 px with a two-device session, and the landing page alone at 900, 1024, 1180, 1280 and 1440 px |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0 in all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass in CI on the code before this change (`relay-required` job, with a coturn service). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
+| TURN relay | `npm run e2e:relay:required` | pass in CI on this code (`relay-required` job, with a coturn service). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on 2026-11-27, before Stage 26 (3 checks) |
-| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the two deploys on 2026-11-28 (3 checks: create and join, small transfer, receiver cancel). Not yet run for this change: see "Still To Do" |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on both deploys of 2026-11-28. It then failed once in `full-e2e` on a commit that changed only this file, which is how the defect described under "Review" was found. Not yet run on the fix |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the three deploys on 2026-11-28, this change included (3 checks: create and join, small transfer, receiver cancel) |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. It then failed once in `full-e2e` on a commit that changed only this file, which is how the defect described under "Review" was found. On the commit that deployed the fix, `fast-checks` and `relay-required` passed and `full-e2e` failed in `sender-close-mid-transfer`, on the test's own time limit (see "Review"). On the next commit, which changes only that test, every job passes |
 
 Also checked, outside the gates:
 
@@ -140,13 +149,12 @@ Also checked, outside the gates:
 
 ## Still To Do
 
-Done on 2026-11-27, again for Stage 26 on 2026-11-28 and again for the landing page correction
-that day: `main` pushed and deployed by Render, the `CI` workflow green on the deployed code,
-and the smoke test run against the live site.
+Done on 2026-11-27 and three times on 2026-11-28 (Stage 26; the landing page's labels and
+hero; the fix for a file still being written when the link dropped, with the landing page
+between 900 and 1279 px): `main` pushed and deployed by Render, the files the site serves
+compared with this repository, the smoke test run against the live site, and the `CI`
+workflow checked on the deployed code (for the last of these, see the `CI` row under "Gates").
 
-0. Deploy the last change of 2026-11-28 (the fix for a file still being written when the link
-   dropped, and the landing page between 900 and 1279 px), then run the smoke test against the
-   live site and check that `CI` passes on it.
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.
@@ -180,6 +188,12 @@ and the smoke test run against the live site.
   for the connection and ten minutes per file. Reloading or closing either page loses it, because
   nothing is stored. A browser may still suspend a page it has put in the background; the screen
   wake lock only prevents the screen from locking.
+- **A device that vanishes is noticed after about 16 seconds.** A page that closes normally
+  closes its connection, and the other device knows at once. When it is killed, or its network
+  is cut, nothing arrives: the browser reports the connection as interrupted after about 5
+  seconds, and the app gives it 10 more to recover before it says the connection was lost. A
+  goodbye relayed by the signaling server does not shorten this, because the server is not
+  trusted to end a connection that is open between the two devices.
 - **Plain mode trusts the signaling server.** Without a passphrase, a malicious server could place
   itself between the two devices. New rooms start with a passphrase for this reason.
 - **Received file names are made portable.** Characters Windows refuses (`< > : " | ? *`) become
