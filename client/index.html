@@ -5,8 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ephera</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="premium-shell.css">
+  <meta name="description" content="Ephera sends files directly between two browsers. Nothing is uploaded, nothing is stored.">
+  <meta name="theme-color" content="#050b14">
+  <meta name="color-scheme" content="dark">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="preloader.css">
   <link rel="stylesheet" href="landing-react/landing-react.css">
   <script src="preloader-boot.js"></script>
 </head>
@@ -95,27 +98,21 @@
     </div>
   </section>
   <main class="app">
-    <header class="product-bar" aria-label="Ephera product bar">
-      <div class="product-brand">
-        <span class="product-brand-mark" aria-hidden="true"><img src="/favicon.svg" alt=""></span>
-        <div class="product-brand-copy">
-          <p class="product-brand-eyebrow">Zero-memory live transport</p>
-          <strong class="product-brand-title">Ephera</strong>
-        </div>
+    <header class="topbar" aria-label="Ephera">
+      <div class="topbar-brand">
+        <span class="topbar-mark" aria-hidden="true"><img src="/favicon.svg" alt="" width="32" height="32"></span>
+        <span class="topbar-name">Ephera</span>
       </div>
-      <div class="product-signal" aria-label="System state">
-        <span class="product-signal-dot" aria-hidden="true"></span>
-        <div class="product-signal-copy">
-          <p class="product-signal-label" id="product-signal-label">Boundary Offline</p>
-          <p class="product-signal-meta" id="product-signal-meta">Room offline · direct path closed</p>
-        </div>
+      <div class="conn-pill" id="conn-pill" data-state="offline" role="status" aria-live="polite">
+        <span class="conn-dot" aria-hidden="true"></span>
+        <span class="conn-copy">
+          <strong class="conn-label" id="product-signal-label">Not connected</strong>
+          <span class="conn-meta" id="product-signal-meta">Start a room or join one</span>
+        </span>
       </div>
-      <div class="product-bar-actions">
-        <a class="product-bar-link" href="#trust">Trust Model</a>
-        <button class="product-bar-link product-bar-button" id="open-dashboard" type="button" data-open-dashboard>Launch Dashboard</button>
-        <button class="product-bar-link product-bar-button" id="return-landing" type="button" data-return-landing hidden>Back to Landing</button>
-        <span class="product-bar-chip">Direct P2P</span>
-        <span class="product-bar-chip product-bar-chip-live">No retention</span>
+      <div class="topbar-actions">
+        <button class="btn btn-quiet" id="return-landing" type="button" data-return-landing hidden>About Ephera</button>
+        <button class="btn btn-danger" id="disconnect" type="button" disabled>Leave room</button>
       </div>
     </header>
 
@@ -124,626 +121,359 @@
     </section>
 
     <section class="dashboard-shell" id="dashboard-shell">
-    <header class="header workspace-header">
-      <div class="workspace-hero-grid">
-        <div class="workspace-hero-copy">
-          <div class="header-top">
-            <h2 class="title" id="workspace-title">Operations Dashboard</h2>
-            <span class="header-badge" id="workspace-badge">Live Session Control Plane</span>
+      <div class="shell">
+        <div class="notice" id="notice" role="alert" hidden>
+          <div class="notice-copy">
+            <strong class="notice-title" id="notice-title"></strong>
+            <p class="notice-text" id="notice-text"></p>
           </div>
-          <p class="subtitle" id="workspace-subtitle">Launch the room, verify the direct path, and operate the live transfer cockpit.</p>
-          <div class="header-chips" aria-label="Core guarantees">
-            <span class="header-chip">Session orchestration</span>
-            <span class="header-chip">Direct transfer cockpit</span>
-            <span class="header-chip">Security posture</span>
-            <span class="header-chip">Session-local telemetry</span>
-          </div>
-          <div class="hero-stat-grid" aria-label="Core dashboard signals">
-            <article class="hero-stat-card">
-              <span class="hero-stat-label">Retention</span>
-              <strong class="hero-stat-value">0 bytes</strong>
-              <p class="hero-stat-copy">payload persisted</p>
-            </article>
-            <article class="hero-stat-card">
-              <span class="hero-stat-label">Transport</span>
-              <strong class="hero-stat-value">Direct P2P</strong>
-              <p class="hero-stat-copy">DataChannel path</p>
-            </article>
-            <article class="hero-stat-card">
-              <span class="hero-stat-label">Lifecycle</span>
-              <strong class="hero-stat-value">Deterministic</strong>
-              <p class="hero-stat-copy">room → channel → transfer</p>
-            </article>
-          </div>
+          <button class="btn btn-quiet" id="notice-dismiss" type="button">Dismiss</button>
         </div>
 
-        <aside class="workspace-hero-visual" aria-label="Session state visual">
-          <div class="hero-visual-head">
+        <section class="guide" id="guide" aria-label="What to do next">
+          <ol class="stepper" id="stepper" aria-label="Progress">
+            <li class="step" id="step-room"><span class="step-index" aria-hidden="true">1</span><span class="step-name">Room</span></li>
+            <li class="step" id="step-connect"><span class="step-index" aria-hidden="true">2</span><span class="step-name">Connect</span></li>
+            <li class="step" id="step-verify"><span class="step-index" aria-hidden="true">3</span><span class="step-name">Verify</span></li>
+            <li class="step" id="step-transfer"><span class="step-index" aria-hidden="true">4</span><span class="step-name">Transfer</span></li>
+          </ol>
+          <div class="guide-body" aria-live="polite">
+            <h1 class="guide-title" id="guide-title">Send files straight to another device</h1>
+            <p class="guide-detail" id="guide-detail">Create a room on one device and open the invite on the other. Files travel directly between the two browsers and are never stored on a server.</p>
+          </div>
+          <p class="status-line" id="status" role="status"></p>
+        </section>
+
+        <!-- Step 1: start or join -->
+        <section class="stage stage-connect" id="room-controls" aria-label="Start or join a room">
+          <article class="card card-choice" id="host-card">
+            <p class="eyebrow">On the first device</p>
+            <h2 class="card-title">Start a room</h2>
+            <p class="card-copy">Creates a private room and an invite for the other device. Nothing is uploaded.</p>
+            <div class="actions">
+              <button class="btn btn-primary btn-lg" id="launchpad-host" type="button">Create a room</button>
+            </div>
+            <p class="fine">A room ID, a join key and an encryption passphrase are generated in this tab's memory only.</p>
+          </article>
+
+          <article class="card card-choice" id="join-card">
+            <p class="eyebrow">On the second device</p>
+            <h2 class="card-title">Join a room</h2>
+            <p class="card-copy">Open the invite link you were sent, paste the invite below, or scan the QR code shown on the other device.</p>
+            <label class="field-label" for="invite-package-input">Invite link or invite text</label>
+            <textarea
+              id="invite-package-input"
+              rows="3"
+              placeholder="Paste the invite here"
+              spellcheck="false"
+              autocomplete="off"
+            ></textarea>
+            <div class="actions">
+              <button class="btn btn-primary" id="apply-join-invite-package" type="button">Join</button>
+              <button class="btn" id="paste-invite-package" type="button">Paste</button>
+              <button class="btn" id="start-qr-camera" type="button">Scan QR code</button>
+              <button class="btn" id="stop-qr-camera" type="button" disabled hidden>Stop camera</button>
+              <button class="btn btn-quiet" id="scan-qr-image" type="button">QR from a picture</button>
+              <input id="scan-qr-image-input" type="file" accept="image/*" hidden>
+            </div>
+            <video id="qr-camera-preview" class="qr-camera-preview" hidden playsinline muted></video>
+            <p class="hint" id="invite-package-state"></p>
+            <p class="hint" id="qr-pairing-state"></p>
+          </article>
+        </section>
+
+        <!-- Step 2: invite the other device -->
+        <section class="card" id="invite-card" aria-label="Invite the other device" hidden>
+          <div class="card-head">
             <div>
-              <p class="hero-visual-kicker">Transport state</p>
-              <h3>Live pathway</h3>
+              <p class="eyebrow">Share this with the other device</p>
+              <h2 class="card-title">Invite</h2>
             </div>
-            <span class="hero-visual-chip">zero retention</span>
+            <span class="chip chip-wait" id="invite-chip"><span class="pulse" aria-hidden="true"></span>Waiting for them to join</span>
           </div>
-          <div class="hero-visual-map" aria-hidden="true">
-            <span class="hero-node hero-node-room"></span>
-            <span class="hero-node hero-node-channel"></span>
-            <span class="hero-node hero-node-peer"></span>
-            <span class="hero-node hero-node-crypto"></span>
-            <span class="hero-node hero-node-transfer"></span>
-            <span class="hero-link hero-link-room"></span>
-            <span class="hero-link hero-link-channel"></span>
-            <span class="hero-link hero-link-peer"></span>
-            <span class="hero-link hero-link-crypto"></span>
-            <span class="hero-node-label hero-node-label-room">room</span>
-            <span class="hero-node-label hero-node-label-channel">channel</span>
-            <span class="hero-node-label hero-node-label-peer">peer</span>
-            <span class="hero-node-label hero-node-label-crypto">crypto</span>
-            <span class="hero-node-label hero-node-label-transfer">transfer</span>
-          </div>
-          <div class="hero-pipeline">
-            <span class="hero-pipeline-chip">room</span>
-            <span class="hero-pipeline-chip">channel</span>
-            <span class="hero-pipeline-chip">peer</span>
-            <span class="hero-pipeline-chip">crypto</span>
-            <span class="hero-pipeline-chip">transfer</span>
-          </div>
-          <div class="hero-trace">
-            <div class="hero-trace-bars" aria-hidden="true">
-              <span></span>
-              <span></span>
-              <span></span>
-              <span></span>
-              <span></span>
-              <span></span>
-              <span></span>
-              <span></span>
-              <span></span>
-              <span></span>
-              <span></span>
-              <span></span>
-            </div>
-            <p class="hero-trace-copy">Session-local telemetry. No relay payloads. No recovery archive.</p>
-          </div>
-        </aside>
-      </div>
-    </header>
 
-    <nav class="console-nav" aria-label="Console navigation">
-      <a class="console-nav-link" data-console-link href="#room-controls"><span class="console-nav-icon console-nav-icon-session" aria-hidden="true"></span><span>Session</span></a>
-      <a class="console-nav-link" data-console-link href="#transfer-controls"><span class="console-nav-icon console-nav-icon-transfer" aria-hidden="true"></span><span>Transfer</span></a>
-      <a class="console-nav-link" data-console-link href="#transfer-advanced"><span class="console-nav-icon console-nav-icon-security" aria-hidden="true"></span><span>Security</span></a>
-      <a class="console-nav-link" data-console-link href="#preflight-panel"><span class="console-nav-icon console-nav-icon-network" aria-hidden="true"></span><span>Network</span></a>
-      <a class="console-nav-link" data-console-link href="#activity-timeline"><span class="console-nav-icon console-nav-icon-activity" aria-hidden="true"></span><span>Activity</span></a>
-    </nav>
-
-    <section class="workspace-spotlight" id="workspace-spotlight" aria-label="Session phase spotlight">
-      <article class="spotlight-card spotlight-card-phase">
-        <div class="spotlight-head">
-          <div>
-            <p class="spotlight-eyebrow">Session Phase</p>
-            <h3 id="phase-brief-title">Launch the boundary</h3>
-          </div>
-          <span id="phase-state-pill" class="spotlight-pill">Onboarding</span>
-        </div>
-        <p id="phase-brief-copy" class="spotlight-copy">
-          Establish the room boundary first. Ephera only reveals the live transfer cockpit after the direct channel is real.
-        </p>
-        <div class="phase-rail" aria-label="Product phase rail">
-          <div class="phase-node" id="phase-node-onboarding" data-phase-node>
-            <span class="phase-node-index">01</span>
-            <span class="phase-node-label">Onboarding</span>
-          </div>
-          <div class="phase-node" id="phase-node-session" data-phase-node>
-            <span class="phase-node-index">02</span>
-            <span class="phase-node-label">Session</span>
-          </div>
-          <div class="phase-node" id="phase-node-channel" data-phase-node>
-            <span class="phase-node-index">03</span>
-            <span class="phase-node-label">Channel</span>
-          </div>
-          <div class="phase-node" id="phase-node-cockpit" data-phase-node>
-            <span class="phase-node-index">04</span>
-            <span class="phase-node-label">Cockpit</span>
-          </div>
-        </div>
-      </article>
-
-      <article class="spotlight-card spotlight-card-next">
-        <div class="spotlight-head">
-          <div>
-            <p class="spotlight-eyebrow">What Unlocks Next</p>
-            <h3 id="phase-next-title">Host or join a room</h3>
-          </div>
-          <span class="spotlight-quiet">Deterministic progression</span>
-        </div>
-        <p id="phase-next-copy" class="spotlight-copy">
-          Manual controls are still available below, but the product path stays explicit: room, P2P, readiness, then transfer.
-        </p>
-        <div class="spotlight-notes">
-          <div class="spotlight-note">
-            <span class="spotlight-note-label">Trust boundary</span>
-            <strong id="phase-note-boundary">No payload leaves the peer path.</strong>
-          </div>
-          <div class="spotlight-note">
-            <span class="spotlight-note-label">Operator action</span>
-            <strong id="phase-note-action">Choose the host or join path to continue.</strong>
-          </div>
-          <div class="spotlight-note">
-            <span class="spotlight-note-label">Unlock condition</span>
-            <strong id="phase-note-unlock">Transfer bay stays hidden until direct transport exists.</strong>
-          </div>
-        </div>
-      </article>
-    </section>
-
-    <section class="workspace-command-deck" id="workspace-command-deck" aria-label="Live session overview">
-      <article class="command-card command-card-runtime">
-        <p class="command-card-eyebrow">Session Runtime</p>
-        <div class="command-card-head">
-          <h3 class="command-card-title">Live state strip</h3>
-          <span class="command-card-badge">Local only</span>
-        </div>
-        <p id="status" class="status command-card-status"></p>
-        <div class="state-strip" id="state-strip">
-          <span id="state-signaling" class="state-chip">signaling: offline</span>
-          <span id="state-p2p" class="state-chip">p2p: down</span>
-          <span id="state-ready" class="state-chip">peer: not ready</span>
-          <span id="state-crypto" class="state-chip">crypto: plain</span>
-          <span id="state-owner" class="state-chip">role: none</span>
-        </div>
-        <p class="hint command-card-copy">This strip reflects signaling, transport, peer readiness, crypto mode, and room authority in real time.</p>
-      </article>
-
-      <article class="command-card command-card-flow">
-        <p class="command-card-eyebrow">Transfer Posture</p>
-        <div class="command-card-head">
-          <h3 class="command-card-title">Operational gate</h3>
-          <span id="transfer-quick-summary" class="quick-summary command-pill">Create or join a room to start.</span>
-        </div>
-        <p id="flow-current" class="flow-current command-card-copy">Step 1/5: Create or join a room</p>
-        <p class="hint command-card-copy">Ephera exposes send controls early, but only opens the transport gate once room, P2P, peer-ready, and crypto verification are all satisfied.</p>
-      </article>
-
-      <article class="command-card command-card-authority">
-        <p class="command-card-eyebrow">Authority Model</p>
-        <div class="command-card-head">
-          <h3 class="command-card-title">Room ownership</h3>
-          <span id="room-authority" class="hint authority-pill">Authority: role=none</span>
-        </div>
-        <p id="role-onboarding-hint" class="hint onboarding-hint">Role hint: create a room to become owner, or join as peer.</p>
-        <p class="hint command-card-copy">Owners mint invite packages and rotate room credentials. Peers authenticate joins with the room auth key and never gain server-side payload access.</p>
-      </article>
-    </section>
-
-    <div class="workspace-layout">
-      <div class="workspace-column workspace-column-main">
-        <section class="panel" id="room-controls">
-          <div class="panel-head section-heading">
-            <div>
-              <div class="section-label-row">
-                <span class="section-icon section-icon-session" aria-hidden="true"></span>
-                <h2>Connection</h2>
+          <div class="invite-grid">
+            <div class="invite-main">
+              <label class="field-label" for="join-link">Invite link</label>
+              <div class="field-row">
+                <input type="text" id="join-link" readonly spellcheck="false">
+                <button class="btn btn-primary" id="copy-join-link" type="button" disabled>Copy link</button>
+                <button class="btn" id="share-join-link" type="button" disabled hidden>Share</button>
               </div>
-              <p class="section-copy">Launch the room, mint the invite, and hold the boundary.</p>
-            </div>
-          </div>
-          <div class="launchpad card" id="launchpad">
-            <div class="launchpad-head">
-              <div>
-                <h3>Session Workbench</h3>
-                <p id="launchpad-hint" class="hint">Host a room or enter from a package.</p>
+              <label class="check">
+                <input type="checkbox" id="include-passphrase-link">
+                <span>Put the passphrase in the link, so opening it is all the other device needs to do</span>
+              </label>
+              <p class="fine" id="invite-passphrase-note">Without it, the other device is asked for the passphrase below. Sending the link and the passphrase through two different apps is the safest option.</p>
+              <div class="actions">
+                <button class="btn" id="copy-invite-package" type="button" disabled>Copy link and passphrase together</button>
               </div>
-              <span id="launchpad-state" class="launchpad-state">Idle</span>
             </div>
 
-            <div class="launchpad-mode-grid">
-              <article class="launchpad-mode launchpad-mode-host">
-                <p class="launchpad-mode-kicker">Host</p>
-                <h4>Open a secure room</h4>
-                <p class="hint">Create a room and mint the invite in memory.</p>
-                <div class="row launchpad-actions launchpad-mode-actions">
-                  <button id="launchpad-host" type="button">Host Secure Session</button>
-                  <button id="copy-invite-package" type="button" disabled>Copy Invite Package</button>
-                </div>
-              </article>
-
-              <article class="launchpad-mode launchpad-mode-join">
-                <p class="launchpad-mode-kicker">Join</p>
-                <h4>Enter from invite package</h4>
-                <p class="hint">Join from a package or link. Payloads stay off the server path.</p>
-                <div class="row launchpad-actions launchpad-mode-actions">
-                  <button id="launchpad-join" type="button">Join Existing Session</button>
-                  <button id="paste-invite-package" type="button">Paste Package</button>
-                </div>
-              </article>
-            </div>
-
-            <div class="invite-workbench">
-              <div class="invite-workbench-head">
-                <div>
-                  <p class="launchpad-mode-kicker">Invite Package</p>
-                  <h4>Package Studio</h4>
-                </div>
-                <span class="hint">Package text or join link</span>
-              </div>
-              <div class="row">
-                <textarea
-                  id="invite-package-input"
-                  rows="3"
-                  placeholder="Paste invite package text or join link"
-                  spellcheck="false"
-                ></textarea>
-              </div>
-              <div class="row launchpad-actions invite-package-actions">
-                <button id="apply-invite-package" type="button">Apply Package</button>
-                <button id="apply-join-invite-package" type="button">Apply + Join</button>
-              </div>
-              <p id="invite-package-state" class="hint">Accepts package text or join link.</p>
-            </div>
-
-            <details class="details qr-pairing qr-pairing-inline" id="qr-pairing-panel">
-              <summary class="hint">QR Pairing</summary>
-              <div class="row">
-                <button id="show-invite-qr" type="button">Show Invite QR</button>
-                <button id="clear-invite-qr" type="button" disabled>Clear QR</button>
-                <button id="scan-qr-image" type="button">Scan QR Image</button>
-                <input id="scan-qr-image-input" type="file" accept="image/*" hidden>
-              </div>
-              <div class="row">
-                <button id="start-qr-camera" type="button">Start Camera Scan</button>
-                <button id="stop-qr-camera" type="button" disabled>Stop Camera</button>
-              </div>
+            <div class="invite-qr">
               <canvas id="invite-qr-canvas" class="invite-qr-canvas" hidden></canvas>
-              <video id="qr-camera-preview" class="qr-camera-preview" hidden playsinline muted></video>
-              <p id="qr-pairing-state" class="hint">QR pairing idle.</p>
-              <p class="hint">QR contains invite secrets. Scan only on trusted devices.</p>
-            </details>
-            <p class="hint">Contains room ID, auth key, join link, and optional passphrase snapshot.</p>
-          </div>
-
-          <details class="details card operator-console" id="operator-console" open>
-            <summary class="operator-console-summary">Operator Console + Room Authority</summary>
-            <div class="operator-console-grid">
-              <div class="card connection-manual">
-                <div class="panel-head panel-head-inline">
-                  <h3>Manual Session Controls</h3>
-                </div>
-                <div class="row">
-                  <input type="text" id="room-id" placeholder="Room ID" autocomplete="off" spellcheck="false">
-                  <button id="generate-room-id" type="button">Generate</button>
-                  <button id="create-room">Create</button>
-                  <button id="join-room">Join</button>
-                  <button id="disconnect" disabled>Disconnect</button>
-                </div>
-                <div class="row">
-                  <input type="text" id="room-join-key" placeholder="Room Auth Key" autocomplete="off" spellcheck="false">
-                  <button id="generate-room-join-key" type="button">Generate Key</button>
-                </div>
-                <p class="hint">Required for joins. Generated in-memory; share via join link or out-of-band.</p>
-                <div class="row">
-                  <button id="rotate-room-key" type="button" disabled>Rotate Room Key</button>
-                  <button id="close-room" type="button" disabled>Close Room</button>
-                </div>
-                <div class="row">
-                  <input type="text" id="join-link" placeholder="Join link" readonly>
-                  <button id="copy-join-link" type="button" disabled>Copy Link</button>
-                  <button id="share-join-link" type="button" disabled hidden>Share</button>
-                </div>
-                <div class="row">
-                  <label class="hint">
-                    <input type="checkbox" id="include-ice-link">
-                    Include ICE/TURN config in join link (may leak via web server logs)
-                  </label>
-                </div>
+              <div class="actions">
+                <button class="btn" id="show-invite-qr" type="button">Show QR code</button>
+                <button class="btn btn-quiet" id="clear-invite-qr" type="button" disabled>Hide QR code</button>
               </div>
-
-              <div class="operator-console-side">
-                <div class="card connection-detail-card">
-                  <div class="panel-head panel-head-inline">
-                    <h3>Advanced network (ICE/TURN)</h3>
-                  </div>
-                  <div class="row">
-                    <textarea id="ice-servers-json" rows="4" placeholder='ICE servers JSON (optional). Example: [{"urls":"stun:stun.l.google.com:19302"}]' spellcheck="false"></textarea>
-                  </div>
-                  <div class="row">
-                    <label class="hint">
-                      <input type="checkbox" id="ice-relay-only">
-                      Force TURN relay only (may fail without TURN)
-                    </label>
-                  </div>
-                  <p id="ice-state" class="hint"></p>
-                  <p class="hint">Built-in STUN supports direct connections. Configure a trusted TURN service for restrictive networks; share secrets out-of-band.</p>
-                </div>
-
-                <div class="card connection-detail-card">
-                  <div class="panel-head panel-head-inline">
-                    <h3>Diagnostics (local only)</h3>
-                  </div>
-                  <div class="row">
-                    <label class="hint">
-                      <input type="checkbox" id="enable-diagnostics">
-                      Enable
-                    </label>
-                    <button id="copy-diagnostics" type="button" disabled>Copy</button>
-                  </div>
-                  <pre id="diagnostics" class="diag"></pre>
-                  <p class="hint">Local stats only. Nothing is sent anywhere.</p>
-                </div>
-              </div>
+              <p class="fine">The QR code contains the passphrase. Only show it to the person you are sending to.</p>
+              <p class="hint" id="invite-qr-state"></p>
             </div>
+          </div>
+        </section>
+
+        <!-- Encryption passphrase (both devices) -->
+        <section class="card" id="security-card" aria-label="Encryption" hidden>
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Encryption</p>
+              <h2 class="card-title">Passphrase</h2>
+            </div>
+            <span class="chip" id="security-chip">Off</span>
+          </div>
+          <p class="card-copy" id="security-copy">Files are encrypted on this device with this passphrase before they leave it. Both devices need the same one.</p>
+          <label class="field-label" for="passphrase">Passphrase</label>
+          <div class="field-row">
+            <input type="password" id="passphrase" placeholder="Enter the passphrase" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <button class="btn" id="toggle-passphrase" type="button" aria-pressed="false">Show</button>
+            <button class="btn" id="copy-passphrase" type="button">Copy</button>
+            <button class="btn" id="share-passphrase" type="button" hidden>Share</button>
+          </div>
+          <details class="disclosure" id="security-more">
+            <summary>More passphrase options</summary>
+            <div class="actions">
+              <button class="btn" id="generate-passphrase" type="button">Make a new passphrase</button>
+              <button class="btn btn-quiet" id="clear-passphrase" type="button">Remove passphrase</button>
+            </div>
+            <p class="fine">Changing or removing it here must be matched on the other device. With no passphrase, files still travel over WebRTC's built-in encryption, but nothing protects them if the connection setup itself is tampered with.</p>
           </details>
         </section>
 
-        <section class="panel transfer-shell transfer-shell-locked" id="transfer-controls">
-          <div class="panel-head section-heading">
-            <div>
-              <div class="section-label-row">
-                <span class="section-icon section-icon-transfer" aria-hidden="true"></span>
-                <h2>Transfer Bay</h2>
-              </div>
-              <p class="section-copy">Stage payloads, arm receive policy, and let the transport gate unlock send.</p>
-            </div>
-          </div>
-          <div class="card transfer-lock-banner" id="transfer-lock-banner">
-            <div class="transfer-lock-head">
-              <h3>Transport gate</h3>
-              <span class="transfer-lock-state" id="transfer-lock-state">Locked</span>
-            </div>
-            <p id="transfer-lock-text" class="transfer-lock-text">Open or join a room to unlock direct transfer controls.</p>
-            <div class="transfer-lock-chips">
-              <span class="transfer-lock-chip">1. Room</span>
-              <span class="transfer-lock-chip">2. P2P channel</span>
-              <span class="transfer-lock-chip">3. Peer ready</span>
-              <span class="transfer-lock-chip">4. Send files</span>
-            </div>
-          </div>
-
-          <div class="grid transfer-grid">
-            <div class="card transfer-action transfer-action-receive" id="receive-card">
-              <div class="transfer-action-head">
+        <!-- Step 3: transfer -->
+        <section class="stage stage-transfer" id="transfer-controls" aria-label="Transfer files" hidden>
+          <div class="transfer-grid">
+            <article class="card" id="receive-card">
+              <div class="card-head">
                 <div>
-                  <h3>Receive</h3>
-                  <p id="receive-action-copy" class="transfer-action-copy">Set how this device handles inbound payloads.</p>
+                  <p class="eyebrow">Files coming to this device</p>
+                  <h2 class="card-title">Receive</h2>
                 </div>
-                <span id="receive-action-state" class="transfer-action-state">Standby</span>
+                <span class="chip" id="receive-chip">Not ready</span>
               </div>
-              <div class="transfer-action-stage">
-                <div class="transfer-action-visual transfer-action-visual-receive" aria-hidden="true">
-                  <span class="transfer-action-core transfer-action-core-a"></span>
-                  <span class="transfer-action-core transfer-action-core-b"></span>
-                  <span class="transfer-action-beam transfer-action-beam-receive"></span>
-                </div>
-                <div class="transfer-action-stage-copy">
-                  <strong id="receive-stage-title" class="transfer-stage-title">Choose local receive policy</strong>
-                  <p id="receive-stage-text" class="transfer-stage-text">Pick a save path or switch to discard mode for in-memory verification.</p>
-                </div>
+              <p class="card-copy" id="receive-copy">Choose what happens to files sent to this device. The other device can only start sending after you choose.</p>
+              <div class="choices" role="group" aria-label="What to do with received files">
+                <button class="choice" id="pick-receive-folder" type="button" aria-pressed="false">
+                  <strong>Save to a folder</strong>
+                  <span>Written straight to disk as it arrives. Best for large files.</span>
+                </button>
+                <button class="choice" id="ready-download" type="button" aria-pressed="false">
+                  <strong>Download when finished</strong>
+                  <span id="ready-download-copy">Works in every browser. The file is held in memory until it is complete.</span>
+                </button>
+                <button class="choice choice-quiet" id="ready-discard" type="button" aria-pressed="false">
+                  <strong>Test only</strong>
+                  <span>Receive and check the files, then keep nothing.</span>
+                </button>
               </div>
-              <div class="row">
-                <button id="pick-receive-folder">Pick Receive Folder</button>
-                <button id="ready-discard" type="button">Ready (Discard)</button>
-                <span id="receive-folder-label" class="hint">No folder selected</span>
-              </div>
-              <div class="receive-destination" id="receive-destination-panel">
-                <p id="receive-destination-state" class="receive-destination-state">Destination: discard mode (not ready)</p>
-                <div class="row">
-                  <button id="copy-receive-destination" type="button">Copy Destination</button>
-                  <button id="open-receive-folder" type="button" disabled>Open Folder</button>
-                </div>
-              </div>
-              <p class="hint">Receive policy is local. Sender cannot force the save path.</p>
-              <p id="peer-state" class="status"></p>
-              <p class="hint">Choose save or discard, then wait for the peer to stream.</p>
-            </div>
+              <p class="status-line" id="receive-destination-state">Not ready to receive yet.</p>
+              <span id="receive-folder-label" hidden></span>
+            </article>
 
-            <div class="card transfer-action transfer-action-send" id="send-card">
-              <div class="transfer-action-head">
+            <article class="card" id="send-card">
+              <div class="card-head">
                 <div>
-                  <h3>Send Files</h3>
-                  <p id="send-action-copy" class="transfer-action-copy">Stage send controls early; the gate opens only when the session is ready.</p>
+                  <p class="eyebrow">Files going to the other device</p>
+                  <h2 class="card-title">Send</h2>
                 </div>
-                <span id="send-action-state" class="transfer-action-state">Locked</span>
-              </div>
-              <div class="transfer-action-stage">
-                <div class="transfer-action-visual transfer-action-visual-send" aria-hidden="true">
-                  <span class="transfer-action-core transfer-action-core-send"></span>
-                  <span class="transfer-action-orbit transfer-action-orbit-a"></span>
-                  <span class="transfer-action-orbit transfer-action-orbit-b"></span>
-                  <span class="transfer-action-beam transfer-action-beam-send"></span>
-                </div>
-                <div class="transfer-action-stage-copy">
-                  <strong id="send-stage-title" class="transfer-stage-title">Waiting for live room</strong>
-                  <p id="send-stage-text" class="transfer-stage-text">Open or join a room first. Transfer unlocks only after direct channel and peer-ready state are present.</p>
-                </div>
-              </div>
-              <div class="send-progress" aria-label="Send unlock progression">
-                <span id="send-chip-room" class="send-progress-chip">room</span>
-                <span id="send-chip-p2p" class="send-progress-chip">p2p</span>
-                <span id="send-chip-peer" class="send-progress-chip">peer ready</span>
-                <span id="send-chip-crypto" class="send-progress-chip">crypto</span>
+                <span class="chip" id="send-chip">Waiting</span>
               </div>
               <div
                 id="send-dropzone"
-                class="send-dropzone"
+                class="dropzone"
                 tabindex="0"
                 role="button"
                 aria-describedby="send-dropzone-hint"
               >
-                <strong id="send-dropzone-title" class="send-dropzone-title">Drop files or folders here</strong>
-                <p id="send-dropzone-hint" class="send-dropzone-hint">
-                  Stage payloads here early. Send stays gated until the live session is fully ready.
-                </p>
+                <strong class="dropzone-title" id="send-dropzone-title">Drop files here</strong>
+                <span class="dropzone-hint" id="send-dropzone-hint">or use the buttons below</span>
               </div>
-              <div class="row send-toolbar">
-                <label for="file-input" class="buttonlike input-proxy">Choose Files</label>
-                <input type="file" id="file-input" multiple>
+              <div class="actions">
+                <label for="file-input" class="btn" id="choose-files-label">Choose files</label>
+                <input type="file" id="file-input" class="visually-hidden" multiple>
                 <input type="file" id="folder-input" webkitdirectory multiple hidden>
-                <button id="pick-send-folder" type="button">Choose Folder</button>
-                <button id="send-file" disabled>Send</button>
+                <button class="btn" id="pick-send-folder" type="button">Choose a folder</button>
               </div>
-              <p id="send-selection-summary" class="hint send-selection-summary">No payload selected.</p>
-              <p id="send-gate-reason" class="hint send-gate-reason"></p>
-              <p class="hint">Send unlocks only when the peer signals ready. Selected payloads stream concurrently.</p>
-            </div>
+              <p class="hint" id="send-selection-summary">No files chosen yet.</p>
+              <button class="btn btn-primary btn-lg btn-block" id="send-file" type="button" disabled>Send</button>
+              <p class="hint" id="send-gate-reason"></p>
+            </article>
           </div>
 
-          <div class="transfer-support-grid">
-            <div class="card transfer-contract">
-              <h3>Receive Behavior</h3>
-              <ul class="transfer-contract-list">
-                <li><strong>Pick Receive Folder</strong> saves inbound files to that device path.</li>
-                <li><strong>Ready (Discard)</strong> verifies in memory, then discards.</li>
-                <li>Ephera keeps no transfer history; local saved files sit outside the trust boundary.</li>
-                <li><strong>Sender path today</strong> supports file batches and folder-file batches with relative paths preserved when available.</li>
-              </ul>
+          <article class="card" id="transfers-card" aria-label="Transfers">
+            <div class="card-head">
+              <div>
+                <p class="eyebrow">This session</p>
+                <h2 class="card-title">Transfers</h2>
+              </div>
             </div>
+            <div id="transfers" class="transfers"></div>
+            <p class="empty" id="transfers-empty">Nothing sent or received yet.</p>
+          </article>
+        </section>
 
-            <details class="details transfer-advanced card" id="transfer-advanced" open>
-              <summary class="hint">Security + Scheduling</summary>
-              <div class="transfer-advanced-grid">
-                <div class="card">
-                  <h3>Scheduler</h3>
-                  <div class="row">
-                    <label for="send-weight" class="hint">Priority</label>
-                    <input type="range" id="send-weight" min="1" max="10" value="1">
-                    <span id="send-weight-value" class="hint">1</span>
-                  </div>
-                  <p class="hint">Higher priority gets more early send turns under concurrency.</p>
+        <!-- Everything an expert may want, out of the way -->
+        <details class="advanced" id="advanced-panel">
+          <summary class="advanced-summary">
+            <span>Advanced settings and diagnostics</span>
+            <span class="advanced-hint">Room controls, network, logs</span>
+          </summary>
+
+          <div class="advanced-body">
+            <details class="panel" id="operator-console">
+              <summary>Room controls</summary>
+              <div class="panel-body">
+                <p class="fine">The buttons at the top do all of this for you. These fields exist for scripted or manual setups.</p>
+                <label class="field-label" for="room-id">Room ID</label>
+                <div class="field-row">
+                  <input type="text" id="room-id" placeholder="Room ID" autocomplete="off" spellcheck="false">
+                  <button class="btn" id="generate-room-id" type="button">Generate</button>
                 </div>
+                <label class="field-label" for="room-join-key">Join key</label>
+                <div class="field-row">
+                  <input type="text" id="room-join-key" placeholder="Join key" autocomplete="off" spellcheck="false">
+                  <button class="btn" id="generate-room-join-key" type="button">Generate</button>
+                </div>
+                <div class="actions">
+                  <button class="btn" id="create-room" type="button">Create with these values</button>
+                  <button class="btn" id="join-room" type="button">Join with these values</button>
+                  <button class="btn" id="launchpad-join" type="button">Check and join</button>
+                  <button class="btn" id="apply-invite-package" type="button">Fill from pasted invite</button>
+                </div>
+                <div class="actions">
+                  <button class="btn" id="rotate-room-key" type="button" disabled>Change the join key</button>
+                  <button class="btn btn-danger" id="close-room" type="button" disabled>Close room for everyone</button>
+                </div>
+                <p class="fine">Only the room owner can change the key or close the room. Changing the key makes older invites stop working.</p>
+                <p class="mono" id="room-authority">Authority: role=none</p>
+                <p class="fine" id="role-onboarding-hint"></p>
+              </div>
+            </details>
 
-                <div class="card">
-                  <h3>Secure Mode (Recommended)</h3>
-                  <div class="row">
-                    <input type="password" id="passphrase" placeholder="Passphrase (recommended)" autocomplete="off" spellcheck="false">
-                    <button id="generate-passphrase" type="button">Generate</button>
-                    <button id="copy-passphrase" type="button">Copy</button>
-                    <button id="share-passphrase" type="button" hidden>Share</button>
-                    <button id="clear-passphrase" type="button">Clear</button>
-                  </div>
-                  <div class="row">
-                    <label class="hint">
-                      <input type="checkbox" id="include-passphrase-link">
-                      Include passphrase in join link (may leak via web server logs)
-                    </label>
-                  </div>
-                  <p id="crypto-state" class="status"></p>
-                  <p class="hint">Each payload chunk is encrypted with AES-256-GCM from this passphrase. Ephera does not store it.</p>
+            <details class="panel" id="transfer-advanced">
+              <summary>Sending priority</summary>
+              <div class="panel-body">
+                <div class="field-row">
+                  <label class="field-label" for="send-weight">Priority for the next files you send</label>
+                  <input type="range" id="send-weight" min="1" max="10" value="1">
+                  <output class="mono" id="send-weight-value" for="send-weight">1</output>
+                </div>
+                <p class="fine">When several files are moving at once, higher-priority ones get more turns. It does not make the connection itself faster.</p>
+              </div>
+            </details>
+
+            <details class="panel" id="network-panel">
+              <summary>Network (STUN and TURN)</summary>
+              <div class="panel-body">
+                <p class="fine">Leave this alone unless the two devices cannot connect. A built-in STUN server helps browsers find a direct route. Very strict networks need a TURN relay that you trust.</p>
+                <label class="field-label" for="ice-servers-json">ICE servers (JSON)</label>
+                <textarea id="ice-servers-json" rows="4" placeholder='[{"urls":"stun:stun.l.google.com:19302"}]' spellcheck="false"></textarea>
+                <label class="check">
+                  <input type="checkbox" id="ice-relay-only">
+                  <span>Only connect through a TURN relay (fails if none is configured)</span>
+                </label>
+                <label class="check">
+                  <input type="checkbox" id="include-ice-link">
+                  <span>Include this network setup in the invite link (it can then appear in web server logs)</span>
+                </label>
+                <p class="mono" id="ice-state"></p>
+              </div>
+            </details>
+
+            <details class="panel" id="preflight-panel">
+              <summary>Browser check <span class="summary-value" id="preflight-summary">Checking…</span></summary>
+              <div class="panel-body">
+                <dl class="checklist">
+                  <div><dt>Secure page (HTTPS)</dt><dd id="preflight-secure-state" class="pill">check</dd></div>
+                  <div><dt>Save straight to a folder</dt><dd id="preflight-folder-state" class="pill">check</dd></div>
+                  <div><dt>Direct connections (WebRTC)</dt><dd id="preflight-webrtc-state" class="pill">check</dd></div>
+                  <div><dt>Clipboard</dt><dd id="preflight-clipboard-state" class="pill">check</dd></div>
+                </dl>
+                <p class="fine" id="preflight-fix"></p>
+              </div>
+            </details>
+
+            <details class="panel" id="connection-panel">
+              <summary>Connection details</summary>
+              <div class="panel-body">
+                <div class="chips" id="state-strip">
+                  <span id="state-signaling" class="state-chip">signaling: offline</span>
+                  <span id="state-p2p" class="state-chip">p2p: down</span>
+                  <span id="state-ready" class="state-chip">peer: not ready</span>
+                  <span id="state-crypto" class="state-chip">crypto: plain</span>
+                  <span id="state-owner" class="state-chip">role: none</span>
+                </div>
+                <p class="mono" id="peer-state"></p>
+                <p class="mono" id="crypto-state"></p>
+                <label class="check">
+                  <input type="checkbox" id="enable-diagnostics">
+                  <span>Show live connection statistics</span>
+                </label>
+                <div class="actions">
+                  <button class="btn" id="copy-diagnostics" type="button" disabled>Copy statistics</button>
+                </div>
+                <pre id="diagnostics" class="diag"></pre>
+                <p class="fine">These numbers stay in this tab. Addresses and ports are left out on purpose.</p>
+              </div>
+            </details>
+
+            <details class="panel" id="ledger-panel">
+              <summary>Transfer log for this session</summary>
+              <div class="panel-body">
+                <div class="chips" aria-label="Transfer log summary">
+                  <span id="transfer-ledger-active-count" class="state-chip">active 0</span>
+                  <span id="transfer-ledger-complete-count" class="state-chip">complete 0</span>
+                  <span id="transfer-ledger-attention-count" class="state-chip">attention 0</span>
+                </div>
+                <div id="transfer-ledger-list" class="transfer-ledger"></div>
+                <div class="actions">
+                  <button class="btn" id="clear-transfer-ledger" type="button">Clear finished entries</button>
                 </div>
               </div>
             </details>
-          </div>
 
-          <div class="card transfer-stream-card">
-            <div class="panel-head panel-head-inline">
-              <h3>Live Transfers</h3>
-              <span class="hint">Session-local stream view</span>
-            </div>
-            <p class="hint">Current session stream view.</p>
-            <div id="transfers" class="transfers"></div>
+            <details class="panel" id="activity-panel">
+              <summary>Activity</summary>
+              <div class="panel-body">
+                <p class="fine">A running list of what this tab did. It lives in memory and disappears when you close the tab.</p>
+                <label class="field-label" for="activity-search">Search activity</label>
+                <input type="search" id="activity-search" placeholder="Search activity">
+                <div class="chips activity-kinds">
+                  <label class="check"><input type="checkbox" id="activity-kind-conn" checked><span>connection</span></label>
+                  <label class="check"><input type="checkbox" id="activity-kind-transfer" checked><span>transfer</span></label>
+                  <label class="check"><input type="checkbox" id="activity-kind-receipt" checked><span>receipt</span></label>
+                  <label class="check"><input type="checkbox" id="activity-kind-warn" checked><span>warning</span></label>
+                  <label class="check"><input type="checkbox" id="activity-kind-status" checked><span>status</span></label>
+                </div>
+                <div class="actions">
+                  <button class="btn" id="activity-kinds-all" type="button">All</button>
+                  <button class="btn" id="activity-kinds-none" type="button">None</button>
+                  <button class="btn" id="copy-activity" type="button">Copy</button>
+                  <button class="btn" id="download-activity-txt" type="button">Save as text</button>
+                  <button class="btn" id="download-activity-json" type="button">Save as JSON</button>
+                  <button class="btn btn-quiet" id="clear-activity" type="button">Clear</button>
+                </div>
+                <p class="fine" id="activity-count"></p>
+                <div id="activity-timeline" class="activity"></div>
+              </div>
+            </details>
           </div>
-        </section>
+        </details>
+
+        <footer class="footer">
+          <p>Files go directly from one browser to the other. Ephera's server only introduces the two devices and never receives your files.</p>
+          <p>Nothing is stored and nothing can be recovered: if a transfer is interrupted, send the file again.</p>
+        </footer>
       </div>
-
-      <aside class="workspace-column workspace-column-side">
-        <section class="panel side-panel" id="flow-guide">
-          <div class="flow-guide-head">
-            <div class="section-label-row">
-              <span class="section-icon section-icon-flow" aria-hidden="true"></span>
-              <h3>Transfer Flow</h3>
-            </div>
-          </div>
-          <ol class="flow-list">
-            <li id="flow-step-room" class="flow-step">Create or join room</li>
-            <li id="flow-step-p2p" class="flow-step">Establish P2P channel</li>
-            <li id="flow-step-local-ready" class="flow-step">Peer signals ready</li>
-            <li id="flow-step-peer-ready" class="flow-step">Protocol + crypto verified</li>
-            <li id="flow-step-send" class="flow-step">Choose payload and send</li>
-          </ol>
-          <p id="flow-next" class="hint">Next: create or join a room.</p>
-        </section>
-
-        <section class="panel side-panel preflight" id="preflight-panel">
-          <div class="preflight-head">
-            <div class="section-label-row">
-              <span class="section-icon section-icon-network" aria-hidden="true"></span>
-              <h3>Environment Preflight</h3>
-            </div>
-            <span id="preflight-summary" class="preflight-summary">Checking...</span>
-          </div>
-          <div class="preflight-list">
-            <div class="preflight-row">
-              <span class="hint">Secure context (HTTPS)</span>
-              <span id="preflight-secure-state" class="preflight-pill">check</span>
-            </div>
-            <div class="preflight-row">
-              <span class="hint">Folder picker API</span>
-              <span id="preflight-folder-state" class="preflight-pill">check</span>
-            </div>
-            <div class="preflight-row">
-              <span class="hint">WebRTC support</span>
-              <span id="preflight-webrtc-state" class="preflight-pill">check</span>
-            </div>
-            <div class="preflight-row">
-              <span class="hint">Clipboard API</span>
-              <span id="preflight-clipboard-state" class="preflight-pill">check</span>
-            </div>
-          </div>
-          <p id="preflight-fix" class="hint preflight-fix">Checking runtime capabilities...</p>
-        </section>
-
-        <section class="panel side-panel">
-          <div class="panel-head panel-head-inline">
-            <div class="section-label-row">
-              <span class="section-icon section-icon-ledger" aria-hidden="true"></span>
-              <h3>Transfer Ledger</h3>
-            </div>
-            <button id="clear-transfer-ledger" type="button">Clear</button>
-          </div>
-          <p class="hint">Transfer batches and receipts. Local only.</p>
-          <div class="ledger-summary" aria-label="Transfer ledger summary">
-            <span id="transfer-ledger-active-count" class="ledger-summary-chip">active 0</span>
-            <span id="transfer-ledger-complete-count" class="ledger-summary-chip">complete 0</span>
-            <span id="transfer-ledger-attention-count" class="ledger-summary-chip">attention 0</span>
-          </div>
-          <div id="transfer-ledger-list" class="transfer-ledger"></div>
-        </section>
-
-        <section class="panel side-panel">
-          <div class="panel-head panel-head-inline">
-            <div class="section-label-row">
-              <span class="section-icon section-icon-activity" aria-hidden="true"></span>
-              <h3>Activity Timeline</h3>
-            </div>
-            <button id="clear-activity" type="button">Clear</button>
-          </div>
-          <p class="hint">Local only. Stored for this page session.</p>
-          <div class="activity-controls">
-            <input type="search" id="activity-search" placeholder="Search activity">
-            <div class="activity-kinds">
-              <label class="activity-kind-toggle"><input type="checkbox" id="activity-kind-conn" checked>conn</label>
-              <label class="activity-kind-toggle"><input type="checkbox" id="activity-kind-transfer" checked>transfer</label>
-              <label class="activity-kind-toggle"><input type="checkbox" id="activity-kind-receipt" checked>receipt</label>
-              <label class="activity-kind-toggle"><input type="checkbox" id="activity-kind-warn" checked>warn</label>
-              <label class="activity-kind-toggle"><input type="checkbox" id="activity-kind-status" checked>status</label>
-            </div>
-            <div class="row">
-              <button id="activity-kinds-all" type="button">All</button>
-              <button id="activity-kinds-none" type="button">None</button>
-              <button id="copy-activity" type="button">Copy Visible</button>
-              <button id="download-activity-txt" type="button">Download TXT</button>
-              <button id="download-activity-json" type="button">Download JSON</button>
-              <span id="activity-count" class="hint"></span>
-            </div>
-          </div>
-          <div id="activity-timeline" class="activity"></div>
-        </section>
-      </aside>
-    </div>
-
-    <footer class="footer">
-      <p class="hint">Ephera is transport-only. Local saving is a user action outside the trust boundary.</p>
-      <p class="hint">No cloud storage fallback is performed by this app.</p>
-    </footer>
     </section>
   </main>
 

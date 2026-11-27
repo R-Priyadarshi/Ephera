@@ -43,6 +43,22 @@ function keyLo(transferId) {
     ) >>> 0;
 }
 
+// Stage 25 limits. A SessionManager lives for one connection.
+//
+// A transfer id that has ended is remembered and never accepted again: the id is part
+// of every key and nonce, so taking it twice would let recorded frames be delivered a
+// second time and would make this side encrypt a second receipt under a used nonce.
+// The memory that takes is bounded by refusing new transfers once the connection has
+// carried this many.
+const MAX_TRANSFERS_PER_CONNECTION = 200000;
+// More transfers than this at the same time is not something the sender in this
+// codebase does (it queues), so it is refused rather than served.
+const MAX_ACTIVE_SESSIONS = 64;
+
+function endedKey(hi, lo) {
+    return `${hi.toString(36)}.${lo.toString(36)}`;
+}
+
 class SessionManager {
     constructor() {
         /**
@@ -54,8 +70,18 @@ class SessionManager {
          */
         this.sessions = new Map();
         this._count = 0;
+        this._started = 0;
+        this._ended = new Set();
 
         this.destroyed = false;
+
+        /**
+         * Optional callback invoked when a START is refused.
+         * reason: 'replayed' | 'too_many_active' | 'connection_limit'
+         *
+         * (transferId: Uint8Array, reason: string) => void
+         */
+        this.onRefuse = null;
 
         /**
          * Optional callback invoked when a new session is created.
@@ -122,8 +148,9 @@ class SessionManager {
                 break;
 
             default:
-                // Unknown types are ignored here.
-                // receiver.js handles protocol violations.
+                // Unknown types are ignored here (receiver.js handles protocol
+                // violations). This includes MSG_ACK: flow-control ACKs belong
+                // to outbound transfers and never touch an inbound session.
                 break;
         }
     }
@@ -162,7 +189,9 @@ class SessionManager {
 
         this.sessions.clear();
         this._count = 0;
+        this._ended.clear();
         this.onSession = null;
+        this.onRefuse = null;
     }
 
     /* ---------- Internal Handlers ---------- */
@@ -194,6 +223,7 @@ class SessionManager {
 
         if (bucket.delete(lo)) {
             this._count--;
+            this._ended.add(endedKey(hi, lo));
         }
 
         if (bucket.size === 0) {
@@ -201,9 +231,32 @@ class SessionManager {
         }
     }
 
+    _refuse(transferId, reason) {
+        if (!this.onRefuse) return;
+        try {
+            this.onRefuse(transferId, reason);
+        } catch {
+            // Observer failures must never affect routing.
+        }
+    }
+
     _handleStart(hi, lo, transferId) {
         // Ignore duplicate START for same transferId
         if (this._getSession(hi, lo)) return;
+
+        if (this._ended.has(endedKey(hi, lo))) {
+            this._refuse(transferId, 'replayed');
+            return;
+        }
+        if (this._count >= MAX_ACTIVE_SESSIONS) {
+            this._refuse(transferId, 'too_many_active');
+            return;
+        }
+        if (this._started >= MAX_TRANSFERS_PER_CONNECTION) {
+            this._refuse(transferId, 'connection_limit');
+            return;
+        }
+        this._started++;
 
         const session = new TransferSession(transferId);
         this._setSession(hi, lo, session);
@@ -268,6 +321,8 @@ class SessionManager {
 }
 
 export {
+    MAX_ACTIVE_SESSIONS,
+    MAX_TRANSFERS_PER_CONNECTION,
     SessionManager,
     MSG_START,
     MSG_CHUNK,

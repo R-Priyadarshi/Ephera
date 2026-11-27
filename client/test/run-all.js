@@ -6,13 +6,17 @@ import { runReceiverBackpressureOverflowTest } from './receiver-backpressure-ove
 import { runFairnessTest } from './fairness.equal-weights.test.js';
 import { runWeightedPriorityFairnessTest } from './fairness.weighted-priority.test.js';
 import { runPassphraseEncryptionTest } from './encryption.passphrase.test.js';
+import { runCryptoNonceDomainTest } from './crypto.nonce-domains.test.js';
 import { runMetadataTest } from './metadata.test.js';
 import { runInvitePackageParsingTest } from './invite-package.test.js';
 import { runInviteQrPayloadTest } from './invite-qr.test.js';
 import { runSchedulerLivenessTest } from './scheduler.liveness.test.js';
 import { runTransportBackpressureTest } from './transport.backpressure.test.js';
+import { runFlowControlTest } from './flow-control.test.js';
+import { runDownloadSinkTest } from './download-sink.test.js';
 import { runHandshakeDomainTest } from './handshake-domain.test.js';
 import { runCapabilitiesNegotiationTest } from './capabilities.negotiation.test.js';
+import { runLinkBindingTest } from './link-binding.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -25,6 +29,7 @@ async function main() {
   await runWeightedPriorityFairnessTest();
 
   await runPassphraseEncryptionTest();
+  await runCryptoNonceDomainTest();
   await runCapabilitiesNegotiationTest();
   await runInvitePackageParsingTest();
   await runInviteQrPayloadTest();
@@ -32,6 +37,9 @@ async function main() {
   await runHandshakeDomainTest();
   await runSchedulerLivenessTest();
   await runTransportBackpressureTest();
+  await runFlowControlTest();
+  await runDownloadSinkTest();
+  await runLinkBindingTest();
 }
 
 main().catch((err) => {

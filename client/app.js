@@ -1,21 +1,56 @@
 /**
- * EPHERA — Minimal UI Wiring (Corrected)
+ * EPHERA — App wiring
+ *
+ * Connects the transfer engine (transport / sender / receiver / sessions /
+ * crypto) to signaling and to the page.
  *
  * ZERO-MEMORY GUARANTEES:
- * - No persistence
- * - No accumulation
- * - Deterministic teardown
+ * - No persistence: nothing here touches browser storage.
+ * - No accumulation in the engine. The only place bytes are held is the
+ *   opt-in, bounded download sink (see download-sink.js).
+ * - Deterministic teardown: cleanup() releases every session resource.
  */
 
 import { EpheraTransport, DEFAULT_ICE_SERVERS } from './transport.js';
 import { EpheraSender } from './sender.js';
-import { EpheraReceiver, MSG_ABORT, MSG_META } from './receiver.js';
+import {
+  EpheraReceiver,
+  MSG_ABORT,
+  MSG_META,
+  MSG_ACK,
+  encodeAckFrame,
+  decodeAckedChunks,
+} from './receiver.js';
 import { SessionManager } from './session/SessionManager.js';
-import { MeaningSender, MeaningReceiver } from './meaning.js';
-import { sanitizePassphrase, deriveAesGcmKey, decryptChunk, decryptMeta, encryptMeta } from './crypto.js';
-import { buildLocalCapabilities, sanitizeCapabilities, evaluateCapabilityCompatibility } from './capabilities.js';
-import { INVITE_PACKAGE_ACCEPT_TEXT, sanitizeRoomJoinKey, parseInvitePackageText } from './invite-package.js';
+import { MeaningReceiver } from './meaning.js';
+import {
+  sanitizePassphrase,
+  LINK_NONCE_BYTES,
+  createLinkNonce,
+  sameBytes,
+  deriveLinkSecret,
+  deriveTransferKey,
+  decryptChunk,
+  decryptMeta,
+  encryptMeta,
+  encryptReceipt,
+  decryptReceipt,
+} from './crypto.js';
+import {
+  buildLocalCapabilities,
+  sanitizeCapabilities,
+  evaluateCapabilityCompatibility,
+  peerSupportsFeature,
+  FEATURE_FLOW_CONTROL,
+} from './capabilities.js';
+import { sanitizeRoomJoinKey, parseInvitePackageText } from './invite-package.js';
 import { buildInviteQrPayload } from './invite-qr.js';
+import {
+  DownloadBudget,
+  DownloadBudgetExceededError,
+  MemoryDownloadSink,
+  pickDownloadBudgetBytes,
+} from './download-sink.js';
 
 const _dec = new TextDecoder();
 const _enc = new TextEncoder();
@@ -30,6 +65,24 @@ const HASH_PARAMS = (() => {
     return new URLSearchParams();
   }
 })();
+// Relay (STUN/TURN) settings in an invite link travel in the fragment, which browsers
+// never send to a server: they can include TURN credentials. The query string is still
+// read, for links made by older builds and for local test set-ups.
+const ICE_LINK_KEYS = Object.freeze([
+  'iceServers',
+  'icePolicy',
+  'stun',
+  'turn',
+  'turnUser',
+  'turnUsername',
+  'turnPass',
+  'turnCredential',
+]);
+for (const key of ICE_LINK_KEYS) {
+  if (PARAMS.has(key)) continue;
+  for (const value of HASH_PARAMS.getAll(key)) PARAMS.append(key, value);
+}
+
 const IS_E2E = PARAMS.get('e2e') === '1' || PARAMS.has('e2e');
 const E2E_ROLE = PARAMS.get('role'); // 'create' | 'join'
 const E2E_AUTO_READY = PARAMS.get('autoReady') === '1' || PARAMS.has('autoReady');
@@ -39,6 +92,14 @@ const E2E_RECV_DELAY_MS = (() => {
   const raw = Number(PARAMS.get('recvDelayMs') || 0);
   if (!Number.isFinite(raw) || raw <= 0) return 0;
   return Math.min(1000, Math.max(0, Math.floor(raw)));
+})();
+// Test-only: shrink the download-mode memory budget so its limit can be exercised
+// without moving gigabytes.
+const E2E_DOWNLOAD_LIMIT_BYTES = (() => {
+  if (!IS_E2E) return 0;
+  const raw = Number(PARAMS.get('downloadLimitMb') || 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.floor(Math.min(4096, raw) * 1024 * 1024);
 })();
 const QR_SCAN_MODE = (() => {
   const raw = String(PARAMS.get('qrScanMode') || '').trim().toLowerCase();
@@ -93,7 +154,12 @@ const E2E_STATE = IS_E2E ? (window.__epheraE2E = {
   sentAbortCount: 0,
   deliveredCount: 0,
   deliveredSavedCount: 0,
+  deliveredDownloadCount: 0,
   deliveredDiscardCount: 0,
+  downloadsOffered: 0,
+  notice: '',
+  guideTitle: '',
+  securityState: '',
   recvBytes: 0,
   recvTotalBytes: 0,
   recvDone: false,
@@ -119,7 +185,6 @@ const E2E_STATE = IS_E2E ? (window.__epheraE2E = {
   receiveDestinationMode: 'discard',
   receiveDestinationLabel: '',
   receiveDestinationPath: '',
-  canOpenReceiveFolder: false,
   lastInboundOutcome: '',
   lastOutboundOutcome: '',
   preflightSecureContext: false,
@@ -228,19 +293,8 @@ function stripIceFromUrl() {
   // If a share link contained ICE/TURN config, remove it from the address bar and
   // from PARAMS to avoid accidental persistence (history, server access logs).
   try {
-    const keys = [
-      'iceServers',
-      'icePolicy',
-      'stun',
-      'turn',
-      'turnUser',
-      'turnUsername',
-      'turnPass',
-      'turnCredential',
-    ];
-
     let had = false;
-    for (const k of keys) {
+    for (const k of ICE_LINK_KEYS) {
       if (PARAMS.has(k)) {
         had = true;
         break;
@@ -249,10 +303,14 @@ function stripIceFromUrl() {
     if (!had) return;
 
     const url = new URL(location.href);
-    for (const k of keys) {
+    const hash = new URLSearchParams(String(url.hash || '').replace(/^#/, ''));
+    for (const k of ICE_LINK_KEYS) {
       try { url.searchParams.delete(k); } catch {}
+      try { hash.delete(k); } catch {}
       try { PARAMS.delete(k); } catch {}
     }
+    const hashText = hash.toString();
+    url.hash = hashText ? `#${hashText}` : '';
     history.replaceState(null, '', url.toString());
   } catch {}
 }
@@ -351,6 +409,10 @@ function hasIceServersInParams(params) {
 }
 
 const ICE_SERVERS = parseIceServersFromParams(PARAMS);
+// Remembered now: the link's relay settings are removed from PARAMS (and the address
+// bar) soon after load, before the server's own defaults have arrived.
+const LINK_HAS_ICE_SERVERS = hasIceServersInParams(PARAMS);
+const LINK_HAS_ICE_POLICY = PARAMS.has('icePolicy');
 const ICE_POLICY = (() => {
   const raw = PARAMS.get('icePolicy');
   if (!raw) return null;
@@ -364,30 +426,10 @@ const ICE_POLICY = (() => {
 const appRootEl = document.querySelector('.app');
 const landingShellEl = document.getElementById('landing-shell');
 const dashboardShellEl = document.getElementById('dashboard-shell');
-const landingSectionEls = Array.from(document.querySelectorAll('[data-landing-section]'));
 const openDashboardEls = Array.from(document.querySelectorAll('[data-open-dashboard]'));
 const returnLandingEls = Array.from(document.querySelectorAll('[data-return-landing]'));
 const productSignalLabelEl = document.getElementById('product-signal-label');
 const productSignalMetaEl = document.getElementById('product-signal-meta');
-const workspaceHeaderEl = document.querySelector('.workspace-header');
-const workspaceTitleEl = document.getElementById('workspace-title');
-const workspaceBadgeEl = document.getElementById('workspace-badge');
-const workspaceSubtitleEl = document.getElementById('workspace-subtitle');
-const consoleNavEl = document.querySelector('.console-nav');
-const workspaceSideColumnEl = document.querySelector('.workspace-column-side');
-const workspaceSpotlightEl = document.getElementById('workspace-spotlight');
-const phaseStatePillEl = document.getElementById('phase-state-pill');
-const phaseBriefTitleEl = document.getElementById('phase-brief-title');
-const phaseBriefCopyEl = document.getElementById('phase-brief-copy');
-const phaseNextTitleEl = document.getElementById('phase-next-title');
-const phaseNextCopyEl = document.getElementById('phase-next-copy');
-const phaseNoteBoundaryEl = document.getElementById('phase-note-boundary');
-const phaseNoteActionEl = document.getElementById('phase-note-action');
-const phaseNoteUnlockEl = document.getElementById('phase-note-unlock');
-const phaseNodeOnboardingEl = document.getElementById('phase-node-onboarding');
-const phaseNodeSessionEl = document.getElementById('phase-node-session');
-const phaseNodeChannelEl = document.getElementById('phase-node-channel');
-const phaseNodeCockpitEl = document.getElementById('phase-node-cockpit');
 
 const defaultDashboardView = (() => {
   if (PARAMS.get('dashboard') === '1') return true;
@@ -414,8 +456,6 @@ const disconnectBtn = document.getElementById('disconnect');
 const joinLinkInput = document.getElementById('join-link');
 const copyJoinLinkBtn = document.getElementById('copy-join-link');
 const shareJoinLinkBtn = document.getElementById('share-join-link');
-const launchpadStateEl = document.getElementById('launchpad-state');
-const launchpadHintEl = document.getElementById('launchpad-hint');
 const launchpadHostBtn = document.getElementById('launchpad-host');
 const launchpadJoinBtn = document.getElementById('launchpad-join');
 const copyInvitePackageBtn = document.getElementById('copy-invite-package');
@@ -435,36 +475,17 @@ const qrCameraPreview = document.getElementById('qr-camera-preview');
 const qrPairingStateEl = document.getElementById('qr-pairing-state');
 
 const transferSection = document.getElementById('transfer-controls');
-const transferLockBannerEl = document.getElementById('transfer-lock-banner');
-const transferLockStateEl = document.getElementById('transfer-lock-state');
-const transferLockTextEl = document.getElementById('transfer-lock-text');
 const pickReceiveFolderBtn = document.getElementById('pick-receive-folder');
 const readyDiscardBtn = document.getElementById('ready-discard');
 const receiveFolderLabel = document.getElementById('receive-folder-label');
 const receiveDestinationStateEl = document.getElementById('receive-destination-state');
-const copyReceiveDestinationBtn = document.getElementById('copy-receive-destination');
-const openReceiveFolderBtn = document.getElementById('open-receive-folder');
 const peerStateEl = document.getElementById('peer-state');
-const receiveCardEl = document.getElementById('receive-card');
-const receiveActionStateEl = document.getElementById('receive-action-state');
-const receiveActionCopyEl = document.getElementById('receive-action-copy');
-const receiveStageTitleEl = document.getElementById('receive-stage-title');
-const receiveStageTextEl = document.getElementById('receive-stage-text');
 const fileInput = document.getElementById('file-input');
 const folderInput = document.getElementById('folder-input');
 const pickSendFolderBtn = document.getElementById('pick-send-folder');
 const sendFileBtn = document.getElementById('send-file');
 const sendGateReasonEl = document.getElementById('send-gate-reason');
-const sendCardEl = document.getElementById('send-card');
-const sendActionStateEl = document.getElementById('send-action-state');
-const sendActionCopyEl = document.getElementById('send-action-copy');
-const sendStageTitleEl = document.getElementById('send-stage-title');
-const sendStageTextEl = document.getElementById('send-stage-text');
 const sendSelectionSummaryEl = document.getElementById('send-selection-summary');
-const sendChipRoomEl = document.getElementById('send-chip-room');
-const sendChipP2PEl = document.getElementById('send-chip-p2p');
-const sendChipPeerEl = document.getElementById('send-chip-peer');
-const sendChipCryptoEl = document.getElementById('send-chip-crypto');
 const sendDropzoneEl = document.getElementById('send-dropzone');
 const sendDropzoneTitleEl = document.getElementById('send-dropzone-title');
 const sendDropzoneHintEl = document.getElementById('send-dropzone-hint');
@@ -516,89 +537,35 @@ const preflightFolderStateEl = document.getElementById('preflight-folder-state')
 const preflightWebrtcStateEl = document.getElementById('preflight-webrtc-state');
 const preflightClipboardStateEl = document.getElementById('preflight-clipboard-state');
 const preflightFixEl = document.getElementById('preflight-fix');
-const transferQuickSummaryEl = document.getElementById('transfer-quick-summary');
 const transferAdvancedDetailsEl = document.getElementById('transfer-advanced');
-const operatorConsoleDetailsEl = document.getElementById('operator-console');
 const roleOnboardingHintEl = document.getElementById('role-onboarding-hint');
-const flowCurrentEl = document.getElementById('flow-current');
-const flowNextEl = document.getElementById('flow-next');
-const flowStepRoomEl = document.getElementById('flow-step-room');
-const flowStepP2PEl = document.getElementById('flow-step-p2p');
-const flowStepLocalReadyEl = document.getElementById('flow-step-local-ready');
-const flowStepPeerReadyEl = document.getElementById('flow-step-peer-ready');
-const flowStepSendEl = document.getElementById('flow-step-send');
-const consoleNavLinks = Array.from(document.querySelectorAll('[data-console-link]'));
 
-function setActiveConsoleLink(hash) {
-  if (!consoleNavLinks || consoleNavLinks.length < 1) return;
-  for (let i = 0; i < consoleNavLinks.length; i++) {
-    const link = consoleNavLinks[i];
-    const active = link && typeof link.hash === 'string' && link.hash === hash;
-    link.classList.toggle('console-nav-link-active', !!active);
-  }
-}
-
-function initConsoleNav() {
-  if (!consoleNavLinks || consoleNavLinks.length < 1) return;
-
-  const targets = consoleNavLinks
-    .map((link) => {
-      const hash = link && typeof link.hash === 'string' ? link.hash : '';
-      const id = hash.startsWith('#') ? hash.slice(1) : '';
-      if (!id) return null;
-      const el = document.getElementById(id);
-      return el ? { hash, el } : null;
-    })
-    .filter(Boolean);
-
-  if (targets.length < 1) return;
-
-  const pickFromScroll = () => {
-    let best = targets[0];
-    let bestDistance = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < targets.length; i++) {
-      const item = targets[i];
-      const rect = item.el.getBoundingClientRect();
-      const distance = Math.abs(rect.top - 120);
-      if (distance < bestDistance) {
-        best = item;
-        bestDistance = distance;
-      }
-    }
-    setActiveConsoleLink(best.hash);
-  };
-
-  if (typeof IntersectionObserver === 'function') {
-    const observer = new IntersectionObserver((entries) => {
-      let bestEntry = null;
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        if (!entry.isIntersecting) continue;
-        if (!bestEntry || entry.intersectionRatio > bestEntry.intersectionRatio) bestEntry = entry;
-      }
-      if (!bestEntry) {
-        pickFromScroll();
-        return;
-      }
-      const match = targets.find((item) => item.el === bestEntry.target);
-      if (match) setActiveConsoleLink(match.hash);
-    }, {
-      rootMargin: '-18% 0px -55% 0px',
-      threshold: [0.2, 0.45, 0.7],
-    });
-
-    for (let i = 0; i < targets.length; i++) observer.observe(targets[i].el);
-  } else {
-    window.addEventListener('scroll', pickFromScroll, { passive: true });
-  }
-
-  window.addEventListener('hashchange', () => {
-    const next = window.location.hash || targets[0].hash;
-    setActiveConsoleLink(next);
-  });
-
-  setActiveConsoleLink(window.location.hash || targets[0].hash);
-}
+// Guided layout
+const connPillEl = document.getElementById('conn-pill');
+const noticeEl = document.getElementById('notice');
+const noticeTitleEl = document.getElementById('notice-title');
+const noticeTextEl = document.getElementById('notice-text');
+const noticeDismissBtn = document.getElementById('notice-dismiss');
+const guideTitleEl = document.getElementById('guide-title');
+const guideDetailEl = document.getElementById('guide-detail');
+const stepRoomEl = document.getElementById('step-room');
+const stepConnectEl = document.getElementById('step-connect');
+const stepVerifyEl = document.getElementById('step-verify');
+const stepTransferEl = document.getElementById('step-transfer');
+const connectStageEl = document.getElementById('room-controls');
+const inviteCardEl = document.getElementById('invite-card');
+const inviteChipEl = document.getElementById('invite-chip');
+const inviteQrStateEl = document.getElementById('invite-qr-state');
+const invitePassphraseNoteEl = document.getElementById('invite-passphrase-note');
+const securityCardEl = document.getElementById('security-card');
+const securityChipEl = document.getElementById('security-chip');
+const securityCopyEl = document.getElementById('security-copy');
+const togglePassphraseBtn = document.getElementById('toggle-passphrase');
+const readyDownloadBtn = document.getElementById('ready-download');
+const readyDownloadCopyEl = document.getElementById('ready-download-copy');
+const receiveChipEl = document.getElementById('receive-chip');
+const receiveCopyEl = document.getElementById('receive-copy');
+const sendChipEl = document.getElementById('send-chip');
 
 /* ---------- State ---------- */
 
@@ -618,7 +585,33 @@ let isInitiator = false;
 let restartInFlight = false;
 let restartTimer = null;
 let receiveDirHandle = null; // FileSystemDirectoryHandle (optional)
+// What happens to bytes received while "ready": 'folder' streams to disk,
+// 'download' collects in bounded memory and hands the browser a download,
+// 'discard' verifies and keeps nothing.
+let receiveSinkMode = 'discard';
 let pendingIce = [];
+
+// Download mode (Stage 23): one byte budget for everything held in memory.
+// The test-only override can make the budget smaller, never larger: it comes from the
+// address bar, and a link somebody else wrote must not be able to raise a memory limit.
+const DEVICE_DOWNLOAD_BUDGET_BYTES = pickDownloadBudgetBytes(typeof navigator !== 'undefined' ? navigator : null);
+const downloadBudget = new DownloadBudget(
+  E2E_DOWNLOAD_LIMIT_BYTES ? Math.min(E2E_DOWNLOAD_LIMIT_BYTES, DEVICE_DOWNLOAD_BUDGET_BYTES) : DEVICE_DOWNLOAD_BUDGET_BYTES
+);
+const heldDownloads = new Set(); // { release(), url }
+
+// The peer proved (by sending a handshake frame) that it uses a passphrase,
+// even if its crypto mode has not been announced over signaling yet.
+let peerHandshakeSeen = false;
+
+// Guidance timers: purely presentational, RAM only, cleared on cleanup.
+let connectSlow = false;
+let connectSlowTimer = null;
+let cryptoCheckSlow = false;
+let cryptoCheckTimer = null;
+let sessionFinishedTransfers = 0;
+let liveTransferCount = 0;
+let securityPromptShown = false;
 
 let iceServersOverride = null;
 let runtimeIceServers = null;
@@ -636,6 +629,16 @@ let activeRoomId = null;
 let signalingReconnectTimer = null;
 let signalingReconnectAttempts = 0;
 let signalingReconnectInFlight = false;
+// Earliest moment the next reconnect attempt may start (the server can ask for a pause).
+let signalingReconnectNotBefore = 0;
+// Bumped by cleanup(). Asynchronous work that began in an earlier session compares it
+// and stands down instead of acting on the session that replaced it.
+let sessionEpoch = 0;
+// Bumped whenever the peer link is built or torn down, for work tied to one transport.
+let linkEpoch = 0;
+// True from the press on Create/Join until that attempt has succeeded or failed.
+let roomEntryInFlight = false;
+let connectDeadlineTimer = null;
 let activeRoomJoinKey = null;
 let localPeerId = null;
 let roomOwnerPeerId = null;
@@ -697,8 +700,9 @@ async function loadRuntimeConfig() {
   }
   if (!cfg || typeof cfg !== 'object') return;
 
-  const hasIcePolicyParam = PARAMS.has('icePolicy');
-  const hasIceServersParam = hasIceServersInParams(PARAMS);
+  // What the invite link brought takes precedence over the server's defaults.
+  const hasIcePolicyParam = LINK_HAS_ICE_POLICY;
+  const hasIceServersParam = LINK_HAS_ICE_SERVERS;
   let loaded = false;
 
   if (!hasIceServersParam) {
@@ -855,8 +859,10 @@ function clearActivityTimeline() {
 function isLedgerTransferFinalOk(state) {
   return (
     state === 'delivered-saved'
+    || state === 'delivered-download'
     || state === 'delivered-discarded'
     || state === 'received-saved'
+    || state === 'received-download'
     || state === 'received-discarded'
   );
 }
@@ -865,6 +871,7 @@ function isLedgerTransferAttention(state) {
   return (
     state === 'aborted'
     || state === 'cancelled'
+    || state === 'receiver-cancelled'
     || state === 'receiver-aborted'
     || state === 'receipt-abort'
     || state === 'receipt-timeout'
@@ -966,7 +973,24 @@ function trimLedgerTitles(transfers, max = 3) {
   return out;
 }
 
+// Progress updates arrive once per 64 KiB chunk. Rebuilding the log that often
+// costs more than the transfer itself, so progress-only updates are coalesced.
+let ledgerRenderTimer = null;
+const LEDGER_RENDER_INTERVAL_MS = 150;
+
+function scheduleTransferLedgerRender() {
+  if (ledgerRenderTimer) return;
+  ledgerRenderTimer = setTimeout(() => {
+    ledgerRenderTimer = null;
+    renderTransferLedger();
+  }, LEDGER_RENDER_INTERVAL_MS);
+}
+
 function renderTransferLedger() {
+  if (ledgerRenderTimer) {
+    clearTimeout(ledgerRenderTimer);
+    ledgerRenderTimer = null;
+  }
   if (!transferLedgerListEl) return;
 
   const items = transferLedgerEntries.slice();
@@ -979,7 +1003,7 @@ function renderTransferLedger() {
   if (items.length < 1) {
     const empty = document.createElement('div');
     empty.className = 'transfer-ledger-empty';
-    empty.textContent = 'No transfer batches yet. Start a send or receive flow to populate the ledger.';
+    empty.textContent = 'Nothing sent or received in this session yet.';
     transferLedgerListEl.appendChild(empty);
   }
 
@@ -1006,7 +1030,7 @@ function renderTransferLedger() {
 
     const count = document.createElement('span');
     count.className = 'ledger-chip';
-    count.textContent = `${snap.payloadCount} payload${snap.payloadCount === 1 ? '' : 's'}`;
+    count.textContent = `${snap.payloadCount} file${snap.payloadCount === 1 ? '' : 's'}`;
 
     const status = document.createElement('span');
     status.className = `ledger-status ledger-status-${snap.status}`;
@@ -1072,12 +1096,13 @@ function renderTransferLedger() {
   if (transferLedgerAttentionCountEl) transferLedgerAttentionCountEl.textContent = `attention ${attention}`;
 }
 
-function touchTransferLedgerEntry(entry, detail = null) {
+function touchTransferLedgerEntry(entry, detail = null, { defer = false } = {}) {
   if (!entry || typeof entry !== 'object') return;
   entry.updatedAt = Date.now();
   if (typeof detail === 'string' && detail.trim()) entry.detail = detail.trim();
   pruneTransferLedger();
-  renderTransferLedger();
+  if (defer) scheduleTransferLedgerRender();
+  else renderTransferLedger();
 }
 
 function createTransferLedgerEntry({
@@ -1133,6 +1158,7 @@ function createTransferLedgerTransfer(entry, {
 
 function updateTransferLedgerTransfer(transfer, patch = {}) {
   if (!transfer || typeof transfer !== 'object') return;
+  const previousState = transfer.state;
   if (typeof patch.title === 'string' && patch.title.trim()) transfer.title = patch.title.trim();
   if (Number.isFinite(patch.totalBytes) && patch.totalBytes >= 0) transfer.totalBytes = Math.floor(patch.totalBytes);
   if (Number.isFinite(patch.bytes) && patch.bytes >= 0) transfer.bytes = Math.floor(patch.bytes);
@@ -1140,7 +1166,22 @@ function updateTransferLedgerTransfer(transfer, patch = {}) {
   if (typeof patch.sink === 'string') transfer.sink = patch.sink.trim();
   if (typeof patch.outcome === 'string') transfer.outcome = patch.outcome.trim();
   transfer.updatedAt = Date.now();
-  touchTransferLedgerEntry(transfer.entry, typeof patch.detail === 'string' ? patch.detail : null);
+
+  // A state change, title, detail or outcome is shown immediately; a bare
+  // byte-count tick is not worth a full re-render.
+  const progressOnly = (
+    transfer.state === previousState
+    && typeof patch.title !== 'string'
+    && typeof patch.detail !== 'string'
+    && typeof patch.outcome !== 'string'
+    && typeof patch.sink !== 'string'
+    && !Number.isFinite(patch.totalBytes)
+  );
+  touchTransferLedgerEntry(
+    transfer.entry,
+    typeof patch.detail === 'string' ? patch.detail : null,
+    { defer: progressOnly }
+  );
 }
 
 function clearTransferLedger() {
@@ -1362,10 +1403,18 @@ function buildJoinLink({ includePassphrase = false, includeIce = false } = {}) {
     if (v) url.searchParams.set(k, v);
   }
 
+  url.searchParams.set('roomId', roomId);
+  // UX: opening a join link should immediately join the room (no extra clicks).
+  url.searchParams.set('autojoin', '1');
+
+  // Everything below goes into the fragment, which is never sent to a server.
+  const secret = new URLSearchParams();
+  secret.set('roomJoinKey', roomJoinKey);
+
   if (includeIce) {
     if (iceServersOverride) {
       try {
-        url.searchParams.set('iceServers', JSON.stringify(iceServersOverride));
+        secret.set('iceServers', JSON.stringify(iceServersOverride));
       } catch {}
     } else {
       const iceKeys = [
@@ -1377,24 +1426,17 @@ function buildJoinLink({ includePassphrase = false, includeIce = false } = {}) {
       ];
       for (const k of iceKeys) {
         const v = PARAMS.get(k);
-        if (v) url.searchParams.set(k, v);
+        if (v) secret.set(k, v);
       }
 
-      for (const stun of PARAMS.getAll('stun')) url.searchParams.append('stun', stun);
-      for (const turn of PARAMS.getAll('turn')) url.searchParams.append('turn', turn);
+      for (const stun of PARAMS.getAll('stun')) secret.append('stun', stun);
+      for (const turn of PARAMS.getAll('turn')) secret.append('turn', turn);
     }
 
     if (iceRelayOnly) {
-      url.searchParams.set('icePolicy', 'relay');
+      secret.set('icePolicy', 'relay');
     }
   }
-
-  url.searchParams.set('roomId', roomId);
-  // UX: opening a join link should immediately join the room (no extra clicks).
-  url.searchParams.set('autojoin', '1');
-
-  const secret = new URLSearchParams();
-  secret.set('roomJoinKey', roomJoinKey);
 
   if (includePassphrase) {
     const p = getLocalPassphrase();
@@ -1440,20 +1482,25 @@ function buildInvitePackageText() {
 function setInvitePackageState(text, ok) {
   if (!invitePackageStateEl) return;
   invitePackageStateEl.textContent = text || '';
-  invitePackageStateEl.classList.toggle('invite-package-state-ok', !!ok);
-  invitePackageStateEl.classList.toggle('invite-package-state-warn', !ok);
+  invitePackageStateEl.classList.toggle('is-ok', !!ok);
+  invitePackageStateEl.classList.toggle('is-warn', !ok);
 }
 
 function resetInvitePackageState() {
   if (!invitePackageStateEl) return;
-  invitePackageStateEl.textContent = INVITE_PACKAGE_ACCEPT_TEXT;
-  invitePackageStateEl.classList.remove('invite-package-state-ok', 'invite-package-state-warn');
+  invitePackageStateEl.textContent = '';
+  invitePackageStateEl.classList.remove('is-ok', 'is-warn');
 }
 
 function applyInvitePackage(rawText, { join = false } = {}) {
   const parsed = parseInvitePackageText(rawText);
   if (!parsed.ok) {
-    setInvitePackageState(parsed.reason, false);
+    // The parser's reason goes to the status line and the activity log; the
+    // hint next to the box says what to do about it.
+    let hint = 'That does not look like an Ephera invite. Paste the whole invite or link.';
+    if (parsed.source === 'empty') hint = 'Paste the invite or link first.';
+    else if (parsed.roomId && !parsed.roomJoinKey) hint = 'That invite is missing its join key. Paste the whole invite or link, exactly as it was sent.';
+    setInvitePackageState(hint, false);
     setStatus(parsed.reason);
     if (E2E_STATE) E2E_STATE.invitePackageParseState = 'invalid';
     return false;
@@ -1471,11 +1518,9 @@ function applyInvitePackage(rawText, { join = false } = {}) {
     renderPeerState();
   }
 
-  let appliedHint = 'Invite package applied.';
-  if (parsed.source === 'link') appliedHint = 'Join link applied.';
-  if (parsed.source === 'json') appliedHint = 'Invite JSON applied.';
+  let appliedHint = parsed.source === 'link' ? 'Link read.' : 'Invite read.';
   if (!parsed.passphraseSeen) {
-    appliedHint += ' Passphrase not included; verify out-of-band.';
+    appliedHint += ' It has no passphrase in it, so you will be asked for one after joining.';
   }
 
   setInvitePackageState(appliedHint, true);
@@ -1496,16 +1541,15 @@ function applyInvitePackage(rawText, { join = false } = {}) {
 }
 
 function setQrPairingState(text, ok = null) {
-  if (!qrPairingStateEl) return;
-  qrPairingStateEl.textContent = text || 'QR pairing idle.';
-  if (ok === true) {
-    qrPairingStateEl.classList.add('qr-pairing-state-ok');
-    qrPairingStateEl.classList.remove('qr-pairing-state-warn');
-  } else if (ok === false) {
-    qrPairingStateEl.classList.add('qr-pairing-state-warn');
-    qrPairingStateEl.classList.remove('qr-pairing-state-ok');
-  } else {
-    qrPairingStateEl.classList.remove('qr-pairing-state-ok', 'qr-pairing-state-warn');
+  // One message, two places: the join card (scanning) and the invite card
+  // (showing a code). Only one of them is ever on screen. Idle is silent.
+  const value = typeof text === 'string' ? text : '';
+  const shown = value === 'QR pairing idle.' ? '' : value;
+  for (const el of [qrPairingStateEl, inviteQrStateEl]) {
+    if (!el) continue;
+    el.textContent = shown;
+    el.classList.toggle('is-ok', ok === true);
+    el.classList.toggle('is-warn', ok === false);
   }
 }
 
@@ -1528,6 +1572,7 @@ function clearInviteQr() {
     inviteQrCanvas.hidden = true;
   }
   if (clearInviteQrBtn) clearInviteQrBtn.disabled = true;
+  if (showInviteQrBtn) showInviteQrBtn.hidden = false;
   updateQrE2EState();
 }
 
@@ -1606,7 +1651,8 @@ function renderInviteQr(payload) {
     inviteQrCanvas.hidden = false;
     lastInviteQrPayload = text;
     if (clearInviteQrBtn) clearInviteQrBtn.disabled = false;
-    setQrPairingState('Invite QR ready. Scan with receiver device.', true);
+    if (showInviteQrBtn) showInviteQrBtn.hidden = true;
+    setQrPairingState('Scan this code with the other device’s camera.', true);
     updateQrE2EState();
     return true;
   } catch {
@@ -2147,31 +2193,34 @@ function getSendGateState() {
   const fileCount = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
 
   if (!transportOpen) {
-    return { enabled: false, reason: 'Waiting for P2P connection', localMode, modeOk, passOk, fileCount };
+    return { enabled: false, reason: 'Waiting for the other device to connect', localMode, modeOk, passOk, fileCount };
   }
   if (!peerCapabilities) {
     const pendingReason = compatibilityReason && compatibilityReason !== 'Protocol negotiation pending'
       ? compatibilityReason
-      : 'Waiting for protocol negotiation';
+      : 'Checking that both devices run compatible versions';
     return { enabled: false, reason: pendingReason, localMode, modeOk, passOk, fileCount };
   }
   if (!capabilitiesCompatible) {
     return { enabled: false, reason: compatibilityReason || 'Protocol incompatible with peer', localMode, modeOk, passOk, fileCount };
   }
+  if (localMode === 'none' && peerUsesPassphrase()) {
+    return { enabled: false, reason: 'Enter the passphrase used by the other device', localMode, modeOk, passOk, fileCount };
+  }
   if (!peerReady) {
-    return { enabled: false, reason: 'Peer has not signaled ready', localMode, modeOk, passOk, fileCount };
+    return { enabled: false, reason: 'Waiting for the other device to choose what to do with incoming files', localMode, modeOk, passOk, fileCount };
   }
   if (!modeOk) {
     const reason = localMode === 'passphrase'
-      ? 'Peer must set the same passphrase mode'
-      : 'Set a passphrase to match peer secure mode';
+      ? 'The other device has not entered the passphrase yet'
+      : 'Enter the passphrase used by the other device';
     return { enabled: false, reason, localMode, modeOk, passOk, fileCount };
   }
   if (!passOk) {
-    return { enabled: false, reason: 'Verifying passphrase match with peer', localMode, modeOk, passOk, fileCount };
+    return { enabled: false, reason: 'Checking that both devices have the same passphrase', localMode, modeOk, passOk, fileCount };
   }
   if (fileCount < 1) {
-    return { enabled: false, reason: 'Choose at least one payload', localMode, modeOk, passOk, fileCount };
+    return { enabled: false, reason: 'Choose at least one file to send', localMode, modeOk, passOk, fileCount };
   }
 
   return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
@@ -2296,21 +2345,14 @@ function renderPreflight() {
   }
 }
 
-function setFlowStepState(el, { done = false, active = false } = {}) {
-  if (!el) return;
-  el.classList.toggle('flow-step-done', !!done);
-  el.classList.toggle('flow-step-active', !done && !!active);
-}
-
+/**
+ * Sender-side readiness ladder (room, P2P, peer ready, verified, send).
+ * The visible stepper is drawn by renderExperience(); this keeps the
+ * automation contract that the E2E suites assert on.
+ */
 function renderFlowGuide(gate) {
+  if (!E2E_STATE) return;
   const g = gate || getSendGateState();
-  const stepEls = [
-    flowStepRoomEl,
-    flowStepP2PEl,
-    flowStepLocalReadyEl,
-    flowStepPeerReadyEl,
-    flowStepSendEl,
-  ];
 
   const stepDone = [
     !!activeRoomId,
@@ -2330,49 +2372,12 @@ function renderFlowGuide(gate) {
   if (activeIndex < 0) activeIndex = stepDone.length - 1;
   const allDone = stepDone.every(Boolean);
 
-  for (let i = 0; i < stepEls.length; i++) {
-    setFlowStepState(stepEls[i], { done: stepDone[i], active: i === activeIndex });
-  }
-
-  const stepNames = [
-    'Create or join a room',
-    'Establish P2P channel',
-    'Peer signals ready',
-    'Protocol + crypto verified',
-    'Choose payload and send',
-  ];
-
-  if (flowCurrentEl) {
-    flowCurrentEl.textContent = allDone
-      ? 'Step 5/5: Ready to send'
-      : `Step ${activeIndex + 1}/5: ${stepNames[activeIndex]}`;
-  }
-
-  let nextText = 'Next: create or join a room.';
-  if (!stepDone[0]) {
-    nextText = 'Next: create or join a room.';
-  } else if (!stepDone[1]) {
-    nextText = 'Next: wait for P2P connection.';
-  } else if (!stepDone[2]) {
-    nextText = 'Next: wait for peer ready signal.';
-  } else if (!stepDone[3]) {
-    const reason = g && typeof g.reason === 'string' ? g.reason.trim() : '';
-    nextText = reason ? `Next: ${reason}.` : 'Next: wait for protocol and crypto verification.';
-  } else if (!stepDone[4]) {
-    nextText = 'Next: choose payloads to enable Send.';
-  } else {
-    nextText = 'All transfer gates are green. Press Send.';
-  }
-
-  if (flowNextEl) flowNextEl.textContent = nextText;
-
-  if (E2E_STATE) {
-    E2E_STATE.flowStep = allDone ? 5 : (activeIndex + 1);
-    E2E_STATE.flowReady = !!stepDone[4];
-  }
+  E2E_STATE.flowStep = allDone ? 5 : (activeIndex + 1);
+  E2E_STATE.flowReady = !!stepDone[4];
 }
 
 function renderQuickSummary(gate) {
+  if (!E2E_STATE) return;
   const g = gate || getSendGateState();
 
   let text = 'Create or join a room to start.';
@@ -2394,247 +2399,26 @@ function renderQuickSummary(gate) {
     text = 'Ready to send.';
   }
 
-  if (transferQuickSummaryEl) {
-    transferQuickSummaryEl.textContent = text;
-    const ok = text === 'Ready to send.';
-    transferQuickSummaryEl.classList.toggle('quick-summary-ok', ok);
-    transferQuickSummaryEl.classList.toggle('quick-summary-warn', !ok);
-  }
-
-  if (E2E_STATE) {
-    E2E_STATE.quickSummary = text;
-    E2E_STATE.transferAdvancedOpen = !!(transferAdvancedDetailsEl && transferAdvancedDetailsEl.open);
-  }
-}
-
-function setTransferProgressChip(el, { live = false, ready = false } = {}) {
-  if (!el) return;
-  el.classList.toggle('send-progress-chip-live', !!live);
-  el.classList.toggle('send-progress-chip-ready', !!ready);
-}
-
-function renderTransferActionDeck(gate) {
-  const g = gate || getSendGateState();
-  const folderUploadCapable = detectSenderFolderUploadCapable();
-  const receiveState = getReceiveDestinationState();
-  const channelLive = !!(activeRoomId && transportOpen);
-  const peerReadyLive = !!(channelLive && peerReady);
-  const cryptoReady = !!(
-    activeRoomId
-    && transportOpen
-    && peerReady
-    && peerCapabilities
-    && capabilitiesCompatible
-    && g
-    && g.modeOk
-    && g.passOk
-  );
-  const senderReady = !!(g && g.enabled);
-
-  let receiveBadge = 'Standby';
-  let receiveCopy = 'Choose how this device should handle incoming payloads before the peer starts streaming.';
-  let receiveTitle = 'Choose local receive policy';
-  let receiveText = 'Pick a folder to save received files, or switch to discard mode to verify and drop payloads in memory.';
-
-  if (receiveState.ready && receiveState.mode === 'saved') {
-    receiveBadge = channelLive ? 'Ready' : 'Primed';
-    receiveCopy = `This device will save inbound files to ${receiveState.folderName || 'selected folder'}.`;
-    receiveTitle = channelLive ? 'Receiver is armed for folder save' : 'Local save destination is primed';
-    receiveText = channelLive
-      ? 'Peer can stream now. Incoming files will land in the selected folder on this device.'
-      : 'The destination is already chosen. Once the direct channel opens, this tab can immediately advertise ready.';
-  } else if (receiveState.ready && receiveState.mode === 'discard') {
-    receiveBadge = channelLive ? 'Ready' : 'Primed';
-    receiveCopy = 'This device is armed in discard mode for zero-retention receive verification.';
-    receiveTitle = channelLive ? 'Receiver is armed in discard mode' : 'Discard mode is primed';
-    receiveText = channelLive
-      ? 'Peer can stream now. Ephera will verify payloads in memory and discard them after receipt.'
-      : 'Local discard mode is set. When the direct channel opens, this tab can immediately advertise ready.';
-  } else if (activeRoomId) {
-    receiveBadge = 'Arm Local';
-    receiveCopy = 'Set local receive posture now so the peer sees a clear readiness signal once transport opens.';
-    receiveTitle = 'Choose folder save or discard';
-    receiveText = 'Picking a receive mode is local-only. It does not expose your save path to the peer.';
-  }
-
-  if (receiveActionStateEl) receiveActionStateEl.textContent = receiveBadge;
-  if (receiveActionCopyEl) receiveActionCopyEl.textContent = receiveCopy;
-  if (receiveStageTitleEl) receiveStageTitleEl.textContent = receiveTitle;
-  if (receiveStageTextEl) receiveStageTextEl.textContent = receiveText;
-
-  if (receiveCardEl) {
-    receiveCardEl.classList.toggle('transfer-action-live', !!activeRoomId);
-    receiveCardEl.classList.toggle('transfer-action-ready', !!receiveState.ready);
-    receiveCardEl.classList.toggle('transfer-action-locked', !receiveState.ready);
-  }
-
-  let sendBadge = 'Locked';
-  let sendCopy = 'Sender controls stay visible, but the transport gate remains closed until the live session is fully negotiated.';
-  let sendTitle = 'Waiting for live room';
-  let sendText = 'Create or join a room first. Ephera only unlocks transfer after the direct channel and peer-ready signal are present.';
-
-  if (activeRoomId && !transportOpen) {
-    sendBadge = 'Await P2P';
-    sendCopy = 'Room exists. The next unlock gate is the direct peer channel.';
-    sendTitle = 'Waiting for direct channel';
-    sendText = 'Share the join link or invite package. Sender controls will advance when the peer completes WebRTC negotiation.';
-  } else if (channelLive && !peerReady) {
-    sendBadge = 'Await Peer';
-    sendCopy = 'Direct transport is established. Sender remains locked until the receiver chooses a ready mode.';
-    sendTitle = 'Waiting for receiver readiness';
-    sendText = 'Ask the peer to click Pick Receive Folder or Ready (Discard). That signal is the final operator-intent gate before send can arm.';
-  } else if (channelLive && peerReady && !cryptoReady) {
-    sendBadge = 'Verify';
-    sendCopy = 'Transport is live. Ephera is still checking protocol compatibility and crypto alignment.';
-    sendTitle = 'Negotiating protocol + crypto';
-    sendText = g && g.reason ? g.reason : 'Waiting for capability exchange and passphrase verification to complete.';
-  } else if (cryptoReady && !(g && g.fileCount > 0)) {
-    sendBadge = 'Armed';
-    sendCopy = 'All protocol gates are clear. Selecting payload files is the only remaining operator action.';
-    sendTitle = folderUploadCapable ? 'Choose files or a folder' : 'Choose files';
-    sendText = folderUploadCapable
-      ? 'Multiple files or folder contents are streamed as concurrent transfers. File hierarchy is preserved when relative paths are provided.'
-      : 'Multiple files are streamed as concurrent transfers. Folder batching is unavailable in this browser.';
-  } else if (senderReady) {
-    sendBadge = 'Unlocked';
-    sendCopy = 'Session is fully live. Direct transfer is available now.';
-    sendTitle = 'Ready for direct send';
-    sendText = 'Press Send to stream payloads directly to the peer. No cloud retention or transfer history is introduced by Ephera.';
-  }
-
-  if (sendActionStateEl) sendActionStateEl.textContent = sendBadge;
-  if (sendActionCopyEl) sendActionCopyEl.textContent = sendCopy;
-  if (sendStageTitleEl) sendStageTitleEl.textContent = sendTitle;
-  if (sendStageTextEl) sendStageTextEl.textContent = sendText;
-
-  setTransferProgressChip(sendChipRoomEl, { live: !!activeRoomId, ready: !!activeRoomId });
-  setTransferProgressChip(sendChipP2PEl, { live: !!activeRoomId, ready: channelLive });
-  setTransferProgressChip(sendChipPeerEl, { live: channelLive, ready: peerReadyLive });
-  setTransferProgressChip(sendChipCryptoEl, { live: peerReadyLive, ready: cryptoReady });
-
-  if (sendCardEl) {
-    sendCardEl.classList.toggle('transfer-action-live', !!activeRoomId);
-    sendCardEl.classList.toggle('transfer-action-ready', senderReady);
-    sendCardEl.classList.toggle('transfer-action-armed', cryptoReady && !!(g && g.fileCount < 1));
-    sendCardEl.classList.toggle('transfer-action-locked', !cryptoReady);
-  }
-
-  renderSendDropzone(g);
+  E2E_STATE.quickSummary = text;
+  E2E_STATE.transferAdvancedOpen = !!(transferAdvancedDetailsEl && transferAdvancedDetailsEl.open);
 }
 
 function renderTransferBay(gate) {
   const g = gate || getSendGateState();
   const folderUploadCapable = detectSenderFolderUploadCapable();
 
-  let state = 'Locked';
-  let text = 'Create or join a room to unlock direct transfer controls.';
-  let live = false;
-  let ready = false;
+  renderSendDropzone(g);
 
-  if (activeRoomId && !transportOpen) {
-    state = 'Await P2P';
-    text = 'Room is live. Open the join link on another tab or device and wait for the direct peer channel.';
-    live = true;
-  } else if (activeRoomId && transportOpen && !peerReady) {
-    state = 'Await Peer';
-    text = 'Direct channel is up. The receiver must choose Pick Receive Folder or Ready (Discard) to signal readiness.';
-    live = true;
-  } else if (activeRoomId && transportOpen && peerReady && (!peerCapabilities || !capabilitiesCompatible)) {
-    state = 'Verifying';
-    text = compatibilityReason && compatibilityReason !== 'Protocol negotiation pending'
-      ? compatibilityReason
-      : 'Channel is live. Waiting for protocol and crypto verification.';
-    live = true;
-  } else if (activeRoomId && transportOpen && peerReady && g && !g.modeOk) {
-    state = 'Crypto Gate';
-    text = g.reason || 'Crypto modes must match before sending.';
-    live = true;
-  } else if (activeRoomId && transportOpen && peerReady && g && !g.passOk) {
-    state = 'Verifying';
-    text = g.reason || 'Verifying passphrase before enabling send.';
-    live = true;
-  } else if (activeRoomId && transportOpen && peerReady && g && g.fileCount < 1) {
-    state = 'Armed';
-    text = folderUploadCapable
-      ? 'Transfer bay is live. Choose files or a folder to enable Send.'
-      : 'Transfer bay is live. Choose files to enable Send.';
-    live = true;
-  } else if (g && g.enabled) {
-    state = 'Unlocked';
-    text = 'Transfer bay is fully unlocked. Send files now; receiver save/discard mode is already negotiated.';
-    live = true;
-    ready = true;
-  }
-
-  if (transferLockStateEl) transferLockStateEl.textContent = state;
-  if (transferLockTextEl) transferLockTextEl.textContent = text;
-
-  if (transferLockBannerEl) {
-    transferLockBannerEl.classList.toggle('transfer-lock-banner-live', live);
-    transferLockBannerEl.classList.toggle('transfer-lock-banner-ready', ready);
-  }
-
-  if (transferSection) {
-    transferSection.classList.toggle('transfer-shell-live', live);
-    transferSection.classList.toggle('transfer-shell-ready', ready);
-    transferSection.classList.toggle('transfer-shell-locked', !ready);
-  }
-
-  renderTransferActionDeck(g);
-
-  if (fileInput) {
-    fileInput.title = ready
-      ? 'Choose one or more files to send'
-      : 'Visible now for discoverability. Send unlocks after room, P2P, and peer-ready gates pass';
-  }
-
-  if (folderInput) {
-    folderInput.title = !folderUploadCapable
-      ? 'Folder upload metadata unavailable in this browser'
-      : (ready
-        ? 'Choose a folder to send with relative file hierarchy preserved'
-        : 'Visible now for discoverability. Folder send unlocks after room, P2P, and peer-ready gates pass');
+  if (pickSendFolderBtn) {
+    pickSendFolderBtn.hidden = !folderUploadCapable;
   }
 }
 
-function renderLaunchpad(gate) {
-  const g = gate || getSendGateState();
+function renderLaunchpad() {
   const signalingOpen = !!(ws && ws.readyState === WebSocket.OPEN);
+  const signalingBusy = !!(ws && ws.readyState === WebSocket.CONNECTING);
 
-  let state = 'Idle';
-  let hint = 'Start by hosting a secure session or join an existing invite package.';
-  let ok = false;
-
-  if (activeRoomId && !transportOpen) {
-    state = signalingOpen ? 'Room Live' : 'Reconnecting';
-    hint = signalingOpen
-      ? 'Share your invite package. Waiting for peer and P2P negotiation.'
-      : 'Room context retained. Waiting for signaling reconnect.';
-  } else if (activeRoomId && transportOpen && !peerReady) {
-    state = 'Peer Needed';
-    hint = 'P2P is up. Ask the peer to set receive mode and signal ready.';
-  } else if (activeRoomId && transportOpen && peerReady && (!peerCapabilities || !capabilitiesCompatible)) {
-    state = 'Verifying';
-    hint = compatibilityReason && compatibilityReason !== 'Protocol negotiation pending'
-      ? compatibilityReason
-      : 'Protocol and crypto negotiation in progress.';
-  } else if (g && g.enabled) {
-    state = 'Go';
-    hint = 'All transfer gates are green. Choose files and send.';
-    ok = true;
-  } else if (activeRoomId && transportOpen && peerReady) {
-    state = 'Setup';
-    hint = g && g.reason ? g.reason : 'Finish setup to enable sending.';
-  }
-
-  if (launchpadStateEl) {
-    launchpadStateEl.textContent = state;
-    launchpadStateEl.classList.toggle('launchpad-state-ok', !!ok);
-    launchpadStateEl.classList.toggle('launchpad-state-warn', !ok);
-  }
-  if (launchpadHintEl) launchpadHintEl.textContent = hint;
-
-  const inSession = !!(activeRoomId || transportOpen || signalingOpen);
+  const inSession = !!(activeRoomId || transportOpen || signalingOpen || signalingBusy);
   if (launchpadHostBtn) launchpadHostBtn.disabled = inSession || !!createRoomBtn.disabled;
   if (launchpadJoinBtn) launchpadJoinBtn.disabled = inSession || !!joinRoomBtn.disabled;
   if (applyInvitePackageBtn) applyInvitePackageBtn.disabled = inSession;
@@ -2648,14 +2432,16 @@ function renderLaunchpad(gate) {
     QR_SCAN_SUPPORTED
     && !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function')
   );
-  if (startQrCameraBtn) startQrCameraBtn.disabled = inSession || !cameraScanSupported || !!qrCameraStream;
-  if (stopQrCameraBtn && !qrCameraStream) stopQrCameraBtn.disabled = true;
-
-  if (E2E_STATE) {
-    E2E_STATE.launchpadState = state;
-    E2E_STATE.launchpadHint = hint;
-    E2E_STATE.invitePackageReady = inviteReady;
+  if (startQrCameraBtn) {
+    startQrCameraBtn.disabled = inSession || !cameraScanSupported || !!qrCameraStream;
+    startQrCameraBtn.hidden = !!qrCameraStream;
   }
+  if (stopQrCameraBtn) {
+    stopQrCameraBtn.disabled = !qrCameraStream;
+    stopQrCameraBtn.hidden = !qrCameraStream;
+  }
+
+  if (E2E_STATE) E2E_STATE.invitePackageReady = inviteReady;
 }
 
 function getLocalOnboardingRole() {
@@ -2867,149 +2653,369 @@ function renderProductMode(gate) {
   );
 
   let mode = 'onboarding';
-  let title = 'Operations Dashboard';
-  let badge = 'Launch Sequence';
-  let subtitle = 'Bring the room online, verify the direct path, and step into the transfer cockpit.';
-  const showDashboard = renderShellView({ inRoom, channelLive, signalingOpen });
-  let showLanding = !showDashboard;
-  let showSide = !!showDashboard;
-  let showTransfer = !!showDashboard;
-  let showNav = !!showDashboard;
-  let phaseState = 'Onboarding';
-  let briefTitle = 'Establish the room boundary';
-  let briefCopy = 'Start with the room boundary, bring in a peer, and hold the line until the direct path opens.';
-  let nextTitle = 'Open or join a room';
-  let nextCopy = 'Direct transfer stays gated until room, P2P, readiness, and crypto align.';
-  let noteBoundary = 'No payload leaves the peer path.';
-  let noteAction = 'Choose the host or join path to continue.';
-  let noteUnlock = 'Transfer and telemetry stay visible, but transport remains locked until direct path exists.';
-  let productSignalLabel = 'Boundary Offline';
-  let productSignalMeta = 'Room offline · direct path closed';
+  if (inRoom && !transportOpen) mode = 'session';
+  else if (channelLive && !cockpitReady) mode = 'channel';
+  else if (cockpitReady) mode = 'cockpit';
 
-  if (inRoom && !transportOpen) {
-    mode = 'session';
-    title = 'Room Control Live';
-    badge = signalingOpen ? 'Awaiting Direct Channel' : 'Reconnecting Signaling';
-    subtitle = signalingOpen
-      ? 'The room boundary is live. Share the invite package or join link and wait for the direct peer channel.'
-      : 'Room context is retained locally. Waiting for signaling recovery before peer-to-peer negotiation resumes.';
-    showLanding = false;
-    showSide = true;
-    phaseState = signalingOpen ? 'Session Live' : 'Session Recovery';
-    briefTitle = signalingOpen ? 'Room is online' : 'Restore signaling';
-    briefCopy = signalingOpen
-      ? 'The room boundary is active. The next event is peer arrival and direct channel negotiation.'
-      : 'The room context is still local, but signaling is down. The cockpit stays gated until coordination returns.';
-    nextTitle = signalingOpen ? 'Wait for peer connection' : 'Recover the signaling edge';
-    nextCopy = signalingOpen
-      ? 'Share the invite package or join link. Once the peer arrives, the app steps into direct-channel negotiation.'
-      : 'Keep the room open. Once signaling reconnects, negotiation resumes without introducing storage.';
-    noteAction = signalingOpen
-      ? 'Distribute the invite package or join link.'
-      : 'Hold the session; do not tear down unless you intend to rotate.';
-    noteUnlock = 'Transfer bay remains visible, but WebRTC transport must open before send can unlock.';
-    productSignalLabel = signalingOpen ? 'Room Boundary Live' : 'Room Recovery';
-    productSignalMeta = signalingOpen ? 'Invite path open · direct channel pending' : 'Local room retained · signaling recovering';
-  } else if (channelLive && !cockpitReady) {
-    mode = 'channel';
-    title = 'Transport Negotiation';
-    badge = 'P2P Online';
-    subtitle = 'The peer-to-peer channel is live. Finish receive readiness and crypto verification to fully arm the cockpit.';
-    showLanding = false;
-    showSide = true;
-    showTransfer = true;
-    showNav = true;
-    phaseState = 'Negotiating';
-    briefTitle = 'Direct transport is up';
-    briefCopy = 'The session has crossed into direct peer transport. Ephera is now waiting on receiver readiness and crypto agreement.';
-    nextTitle = 'Verify readiness + crypto';
-    nextCopy = 'Receiver must choose save or discard mode, and both peers must agree on protocol and passphrase posture before the cockpit arms.';
-    noteBoundary = 'Payload path is now direct WebRTC.';
-    noteAction = 'Complete receive readiness and protocol verification.';
-    noteUnlock = 'Dashboard modules remain visible; send stays gated until readiness and crypto checks pass.';
-    productSignalLabel = 'Direct Channel Live';
-    productSignalMeta = 'Peer path active · readiness and crypto verifying';
-  } else if (cockpitReady) {
-    mode = 'cockpit';
-    title = 'Transfer Cockpit';
-    badge = g && g.fileCount > 0 ? 'Ready To Send' : 'Channel Verified';
-    subtitle = g && g.fileCount > 0
-      ? 'Direct transport is online. Stage payloads, monitor the ledger, and operate without introducing retention.'
-      : 'Direct transport is online and verified. Choose files or a folder to arm the send path.';
-    showLanding = false;
-    showSide = true;
-    showTransfer = true;
-    showNav = true;
-    phaseState = g && g.fileCount > 0 ? 'Armed' : 'Verified';
-    briefTitle = g && g.fileCount > 0 ? 'Cockpit is armed' : 'Channel is verified';
-    briefCopy = g && g.fileCount > 0
-      ? 'The direct path is unlocked. Payload staging is complete and the operator can stream immediately.'
-      : 'All transport and crypto gates are green. The remaining action is to choose files or a folder.';
-    nextTitle = g && g.fileCount > 0 ? 'Send the payload' : 'Choose payloads';
-    nextCopy = g && g.fileCount > 0
-      ? 'Use the transfer bay to stream now. Ledger and activity stay local without retention.'
-      : 'The cockpit is live, but nothing is selected yet. Use the transfer bay to arm the send path.';
-    noteBoundary = 'No relay or storage is in the payload path.';
-    noteAction = g && g.fileCount > 0 ? 'Press Send when the payload selection is correct.' : 'Choose files or a folder to arm the cockpit.';
-    noteUnlock = g && g.fileCount > 0 ? 'Send is already unlocked.' : 'Selecting payloads is the final operator gate.';
-    productSignalLabel = g && g.fileCount > 0 ? 'Cockpit Armed' : 'Transfer Verified';
-    productSignalMeta = g && g.fileCount > 0 ? 'Payload staged · direct stream ready to fire' : 'Direct path green · waiting for payload selection';
-  }
+  renderShellView({ inRoom, channelLive, signalingOpen });
 
   if (appRootEl) {
     appRootEl.classList.remove('app-mode-onboarding', 'app-mode-session', 'app-mode-channel', 'app-mode-cockpit');
     appRootEl.classList.add(`app-mode-${mode}`);
   }
 
-  if (workspaceHeaderEl) {
-    workspaceHeaderEl.classList.toggle('workspace-header-live', mode === 'cockpit');
-    workspaceHeaderEl.classList.toggle('workspace-header-negotiation', mode === 'session' || mode === 'channel');
-  }
-  if (workspaceTitleEl) workspaceTitleEl.textContent = title;
-  if (workspaceBadgeEl) workspaceBadgeEl.textContent = badge;
-  if (workspaceSubtitleEl) workspaceSubtitleEl.textContent = subtitle;
-  if (productSignalLabelEl) productSignalLabelEl.textContent = productSignalLabel;
-  if (productSignalMetaEl) productSignalMetaEl.textContent = productSignalMeta;
-  if (phaseStatePillEl) phaseStatePillEl.textContent = phaseState;
-  if (phaseBriefTitleEl) phaseBriefTitleEl.textContent = briefTitle;
-  if (phaseBriefCopyEl) phaseBriefCopyEl.textContent = briefCopy;
-  if (phaseNextTitleEl) phaseNextTitleEl.textContent = nextTitle;
-  if (phaseNextCopyEl) phaseNextCopyEl.textContent = nextCopy;
-  if (phaseNoteBoundaryEl) phaseNoteBoundaryEl.textContent = noteBoundary;
-  if (phaseNoteActionEl) phaseNoteActionEl.textContent = noteAction;
-  if (phaseNoteUnlockEl) phaseNoteUnlockEl.textContent = noteUnlock;
+  if (E2E_STATE) E2E_STATE.productMode = mode;
+  return mode;
+}
 
-  if (landingSectionEls && landingSectionEls.length > 0) {
-    for (let i = 0; i < landingSectionEls.length; i++) {
-      landingSectionEls[i].hidden = !showLanding;
+/* ---------- Guided experience (what the person actually sees) ---------- */
+
+function showNotice({ tone = 'warn', title = '', text = '' } = {}) {
+  if (!noticeEl) return;
+  const body = typeof text === 'string' ? text.trim() : '';
+  const head = typeof title === 'string' ? title.trim() : '';
+  if (!body && !head) {
+    clearNotice();
+    return;
+  }
+  noticeEl.dataset.tone = tone === 'error' || tone === 'info' ? tone : 'warn';
+  if (noticeTitleEl) noticeTitleEl.textContent = head;
+  if (noticeTextEl) noticeTextEl.textContent = body;
+  noticeEl.hidden = false;
+  if (E2E_STATE) E2E_STATE.notice = head || body;
+}
+
+function clearNotice() {
+  if (!noticeEl) return;
+  noticeEl.hidden = true;
+  if (noticeTitleEl) noticeTitleEl.textContent = '';
+  if (noticeTextEl) noticeTextEl.textContent = '';
+  if (E2E_STATE) E2E_STATE.notice = '';
+}
+
+/**
+ * Turn a signaling failure into something a person can act on.
+ * The raw server message stays in the status line (and the activity log).
+ */
+function describeRoomFailure(message, { creating = false } = {}) {
+  const raw = typeof message === 'string' ? message : '';
+  if (raw === 'Join unavailable') {
+    return {
+      title: 'Could not join that room',
+      text: 'The invite may be mistyped or out of date, the room may have been closed, or two devices may already be in it. Ask for a fresh invite and try again.',
+    };
+  }
+  if (raw === 'Room already exists') {
+    return {
+      title: 'That room ID is already in use',
+      text: 'Create the room again to get a new random ID.',
+    };
+  }
+  if (raw.startsWith('Too many')) {
+    return {
+      title: 'Too many attempts',
+      text: 'The server is asking this network to slow down. Wait half a minute and try again.',
+    };
+  }
+  if (raw === 'Server busy') {
+    return {
+      title: 'The server is full right now',
+      text: 'Too many rooms are open at once. Try again in a minute.',
+    };
+  }
+  if (raw === 'Invalid roomId' || raw === 'Invalid roomJoinKey' || raw === 'roomId required') {
+    return {
+      title: creating ? 'Could not create the room' : 'That invite is not valid',
+      text: 'Room IDs and join keys may only contain letters, numbers, hyphens and underscores. Paste the invite again, exactly as it was sent.',
+    };
+  }
+  if (raw === 'Signaling error' || raw === 'Signaling closed') {
+    return {
+      title: 'Could not reach the Ephera server',
+      text: 'Check your internet connection and try again. Nothing was sent.',
+    };
+  }
+  return {
+    title: creating ? 'Could not create the room' : 'Could not join the room',
+    text: raw || 'Something went wrong. Try again.',
+  };
+}
+
+function hasLiveTransfers() {
+  return liveTransferCount > 0;
+}
+
+function peerUsesPassphrase() {
+  return peerCryptoMode === 'passphrase' || peerHandshakeSeen;
+}
+
+/**
+ * Where the session stands on the passphrase, from this device's point of view.
+ */
+function getSecurityState() {
+  const localMode = getLocalCryptoMode();
+
+  if (localMode === 'passphrase') {
+    if (!transportOpen) return { key: 'set', label: 'On', tone: 'ok' };
+    if (passphraseVerified) return { key: 'verified', label: 'Verified on both devices', tone: 'ok' };
+    if (peerReady && peerCryptoMode === 'none') return { key: 'peer-missing', label: 'Other device has none', tone: 'wait' };
+    if (cryptoCheckSlow) return { key: 'mismatch', label: 'Not matching yet', tone: 'bad' };
+    return { key: 'checking', label: 'Checking…', tone: 'wait' };
+  }
+
+  if (transportOpen && peerUsesPassphrase()) return { key: 'needed', label: 'Passphrase needed', tone: 'bad' };
+  if (!transportOpen) return { key: 'off', label: 'Off', tone: '' };
+  return { key: 'plain', label: 'No passphrase', tone: 'wait' };
+}
+
+function isSessionVerified(security) {
+  const sec = security || getSecurityState();
+  return !!(
+    transportOpen
+    && peerCapabilities
+    && capabilitiesCompatible
+    && (sec.key === 'verified' || sec.key === 'plain')
+  );
+}
+
+function getGuide(g, security) {
+  const inRoom = !!activeRoomId;
+  const staged = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
+
+  if (!inRoom) {
+    return {
+      title: 'Send files straight to another device',
+      detail: 'Create a room on one device and open the invite on the other. Files travel directly between the two browsers and are never stored on a server.',
+    };
+  }
+
+  if (!transportOpen) {
+    if (transport) {
+      return {
+        title: 'Connecting the two devices…',
+        detail: connectSlow
+          ? 'This is taking longer than usual. Strict firewalls, VPNs and some mobile networks block direct connections. If it does not connect, try a different network on one of the devices.'
+          : 'Finding a direct route between the two browsers. This normally takes a few seconds.',
+      };
     }
+    if (isInitiator) {
+      return {
+        title: 'Invite the other device',
+        detail: 'Send the invite below, or let the other device scan the QR code. This page connects by itself as soon as they open it. Keep this tab open.',
+      };
+    }
+    return {
+      title: 'Joined. Waiting for the other device…',
+      detail: 'The connection starts as soon as the device that created the room is online. Keep this tab open.',
+    };
   }
 
-  if (consoleNavEl) consoleNavEl.hidden = !showNav;
-  if (workspaceSideColumnEl) workspaceSideColumnEl.hidden = !showSide;
-  if (transferSection) transferSection.hidden = !showTransfer;
-  if (workspaceSpotlightEl) {
-    workspaceSpotlightEl.classList.toggle('workspace-spotlight-live', mode === 'cockpit');
-    workspaceSpotlightEl.classList.toggle('workspace-spotlight-negotiation', mode === 'session' || mode === 'channel');
+  if (!peerCapabilities) {
+    return { title: 'Connected. Checking compatibility…', detail: 'Making sure both devices speak the same version of the transfer protocol.' };
+  }
+  if (!capabilitiesCompatible) {
+    return {
+      title: 'These two devices cannot talk to each other yet',
+      detail: `${compatibilityReason || 'The protocol versions do not match'}. Reload the page on both devices so they run the same version.`,
+    };
   }
 
-  const phaseNodes = [
-    [phaseNodeOnboardingEl, mode === 'onboarding', mode !== 'onboarding'],
-    [phaseNodeSessionEl, mode === 'session', mode === 'channel' || mode === 'cockpit'],
-    [phaseNodeChannelEl, mode === 'channel', mode === 'cockpit'],
-    [phaseNodeCockpitEl, mode === 'cockpit', false],
+  if (security.key === 'needed') {
+    return {
+      title: 'Enter the passphrase',
+      detail: 'This room is protected by a passphrase. Type it into the Passphrase box below. It was sent to you with the invite, or separately by the person who created the room.',
+    };
+  }
+  if (security.key === 'peer-missing') {
+    return {
+      title: 'Waiting for the other device to enter the passphrase',
+      detail: 'Give them the passphrase shown below. Sending stays locked until both devices have the same one.',
+    };
+  }
+  if (security.key === 'mismatch') {
+    return {
+      title: 'The passphrases do not match',
+      detail: 'Check that both devices have exactly the same passphrase, including every dash. Sending stays locked until they match.',
+    };
+  }
+  if (security.key === 'checking') {
+    return { title: 'Connected. Checking the passphrase…', detail: 'Proving that both devices hold the same passphrase before anything is sent.' };
+  }
+
+  if (hasLiveTransfers()) {
+    return {
+      title: 'Transferring…',
+      detail: 'Keep this tab open on both devices until every file shows as delivered. An interrupted file has to be sent again from the start.',
+    };
+  }
+
+  if (g && g.enabled) {
+    return {
+      title: staged === 1 ? 'Ready to send 1 file' : `Ready to send ${staged} files`,
+      detail: 'Press Send. The files go straight to the other device.',
+    };
+  }
+
+  if (staged > 0 && !peerReady) {
+    return {
+      title: 'Waiting for the other device',
+      detail: 'They need to choose what to do with incoming files, in the Receive box on their screen. Send unlocks as soon as they do.',
+    };
+  }
+
+  if (peerReady) {
+    return {
+      title: sessionFinishedTransfers > 0 ? 'Done. Send more, or leave the room' : 'The other device is ready',
+      detail: 'Choose the files you want to send, then press Send.',
+    };
+  }
+
+  if (localReady) {
+    return {
+      title: sessionFinishedTransfers > 0 ? 'Done. Ready for more' : 'Ready to receive',
+      detail: 'Waiting for the other device to send. Files appear under Transfers as they arrive.',
+    };
+  }
+
+  return {
+    title: 'Connected. Who is sending?',
+    detail: 'To receive, choose what happens to incoming files in the Receive box. To send, choose files in the Send box; the other device then picks where they go.',
+  };
+}
+
+function setStepState(el, { done = false, active = false } = {}) {
+  if (!el) return;
+  el.classList.toggle('is-done', !!done);
+  el.classList.toggle('is-active', !done && !!active);
+  if (!done && active) el.setAttribute('aria-current', 'step');
+  else el.removeAttribute('aria-current');
+}
+
+function setChip(el, text, tone = '') {
+  if (!el) return;
+  el.textContent = text || '';
+  if (tone) el.dataset.tone = tone;
+  else delete el.dataset.tone;
+}
+
+function renderExperience(gate) {
+  const g = gate || getSendGateState();
+  const signalingOpen = !!(ws && ws.readyState === WebSocket.OPEN);
+  const inRoom = !!activeRoomId;
+  const security = getSecurityState();
+  const verified = isSessionVerified(security);
+  const guide = getGuide(g, security);
+
+  // Guide
+  if (guideTitleEl && guideTitleEl.textContent !== guide.title) guideTitleEl.textContent = guide.title;
+  if (guideDetailEl && guideDetailEl.textContent !== guide.detail) guideDetailEl.textContent = guide.detail;
+
+  // Stepper
+  const steps = [
+    [stepRoomEl, inRoom],
+    [stepConnectEl, inRoom && transportOpen],
+    [stepVerifyEl, verified],
+    [stepTransferEl, verified && sessionFinishedTransfers > 0 && !hasLiveTransfers()],
   ];
-  for (let i = 0; i < phaseNodes.length; i++) {
-    const [node, active, complete] = phaseNodes[i];
-    if (!node) continue;
-    node.classList.toggle('phase-node-active', !!active);
-    node.classList.toggle('phase-node-complete', !!complete);
+  let activeIndex = steps.findIndex(([, done]) => !done);
+  if (activeIndex < 0) activeIndex = steps.length - 1;
+  for (let i = 0; i < steps.length; i++) {
+    setStepState(steps[i][0], { done: steps[i][1], active: i === activeIndex });
+  }
+
+  // Connection pill
+  let pillState = 'offline';
+  let pillLabel = 'Not connected';
+  let pillMeta = 'Start a room or join one';
+  if (inRoom && !transportOpen) {
+    pillState = 'waiting';
+    pillLabel = transport ? 'Connecting…' : (isInitiator ? 'Waiting for the other device' : 'Waiting for the host');
+    pillMeta = signalingOpen ? 'Room is open' : 'Reconnecting to the server…';
+  } else if (transportOpen && !verified) {
+    pillState = security.key === 'needed' || security.key === 'mismatch' ? 'trouble' : 'checking';
+    pillLabel = 'Connected';
+    pillMeta = security.key === 'needed' ? 'Passphrase needed' : 'Checking security…';
+  } else if (transportOpen) {
+    pillState = security.key === 'verified' ? 'secure' : 'open';
+    pillLabel = 'Connected directly';
+    pillMeta = security.key === 'verified' ? 'Encrypted with your passphrase' : 'No passphrase set';
+  }
+  if (connPillEl) connPillEl.dataset.state = pillState;
+  if (productSignalLabelEl) productSignalLabelEl.textContent = pillLabel;
+  if (productSignalMetaEl) productSignalMetaEl.textContent = pillMeta;
+
+  // Which cards are on screen
+  if (connectStageEl) connectStageEl.hidden = inRoom;
+  if (inviteCardEl) inviteCardEl.hidden = !(inRoom && !transportOpen && isInitiator);
+  if (securityCardEl) securityCardEl.hidden = !inRoom;
+  if (transferSection) transferSection.hidden = !transportOpen;
+
+  if (inviteChipEl) {
+    const label = transport ? 'Connecting…' : 'Waiting for them to join';
+    if (inviteChipEl.lastChild && inviteChipEl.lastChild.nodeType === 3) inviteChipEl.lastChild.nodeValue = label;
+  }
+  if (invitePassphraseNoteEl) {
+    const included = !!(includePassphraseLinkInput && includePassphraseLinkInput.checked);
+    invitePassphraseNoteEl.textContent = included
+      ? 'Anyone who gets this link can join and decrypt. Send it only through a channel you trust.'
+      : 'Without it, the other device is asked for the passphrase below. Sending the link and the passphrase through two different apps is the safest option.';
+  }
+
+  // Encryption card
+  setChip(securityChipEl, security.label, security.tone);
+  if (securityCardEl) {
+    const attention = security.key === 'needed' || security.key === 'mismatch';
+    if (attention) securityCardEl.dataset.attention = 'true';
+    else delete securityCardEl.dataset.attention;
+
+    // Bring the box to the person once, when it first becomes the blocker.
+    if (security.key === 'needed' && !securityPromptShown) {
+      securityPromptShown = true;
+      try {
+        if (passphraseInput && !IS_E2E) passphraseInput.focus({ preventScroll: false });
+      } catch {}
+    }
+    if (security.key !== 'needed') securityPromptShown = false;
+  }
+  if (securityCopyEl) {
+    let copy = 'Files are encrypted on this device with this passphrase before they leave it. Both devices need the same one.';
+    if (security.key === 'needed') copy = 'The other device encrypts with a passphrase. Enter the same one here to unlock the transfer.';
+    else if (security.key === 'plain' || security.key === 'off') copy = 'No passphrase is set. Files still travel over WebRTC’s built-in encryption, but a passphrase adds protection that does not depend on the server.';
+    else if (security.key === 'verified') copy = 'Both devices proved they hold the same passphrase. Every file is encrypted with it before it leaves this device.';
+    if (securityCopyEl.textContent !== copy) securityCopyEl.textContent = copy;
+  }
+
+  // Receive card
+  const receiveState = getReceiveDestinationState();
+  setChip(receiveChipEl, receiveState.ready ? 'Ready' : 'Not ready', receiveState.ready ? 'ok' : '');
+  if (pickReceiveFolderBtn) pickReceiveFolderBtn.setAttribute('aria-pressed', String(receiveState.ready && receiveState.mode === 'saved'));
+  if (readyDownloadBtn) readyDownloadBtn.setAttribute('aria-pressed', String(receiveState.ready && receiveState.mode === 'download'));
+  if (readyDiscardBtn) readyDiscardBtn.setAttribute('aria-pressed', String(receiveState.ready && receiveState.mode === 'discard'));
+  if (readyDownloadCopyEl) {
+    const copy = `Works in every browser. Files are held in memory until complete, up to ${formatBytes(downloadBudget.limitBytes)} at a time.`;
+    if (readyDownloadCopyEl.textContent !== copy) readyDownloadCopyEl.textContent = copy;
+  }
+  if (receiveCopyEl) {
+    const pf = getPreflightState();
+    const copy = pf.folderSaveCapable
+      ? 'Choose what happens to files sent to this device. The other device can only start sending after you choose.'
+      : 'Choose what happens to files sent to this device. This browser cannot write straight into a folder, so files are downloaded when they finish.';
+    if (receiveCopyEl.textContent !== copy) receiveCopyEl.textContent = copy;
+  }
+
+  // Send card
+  const staged = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
+  if (g && g.enabled) setChip(sendChipEl, 'Ready', 'ok');
+  else if (verified && peerReady) setChip(sendChipEl, 'Choose files', '');
+  else setChip(sendChipEl, 'Locked', 'wait');
+  if (sendFileBtn) {
+    const label = staged > 1 ? `Send ${staged} files` : (staged === 1 ? 'Send 1 file' : 'Send');
+    if (sendFileBtn.textContent !== label) sendFileBtn.textContent = label;
   }
 
   if (E2E_STATE) {
-    E2E_STATE.productMode = mode;
-    E2E_STATE.workspaceTitle = title;
-    E2E_STATE.workspaceBadge = badge;
+    E2E_STATE.guideTitle = guide.title;
+    E2E_STATE.securityState = security.key;
   }
 }
 
@@ -3052,10 +3058,11 @@ function renderStateStrip(gate) {
   renderFlowGuide(g);
   renderQuickSummary(g);
   renderTransferBay(g);
-  renderLaunchpad(g);
+  renderLaunchpad();
   renderRoleOnboardingHint(g);
   renderPreflight();
   syncReceiveDestinationUI();
+  renderExperience(g);
 }
 
 function updateSendButton() {
@@ -3110,26 +3117,28 @@ function getReceiveFolderName() {
   return sanitizeFileName(raw) || raw || 'selected-folder';
 }
 
-function canPromptOpenReceiveFolder() {
-  return !!(
-    receiveDirHandle
-    && typeof window.showDirectoryPicker === 'function'
-    && window.isSecureContext
-  );
-}
-
 function getReceiveDestinationState() {
   const folderName = getReceiveFolderName();
-  const mode = folderName ? 'saved' : 'discard';
   const ready = !!localReady;
 
-  if (mode === 'saved') {
+  if (folderName) {
     const shortLabel = ready ? `Save: ${folderName} (ready)` : `Save: ${folderName}`;
     const fullLabel = ready
       ? `save to folder "${folderName}" (ready)`
       : `save to folder "${folderName}" (not ready)`;
     const copyLabel = `Save destination: ${folderName}`;
-    return { mode, ready, folderName, shortLabel, fullLabel, copyLabel };
+    return { mode: 'saved', ready, folderName, shortLabel, fullLabel, copyLabel };
+  }
+
+  if (receiveSinkMode === 'download') {
+    return {
+      mode: 'download',
+      ready,
+      folderName: '',
+      shortLabel: ready ? 'Download mode (ready)' : 'Download mode',
+      fullLabel: ready ? 'download when finished (ready)' : 'download when finished (not ready)',
+      copyLabel: 'Download mode',
+    };
   }
 
   return {
@@ -3150,6 +3159,10 @@ function buildReceiveDestinationPath(fileName = '') {
     if (!safeFileName) return state.folderName || 'selected-folder';
     return `${state.folderName || 'selected-folder'}/${safeFileName}`;
   }
+  if (state.mode === 'download') {
+    if (!safeFileName) return 'browser download';
+    return `browser download (${safeFileName})`;
+  }
   if (!safeFileName) return 'discard mode';
   return `discarded (${safeFileName})`;
 }
@@ -3162,53 +3175,26 @@ function syncReceiveDestinationUI() {
   }
 
   if (receiveDestinationStateEl) {
-    receiveDestinationStateEl.textContent = `Destination: ${state.fullLabel}`;
+    let text = 'Not ready to receive yet.';
+    if (state.ready && state.mode === 'saved') {
+      text = `Ready. Incoming files are saved into “${state.folderName || 'the chosen folder'}”.`;
+    } else if (state.ready && state.mode === 'download') {
+      text = 'Ready. Incoming files download to this device when they finish.';
+    } else if (state.ready) {
+      text = 'Ready in test mode. Incoming files are checked, then discarded.';
+    }
+    receiveDestinationStateEl.textContent = text;
+    receiveDestinationStateEl.classList.toggle('is-ok', !!state.ready);
     receiveDestinationStateEl.classList.toggle('receive-destination-ready', state.mode === 'saved');
     receiveDestinationStateEl.classList.toggle('receive-destination-discard', state.mode === 'discard');
   }
 
-  if (copyReceiveDestinationBtn) {
-    copyReceiveDestinationBtn.disabled = false;
-  }
-
-  const canOpen = canPromptOpenReceiveFolder();
-  if (openReceiveFolderBtn) {
-    openReceiveFolderBtn.disabled = !canOpen;
-    openReceiveFolderBtn.title = canOpen
-      ? 'Opens the folder picker at current receive destination when supported'
-      : 'Open folder is unavailable in this browser/session';
-  }
-
-  renderTransferActionDeck();
-
   if (E2E_STATE) {
     E2E_STATE.receiveDestinationMode = state.mode;
     E2E_STATE.receiveDestinationLabel = state.fullLabel;
-    E2E_STATE.receiveDestinationPath = state.mode === 'saved' ? (state.folderName || 'selected-folder') : 'discard mode';
-    E2E_STATE.canOpenReceiveFolder = canOpen;
-  }
-}
-
-function getReceiveDestinationCopyText(fileName = '') {
-  const state = getReceiveDestinationState();
-  const safePath = sanitizeRelativeTransferPath(fileName);
-  const safeFileName = safePath || (typeof fileName === 'string' ? fileName.trim() : '');
-  if (safeFileName) {
-    if (state.mode === 'saved') return `Saved destination: ${buildReceiveDestinationPath(safeFileName)}`;
-    return `Discarded transfer: ${safeFileName}`;
-  }
-  return state.copyLabel;
-}
-
-async function openReceiveFolderAtCurrentDestination() {
-  if (!canPromptOpenReceiveFolder()) return false;
-  try {
-    const options = { mode: 'readwrite' };
-    if (receiveDirHandle) options.startIn = receiveDirHandle;
-    await window.showDirectoryPicker(options);
-    return true;
-  } catch {
-    return false;
+    E2E_STATE.receiveDestinationPath = state.mode === 'saved'
+      ? (state.folderName || 'selected-folder')
+      : (state.mode === 'download' ? 'browser download' : 'discard mode');
   }
 }
 
@@ -3222,30 +3208,24 @@ async function existsInDirectory(dirHandle, name) {
 }
 
 async function getUniqueReceiveFileHandle(dirHandle, proposedName, transferHexId) {
-  let fileName = sanitizeFileName(proposedName) || `ephera-${transferHexId}.bin`;
-  if (await existsInDirectory(dirHandle, fileName)) {
-    const dot = fileName.lastIndexOf('.');
-    const base = dot > 0 ? fileName.slice(0, dot) : fileName;
-    const ext = dot > 0 ? fileName.slice(dot) : '';
-    const short = String(transferHexId || '').slice(0, 8) || 'transfer';
+  const short = String(transferHexId || '').slice(0, 8) || 'transfer';
+  const wanted = sanitizeFileName(proposedName) || `ephera-${transferHexId}.bin`;
 
-    let candidate = sanitizeFileName(`${base} (${short})${ext}`) || `ephera-${short}.bin`;
-    if (await existsInDirectory(dirHandle, candidate)) {
-      for (let i = 2; i <= 50; i++) {
-        // eslint-disable-next-line no-await-in-loop
-        const next = sanitizeFileName(`${base} (${short}-${i})${ext}`) || `ephera-${short}-${i}.bin`;
-        // eslint-disable-next-line no-await-in-loop
-        if (!(await existsInDirectory(dirHandle, next))) {
-          candidate = next;
-          break;
-        }
-      }
-    }
-    fileName = candidate;
+  // The suffix is fitted into the name, not appended to it: a name already at the length
+  // limit would otherwise lose the suffix again and collide with the file it must not touch.
+  const candidates = [wanted, fitFileName(wanted, ` (${short})`)];
+  for (let i = 2; i <= 50; i++) candidates.push(fitFileName(wanted, ` (${short}-${i})`));
+
+  for (const fileName of candidates) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await existsInDirectory(dirHandle, fileName)) continue;
+    // eslint-disable-next-line no-await-in-loop
+    const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+    return { fileHandle, fileName };
   }
 
-  const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
-  return { fileHandle, fileName };
+  // Never fall back to a name that exists: that would overwrite somebody's file.
+  throw new Error('No free file name in the receive folder');
 }
 
 async function resolveReceiveWriteTarget(rootDirHandle, transferHexId, { relativePath = '', fallbackName = '' } = {}) {
@@ -3273,7 +3253,26 @@ async function resolveReceiveWriteTarget(rootDirHandle, transferHexId, { relativ
 
   const { fileHandle, fileName } = await getUniqueReceiveFileHandle(dirHandle, targetName, transferHexId);
   const savedRelativePath = parentPath ? `${parentPath}/${fileName}` : fileName;
-  return { fileHandle, fileName, savedRelativePath };
+  return { fileHandle, fileName, savedRelativePath, dirHandle };
+}
+
+// "Is this name free?" and "create it" are two steps. Incoming files resolve their targets
+// one at a time, so two files with the same name arriving together cannot both find the
+// name free and then write into one file.
+let receiveTargetTail = Promise.resolve();
+
+function resolveReceiveWriteTargetExclusive(rootDirHandle, transferHexId, options) {
+  const run = receiveTargetTail.then(() => resolveReceiveWriteTarget(rootDirHandle, transferHexId, options));
+  receiveTargetTail = run.then(() => {}, () => {});
+  return run;
+}
+
+// A transfer that fails leaves the empty file it created; take it away again.
+async function removeUnfinishedReceiveFile(target) {
+  if (!target || !target.dirHandle || !target.fileName) return;
+  try {
+    if (typeof target.dirHandle.removeEntry === 'function') await target.dirHandle.removeEntry(target.fileName);
+  } catch {}
 }
 
 function addTransferRow({ direction, title }) {
@@ -3286,25 +3285,54 @@ function addTransferRow({ direction, title }) {
   const dir = document.createElement('span');
   dir.className = `transfer-dir transfer-dir-${direction}`;
   dir.textContent = direction === 'out' ? 'OUT' : 'IN';
+  dir.title = direction === 'out' ? 'Sent from this device' : 'Received on this device';
 
   const name = document.createElement('span');
   name.className = 'transfer-title';
   name.textContent = title;
 
+  const actions = document.createElement('div');
+  actions.className = 'transfer-actions';
+
   let onCancel = null;
   const cancelBtn = document.createElement('button');
   cancelBtn.type = 'button';
-  cancelBtn.className = 'transfer-cancel';
+  cancelBtn.className = 'btn transfer-cancel';
   cancelBtn.textContent = 'Cancel';
   cancelBtn.hidden = true;
   cancelBtn.disabled = true;
   cancelBtn.onclick = () => {
     if (onCancel) onCancel();
   };
+  actions.appendChild(cancelBtn);
+
+  // Extra per-row actions (for example "Save again" in download mode).
+  let extraButtons = [];
+  const setActions = (list) => {
+    for (const btn of extraButtons) {
+      try { btn.remove(); } catch {}
+    }
+    extraButtons = [];
+    const items = Array.isArray(list) ? list : [];
+    for (const item of items) {
+      if (!item || typeof item.onClick !== 'function') continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = item.primary ? 'btn btn-primary transfer-action' : 'btn transfer-action';
+      btn.textContent = String(item.label || 'Action');
+      if (item.title) {
+        btn.title = String(item.title);
+        btn.setAttribute('aria-label', String(item.title));
+      }
+      btn.onclick = () => item.onClick();
+      actions.appendChild(btn);
+      extraButtons.push(btn);
+    }
+  };
 
   head.appendChild(dir);
   head.appendChild(name);
-  head.appendChild(cancelBtn);
+  head.appendChild(actions);
 
   const meta = document.createElement('div');
   meta.className = 'transfer-meta';
@@ -3331,6 +3359,9 @@ function addTransferRow({ direction, title }) {
   const progress = document.createElement('div');
   progress.className = 'transfer-progress';
   progress.hidden = true;
+  progress.setAttribute('role', 'progressbar');
+  progress.setAttribute('aria-valuemin', '0');
+  progress.setAttribute('aria-valuemax', '100');
 
   const progressFill = document.createElement('div');
   progressFill.className = 'transfer-progress-fill';
@@ -3345,10 +3376,31 @@ function addTransferRow({ direction, title }) {
 
   transfersEl.appendChild(row);
 
+  // Byte counters tick once per 64 KiB chunk; painting each tick is wasted work.
+  let pendingBytes = null;
+  let bytesFrame = 0;
+  const flushBytes = () => {
+    bytesFrame = 0;
+    if (pendingBytes === null) return;
+    bytes.textContent = formatBytes(pendingBytes);
+    pendingBytes = null;
+  };
+
   return {
-    setTitle: (t) => { name.textContent = t; },
+    setTitle: (t) => {
+      name.textContent = t;
+      progress.setAttribute('aria-label', `Progress of ${t}`);
+    },
     setStatus: (t) => { status.textContent = t; },
-    setBytes: (n) => { bytes.textContent = formatBytes(n); },
+    setBytes: (n) => {
+      pendingBytes = n;
+      if (bytesFrame) return;
+      if (typeof requestAnimationFrame === 'function' && document.visibilityState === 'visible') {
+        bytesFrame = requestAnimationFrame(flushBytes);
+      } else {
+        flushBytes();
+      }
+    },
     setSpeed: (bps) => { speed.textContent = bps ? String(bps) : ''; },
     setProgress: (pct) => {
       const p = Number(pct);
@@ -3359,6 +3411,7 @@ function addTransferRow({ direction, title }) {
       }
       const v = Math.max(0, Math.min(100, Math.floor(p)));
       progress.hidden = false;
+      progress.setAttribute('aria-valuenow', String(v));
       progressFill.style.width = `${v}%`;
     },
     setCancel: (fn, { label = 'Cancel' } = {}) => {
@@ -3367,6 +3420,7 @@ function addTransferRow({ direction, title }) {
       cancelBtn.hidden = !onCancel;
       cancelBtn.disabled = !onCancel;
     },
+    setActions,
     setOutcome: (text, { ok = false, warn = false } = {}) => {
       const t = typeof text === 'string' ? text.trim() : '';
       outcome.classList.remove('transfer-outcome-ok', 'transfer-outcome-warn');
@@ -3387,6 +3441,83 @@ function addTransferRow({ direction, title }) {
   };
 }
 
+/* ---------- Download mode (Stage 23) ---------- */
+
+function triggerBrowserDownload(url, fileName) {
+  let link = null;
+  try {
+    link = document.createElement('a');
+    link.href = url;
+    link.download = fileName || 'ephera-download.bin';
+    link.rel = 'noopener';
+    link.hidden = true;
+    document.body.appendChild(link);
+    link.click();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try { if (link) link.remove(); } catch {}
+  }
+}
+
+/**
+ * Hand a finished in-memory file to the browser as a download, and keep it
+ * available on the row until the person removes it or the session ends.
+ */
+function offerHeldDownload(row, held, fileName) {
+  let url = null;
+  try {
+    url = URL.createObjectURL(held.blob);
+  } catch {
+    held.release();
+    return null;
+  }
+
+  const entry = {
+    url,
+    released: false,
+    release() {
+      if (entry.released) return;
+      entry.released = true;
+      try { URL.revokeObjectURL(url); } catch {}
+      held.release();
+      heldDownloads.delete(entry);
+    },
+  };
+  heldDownloads.add(entry);
+
+  row.setActions([
+    {
+      label: 'Save again',
+      onClick: () => {
+        if (!entry.released) triggerBrowserDownload(url, fileName);
+      },
+    },
+    {
+      label: 'Remove',
+      title: 'Remove this file from the tab’s memory',
+      onClick: () => {
+        entry.release();
+        row.setActions([]);
+        row.setOutcome('Removed from this tab’s memory. The copy in your downloads is yours to keep.');
+      },
+    },
+  ]);
+
+  triggerBrowserDownload(url, fileName);
+  if (E2E_STATE) E2E_STATE.downloadsOffered = (E2E_STATE.downloadsOffered || 0) + 1;
+  return entry;
+}
+
+function releaseHeldDownloads() {
+  for (const entry of Array.from(heldDownloads)) {
+    try { entry.release(); } catch {}
+  }
+  heldDownloads.clear();
+  downloadBudget.reset();
+}
+
 function formatBytes(n) {
   const v = Number(n);
   if (!Number.isFinite(v) || v <= 0) return '0 B';
@@ -3401,28 +3532,73 @@ function formatBytes(n) {
   return `${s} ${units[i]}`;
 }
 
+// A name has to fit every file system it may land on: 255 bytes is the usual limit per
+// name, and the limit is in UTF-8 bytes on most of them, so both lengths are bounded.
+const MAX_FILE_NAME_UNITS = 120;
+const MAX_FILE_NAME_UTF8_BYTES = 200;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+function utf8ByteLength(text) {
+  let bytes = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    bytes += cp < 0x80 ? 1 : (cp < 0x800 ? 2 : (cp < 0x10000 ? 3 : 4));
+  }
+  return bytes;
+}
+
+// Longest prefix of whole characters that fits both budgets.
+function clipText(text, maxUnits, maxUtf8Bytes) {
+  let out = '';
+  let bytes = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    const size = cp < 0x80 ? 1 : (cp < 0x800 ? 2 : (cp < 0x10000 ? 3 : 4));
+    if (out.length + ch.length > maxUnits || bytes + size > maxUtf8Bytes) break;
+    out += ch;
+    bytes += size;
+  }
+  return out;
+}
+
+/**
+ * Shorten `name` to a length every file system accepts. The extension is kept, and
+ * `suffix` (what makes a name unique) goes in front of it, so neither is ever the part
+ * that gets cut off.
+ */
+function fitFileName(name, suffix = '') {
+  const dot = name.lastIndexOf('.');
+  const hasExt = dot > 0 && dot < name.length - 1 && (name.length - dot) <= 16;
+  const ext = hasExt ? name.slice(dot) : '';
+  const base = hasExt ? name.slice(0, dot) : name;
+  const tail = `${suffix}${ext}`;
+  const head = clipText(
+    base,
+    Math.max(1, MAX_FILE_NAME_UNITS - tail.length),
+    Math.max(1, MAX_FILE_NAME_UTF8_BYTES - utf8ByteLength(tail))
+  );
+  return `${head}${tail}`;
+}
+
 function sanitizeFileName(value) {
   if (typeof value !== 'string') return null;
   let s = value.trim();
   if (!s) return null;
 
-  // Remove any path semantics. DirectoryHandle APIs should reject these,
-  // but sanitize anyway to keep behavior deterministic.
+  // No path semantics and no control characters. The characters Windows and removable
+  // media refuse are replaced as well, so a file can be saved on any device and copied
+  // anywhere afterwards.
   s = s.replace(/[\\/]/g, '_');
   s = s.replace(/[\u0000-\u001f\u007f]/g, '_');
+  s = s.replace(/[<>:"|?*]/g, '_');
   s = s.replace(/[. ]+$/g, '');
 
   if (!s || s === '.' || s === '..') return null;
+  if (WINDOWS_RESERVED_NAME_RE.test(s)) s = `_${s}`;
 
-  const MAX = 120;
-  if (s.length > MAX) {
-    const dot = s.lastIndexOf('.');
-    if (dot > 0 && dot < s.length - 1 && s.length - dot <= 16) {
-      const ext = s.slice(dot);
-      s = s.slice(0, Math.max(1, MAX - ext.length)) + ext;
-    } else {
-      s = s.slice(0, MAX);
-    }
+  if (s.length > MAX_FILE_NAME_UNITS || utf8ByteLength(s) > MAX_FILE_NAME_UTF8_BYTES) {
+    s = fitFileName(s).replace(/[. ]+$/g, '');
+    if (!s) return null;
   }
 
   return s;
@@ -3489,8 +3665,8 @@ function buildOutboundBatchTitle(entries, source) {
     if (count <= 1) return `Folder send · ${getOutboundEntryDisplayName(list[0])}`;
     return `Folder batch · ${root}`;
   }
-  if (count <= 1) return `Direct send · ${getOutboundEntryDisplayName(list[0])}`;
-  return `File batch · ${count} payloads`;
+  if (count <= 1) return `Sent · ${getOutboundEntryDisplayName(list[0])}`;
+  return `Sent · ${count} files`;
 }
 
 function buildOutboundEntriesFromInput(fileList, { preferRelativePath = false } = {}) {
@@ -3545,38 +3721,17 @@ function renderSendDropzone(gate) {
   const live = !!activeRoomId;
 
   let title = folderUploadCapable ? 'Drop files or folders here' : 'Drop files here';
-  let hint = folderUploadCapable
-    ? 'Stage payloads directly in the transfer bay. You can drop before the room fully unlocks; Send still stays gated until the session is ready.'
-    : 'Stage files directly in the transfer bay. Send still stays gated until the session is ready.';
+  let hint = 'or tap to choose files';
 
   if (dragging) {
-    title = 'Release to stage payloads';
-    hint = folderUploadCapable
-      ? 'Ephera will import dropped files immediately. File hierarchy is preserved when the browser exposes directory structure.'
-      : 'Ephera will import dropped files immediately.';
+    title = 'Release to add';
+    hint = folderUploadCapable ? 'Folders keep their layout.' : 'Files are added to the list.';
   } else if (staged && source === 'folder') {
-    title = `${count} folder payload${count === 1 ? '' : 's'} staged`;
-    hint = ready
-      ? 'Hierarchy-preserving payloads are armed. Press Send to stream them directly to the peer.'
-      : 'Hierarchy-preserving payloads are staged. Send will unlock when room, P2P, peer-ready, and crypto gates are clear.';
+    title = `${count} file${count === 1 ? '' : 's'} from a folder`;
+    hint = 'Drop or choose again to replace the selection.';
   } else if (staged) {
-    title = `${count} file payload${count === 1 ? '' : 's'} staged`;
-    hint = ready
-      ? 'Payloads are armed. Press Send to stream them directly to the peer.'
-      : 'Payloads are staged. Send will unlock when room, P2P, peer-ready, and crypto gates are clear.';
-  } else if (ready) {
-    title = folderUploadCapable ? 'Drop files or folders here' : 'Drop files here';
-    hint = folderUploadCapable
-      ? 'Session is live. Drop payloads directly into the bay or use the pickers below, then press Send.'
-      : 'Session is live. Drop files into the bay or use Choose Files, then press Send.';
-  } else if (live && transportOpen && !peerReady) {
-    title = 'Stage payloads while peer arms receive mode';
-    hint = 'You can queue files now. Send stays blocked until the receiver chooses folder-save or discard mode.';
-  } else if (live) {
-    title = 'Stage payloads while the session negotiates';
-    hint = folderUploadCapable
-      ? 'You can stage files or folders early. Ephera will still enforce P2P, peer-ready, and crypto verification before send.'
-      : 'You can stage files early. Ephera will still enforce P2P, peer-ready, and crypto verification before send.';
+    title = `${count} file${count === 1 ? '' : 's'} chosen`;
+    hint = 'Drop or choose again to replace the selection.';
   }
 
   if (sendDropzoneTitleEl) sendDropzoneTitleEl.textContent = title;
@@ -3586,24 +3741,29 @@ function renderSendDropzone(gate) {
   sendDropzoneEl.classList.toggle('send-dropzone-ready', ready);
   sendDropzoneEl.classList.toggle('send-dropzone-staged', staged);
   sendDropzoneEl.classList.toggle('send-dropzone-drag', dragging);
-  sendDropzoneEl.title = hint;
 }
 
 function syncOutboundSelectionSummary() {
   if (!sendSelectionSummaryEl) return;
   const count = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
 
+  const totalBytes = pendingOutboundEntries.reduce((sum, entry) => {
+    const size = Number(entry && entry.file && entry.file.size);
+    return sum + (Number.isFinite(size) && size > 0 ? size : 0);
+  }, 0);
+  const sizeText = totalBytes > 0 ? ` (${formatBytes(totalBytes)})` : '';
+
   if (count < 1) {
-    sendSelectionSummaryEl.textContent = 'No payload selected.';
+    sendSelectionSummaryEl.textContent = 'No files chosen yet.';
   } else if (pendingOutboundSource === 'folder') {
     const first = pendingOutboundEntries[0];
     const safePath = sanitizeRelativeTransferPath(first && first.relativePath);
     const root = safePath ? safePath.split('/')[0] : 'folder';
-    sendSelectionSummaryEl.textContent = `Folder batch selected: ${count} file(s) from ${root}.`;
+    sendSelectionSummaryEl.textContent = `Folder “${root}” ready: ${count} file${count === 1 ? '' : 's'}${sizeText}. The folder layout is kept.`;
   } else if (count === 1) {
-    sendSelectionSummaryEl.textContent = `Payload selected: ${getOutboundEntryDisplayName(pendingOutboundEntries[0])}.`;
+    sendSelectionSummaryEl.textContent = `1 file ready: ${getOutboundEntryDisplayName(pendingOutboundEntries[0])}${sizeText}.`;
   } else {
-    sendSelectionSummaryEl.textContent = `Payload batch selected: ${count} file(s).`;
+    sendSelectionSummaryEl.textContent = `${count} files ready to send${sizeText}.`;
   }
 }
 
@@ -3721,38 +3881,63 @@ async function buildOutboundEntriesFromDataTransfer(dataTransfer) {
   const files = dataTransfer ? Array.from(dataTransfer.files || []) : [];
   const fileItems = items.filter((item) => item && item.kind === 'file');
 
-  if (fileItems.length > 0) {
-    if (typeof fileItems[0].getAsFileSystemHandle === 'function') {
-      const out = [];
-      for (let i = 0; i < fileItems.length; i++) {
-        let handle = null;
-        try {
-          // eslint-disable-next-line no-await-in-loop
-          handle = await fileItems[i].getAsFileSystemHandle();
-        } catch {}
-        if (!handle) continue;
-        // eslint-disable-next-line no-await-in-loop
-        const nested = await collectOutboundEntriesFromHandle(handle);
-        if (nested.length > 0) out.push(...nested);
+  // A drop can only be read while its event is being dispatched. Everything is asked
+  // for here, before the first await. Asking item by item further down would find every
+  // item after the first one already empty, and only one dropped file would be staged.
+  const pendingHandles = [];
+  const webkitEntries = [];
+  for (const item of fileItems) {
+    if (typeof item.getAsFileSystemHandle === 'function') {
+      try {
+        pendingHandles.push(item.getAsFileSystemHandle());
+      } catch {
+        pendingHandles.push(null);
       }
-      if (out.length > 0) return out;
     }
-
-    if (typeof fileItems[0].webkitGetAsEntry === 'function') {
-      const out = [];
-      for (let i = 0; i < fileItems.length; i++) {
-        let entry = null;
-        try { entry = fileItems[i].webkitGetAsEntry(); } catch {}
-        if (!entry) continue;
-        // eslint-disable-next-line no-await-in-loop
-        const nested = await collectOutboundEntriesFromWebkitEntry(entry);
-        if (nested.length > 0) out.push(...nested);
+    if (typeof item.webkitGetAsEntry === 'function') {
+      try {
+        webkitEntries.push(item.webkitGetAsEntry());
+      } catch {
+        webkitEntries.push(null);
       }
-      if (out.length > 0) return out;
     }
   }
 
-  return buildOutboundEntriesFromInput(files, { preferRelativePath: false });
+  const fromHandles = [];
+  let handlesComplete = pendingHandles.length > 0;
+  for (const pending of pendingHandles) {
+    let handle = null;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      handle = await pending;
+    } catch {}
+    if (!handle) {
+      handlesComplete = false;
+      continue;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const nested = await collectOutboundEntriesFromHandle(handle);
+    if (nested.length > 0) fromHandles.push(...nested);
+  }
+  if (handlesComplete && fromHandles.length > 0) return fromHandles;
+
+  const fromEntries = [];
+  let entriesComplete = webkitEntries.length > 0;
+  for (const entry of webkitEntries) {
+    if (!entry) {
+      entriesComplete = false;
+      continue;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const nested = await collectOutboundEntriesFromWebkitEntry(entry);
+    if (nested.length > 0) fromEntries.push(...nested);
+  }
+  if (entriesComplete && fromEntries.length > 0) return fromEntries;
+
+  // Neither way read every item. Use whichever found the most, so nothing that could
+  // be read is left behind.
+  const fromFiles = buildOutboundEntriesFromInput(files, { preferRelativePath: false });
+  return [fromHandles, fromEntries, fromFiles].reduce((best, list) => (list.length > best.length ? list : best), []);
 }
 
 function hexId(u8) {
@@ -3764,8 +3949,106 @@ function hexId(u8) {
 }
 
 const META_FLAG_ENCRYPTED = 0x01;
+// A reserved-domain META frame with this flag (and not the encrypted one) is a greeting:
+// its payload is the sender's link nonce. Older builds ignore unencrypted frames there.
+const META_FLAG_HELLO = 0x02;
 const MAX_RECEIPT_PLAINTEXT_BYTES = 1024;
+
+/* ---------- Link binding (Stage 25) ----------
+ *
+ * Every connection gets two fresh nonces, one from each device, exchanged in the clear
+ * as the first frames on the data channel. All passphrase keys are derived from them
+ * (see crypto.js), so a key belongs to one connection and one direction: a frame echoed
+ * back to its author, or recorded on an earlier connection, cannot be opened.
+ */
+let localLinkNonce = null;
+let peerLinkNonce = null;
+let linkSecretCache = null;
+
+function resetLinkBinding() {
+  localLinkNonce = null;
+  peerLinkNonce = null;
+  linkSecretCache = null;
+}
+
+// The slow derivation happens once per connection and passphrase; transfers reuse it.
+function getLinkSecret(passphrase) {
+  const local = localLinkNonce;
+  const peer = peerLinkNonce;
+  if (!passphrase || !local || !peer) {
+    return Promise.reject(new Error('The secure link is not established yet'));
+  }
+
+  const cached = linkSecretCache;
+  if (cached && cached.passphrase === passphrase && cached.local === local && cached.peer === peer) {
+    return cached.promise;
+  }
+
+  const promise = deriveLinkSecret(passphrase, local, peer);
+  linkSecretCache = { passphrase, local, peer, promise };
+  promise.catch(() => {
+    if (linkSecretCache && linkSecretCache.promise === promise) linkSecretCache = null;
+  });
+  return promise;
+}
+
+// Key for something this device encrypts first (a file it sends, its passphrase proof).
+async function deriveOutboundKey(passphrase, transferId) {
+  const local = localLinkNonce;
+  const peer = peerLinkNonce;
+  const secret = await getLinkSecret(passphrase);
+  return deriveTransferKey(secret, local, peer, transferId);
+}
+
+// Key for something the other device encrypted first.
+async function deriveInboundKey(passphrase, transferId) {
+  const local = localLinkNonce;
+  const peer = peerLinkNonce;
+  const secret = await getLinkSecret(passphrase);
+  return deriveTransferKey(secret, peer, local, transferId);
+}
+
+function sendLinkHello() {
+  if (!transport || !transportOpen || !localLinkNonce) return;
+  const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_HELLO, localLinkNonce);
+  if (!frame) return;
+  transport.send(frame).catch(() => {});
+}
+
+function handleInboundLinkHello(payload) {
+  if (!(payload instanceof Uint8Array) || payload.byteLength !== LINK_NONCE_BYTES) return;
+  if (!localLinkNonce) return;
+  // Our own greeting coming back is not a peer.
+  if (sameBytes(payload, localLinkNonce)) return;
+  // The first greeting stands for the life of the connection.
+  if (peerLinkNonce) return;
+
+  peerLinkNonce = payload.slice();
+  linkSecretCache = null;
+  if (E2E_STATE) E2E_STATE.linkBound = true;
+  maybeSendPassphraseHandshake('link established', { force: true }).catch(() => {});
+  ensurePassphraseHandshakeLoop();
+}
 const RECEIPT_TIMEOUT_MS = 120 * 1000;
+
+// Stage 22 flow control. The sender keeps at most FLOW_WINDOW_CHUNKS chunks
+// (~3 MiB) unacknowledged, which stays below the receiver's 4 MiB bounded
+// queue, so a slow receiver slows the sender down instead of overflowing.
+const FLOW_WINDOW_CHUNKS = 48;
+const FLOW_ACK_EVERY_CHUNKS = 8;
+const ACK_FRAME_BYTES = 13;
+
+function peerSupportsFlowControl() {
+  return peerSupportsFeature(peerCapabilities, FEATURE_FLOW_CONTROL);
+}
+
+function sendFlowAck(transferId, consumedChunks) {
+  if (!transport || !transportOpen) return;
+  const frame = encodeAckFrame(transferId, consumedChunks);
+  if (!frame) return;
+  // Best-effort and never awaited: the receive loop must not stall on its own ACK.
+  transport.send(frame).catch(() => {});
+}
 
 // Control-only META frames (not associated with a TransferSession) MUST use
 // a transferId from a disjoint domain so they can never be routed as session META.
@@ -3773,6 +4056,23 @@ const RECEIPT_TIMEOUT_MS = 120 * 1000;
 const HANDSHAKE_DOMAIN_BIT = 0x80;
 const MAX_HANDSHAKE_PLAINTEXT_BYTES = 256;
 const HANDSHAKE_DEBOUNCE_MS = 1500;
+// A forced send (answering a peer, or the person just finished typing) still
+// respects a floor so nothing can make this side derive keys in a tight loop.
+const HANDSHAKE_FORCE_MIN_MS = 400;
+// While this side holds a passphrase but has no proof the peer does, keep
+// offering proof: the peer may still be typing theirs.
+const HANDSHAKE_RETRY_STEPS_MS = [1500, 2000, 3000, 4000, 5000];
+const HANDSHAKE_TYPING_SETTLE_MS = 600;
+// Each inbound handshake costs a PBKDF2 derivation; never do more than this.
+const HANDSHAKE_INBOUND_MIN_MS = 300;
+// After this long without proof, tell the person the passphrases differ.
+const CRYPTO_CHECK_SLOW_MS = 6000;
+const CONNECT_SLOW_MS = 12000;
+
+let handshakeRetryTimer = null;
+let handshakeRetryStep = 0;
+let handshakeTypingTimer = null;
+let handshakeInboundAt = 0;
 
 function encodeAbortFrame(transferId) {
   if (!(transferId instanceof Uint8Array) || transferId.length !== 8) return null;
@@ -3814,11 +4114,83 @@ function sendPeerAbort(transferId) {
   transport.send(frame).catch(() => {});
 }
 
+function clearHandshakeTimers() {
+  if (handshakeRetryTimer) {
+    clearTimeout(handshakeRetryTimer);
+    handshakeRetryTimer = null;
+  }
+  if (handshakeTypingTimer) {
+    clearTimeout(handshakeTypingTimer);
+    handshakeTypingTimer = null;
+  }
+  if (cryptoCheckTimer) {
+    clearTimeout(cryptoCheckTimer);
+    cryptoCheckTimer = null;
+  }
+  handshakeRetryStep = 0;
+  cryptoCheckSlow = false;
+}
+
 function resetPassphraseVerification() {
   passphraseVerified = false;
   handshakeLastSentAt = 0;
   handshakeSending = false;
+  clearHandshakeTimers();
   if (E2E_STATE) E2E_STATE.passphraseVerified = false;
+}
+
+function needsPassphraseProof() {
+  return !!(transport && transportOpen && getLocalCryptoMode() === 'passphrase' && !passphraseVerified);
+}
+
+/**
+ * Keep proving our passphrase until the peer proves theirs. Without this, a
+ * person who types the passphrase a few seconds after connecting could be
+ * left waiting forever: the one handshake sent at connect time was already
+ * rejected and nothing else would trigger another.
+ */
+function ensurePassphraseHandshakeLoop() {
+  if (!needsPassphraseProof()) {
+    if (handshakeRetryTimer) {
+      clearTimeout(handshakeRetryTimer);
+      handshakeRetryTimer = null;
+    }
+    if (cryptoCheckTimer) {
+      clearTimeout(cryptoCheckTimer);
+      cryptoCheckTimer = null;
+    }
+    handshakeRetryStep = 0;
+    cryptoCheckSlow = false;
+    return;
+  }
+
+  if (!cryptoCheckTimer && !cryptoCheckSlow) {
+    cryptoCheckTimer = setTimeout(() => {
+      cryptoCheckTimer = null;
+      if (!needsPassphraseProof()) return;
+      cryptoCheckSlow = true;
+      renderStateStrip();
+    }, CRYPTO_CHECK_SLOW_MS);
+  }
+
+  if (handshakeRetryTimer) return;
+  const index = Math.min(handshakeRetryStep, HANDSHAKE_RETRY_STEPS_MS.length - 1);
+  handshakeRetryTimer = setTimeout(() => {
+    handshakeRetryTimer = null;
+    if (!needsPassphraseProof()) return;
+    handshakeRetryStep += 1;
+    maybeSendPassphraseHandshake('retry', { force: true }).catch(() => {});
+    ensurePassphraseHandshakeLoop();
+  }, HANDSHAKE_RETRY_STEPS_MS[index]);
+}
+
+function schedulePassphraseHandshakeAfterTyping() {
+  if (handshakeTypingTimer) clearTimeout(handshakeTypingTimer);
+  handshakeTypingTimer = setTimeout(() => {
+    handshakeTypingTimer = null;
+    maybeSendPassphraseHandshake('local passphrase changed', { force: true }).catch(() => {});
+    ensurePassphraseHandshakeLoop();
+  }, HANDSHAKE_TYPING_SETTLE_MS);
 }
 
 function makeHandshakeTransferId() {
@@ -3836,7 +4208,7 @@ function isHandshakeTransferId(transferId) {
   );
 }
 
-async function maybeSendPassphraseHandshake(reason) {
+async function maybeSendPassphraseHandshake(reason, { force = false } = {}) {
   // Best-effort: confirms both peers share the same passphrase so we don't
   // waste time/bandwidth sending a large encrypted transfer that will fail.
   if (!transport || !transportOpen) return;
@@ -3844,10 +4216,13 @@ async function maybeSendPassphraseHandshake(reason) {
 
   const now = Date.now();
   if (handshakeSending) return;
-  if (handshakeLastSentAt && (now - handshakeLastSentAt) < HANDSHAKE_DEBOUNCE_MS) return;
+  const minGap = force ? HANDSHAKE_FORCE_MIN_MS : HANDSHAKE_DEBOUNCE_MS;
+  if (handshakeLastSentAt && (now - handshakeLastSentAt) < minGap) return;
 
   const passphrase = getLocalPassphrase();
   if (!passphrase) return;
+  // The proof is bound to the peer's nonce; its greeting triggers this again.
+  if (!peerLinkNonce) return;
 
   handshakeSending = true;
   handshakeLastSentAt = now;
@@ -3855,7 +4230,7 @@ async function maybeSendPassphraseHandshake(reason) {
   const transferId = makeHandshakeTransferId();
 
   try {
-    const aesKey = await deriveAesGcmKey(passphrase, transferId);
+    const aesKey = await deriveOutboundKey(passphrase, transferId);
     const obj = { v: 1, kind: 'handshake', ts: now, reason: String(reason || '') };
     const plain = _enc.encode(JSON.stringify(obj));
     if (plain.byteLength === 0 || plain.byteLength > MAX_HANDSHAKE_PLAINTEXT_BYTES) return;
@@ -3874,8 +4249,6 @@ async function maybeSendPassphraseHandshake(reason) {
 }
 
 async function handleInboundHandshakeMetaFrame(frame, transferId) {
-  if (getLocalCryptoMode() !== 'passphrase') return;
-
   if (!(frame instanceof Uint8Array) || frame.byteLength < 12) return;
 
   const flags = frame[9] & 0xff;
@@ -3884,14 +4257,37 @@ async function handleInboundHandshakeMetaFrame(frame, transferId) {
   if (12 + metaLen !== frame.byteLength) return;
 
   const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
-  if (!encrypted) return;
+  if (!encrypted) {
+    if ((flags & META_FLAG_HELLO) !== 0) handleInboundLinkHello(frame.subarray(12, 12 + metaLen));
+    return;
+  }
+
+  // A well-formed handshake means the peer encrypts with a passphrase, whether
+  // or not we can open it. That is what lets a device that joined without one
+  // ask for it straight away.
+  if (!peerHandshakeSeen) {
+    peerHandshakeSeen = true;
+    if (getLocalCryptoMode() !== 'passphrase') {
+      renderPeerState();
+      updateSendButton();
+    }
+  }
+
+  if (getLocalCryptoMode() !== 'passphrase') return;
 
   const passphrase = getLocalPassphrase();
   if (!passphrase) return;
 
+  // Bound the key-derivation work a peer can make this side do.
+  const arrivedAt = Date.now();
+  if (handshakeInboundAt && (arrivedAt - handshakeInboundAt) < HANDSHAKE_INBOUND_MIN_MS) return;
+  handshakeInboundAt = arrivedAt;
+
+  // Only a proof made for this connection, by the other end of it, opens with this key.
+  // This device's own proof sent back to it does not, and neither does an old one.
   let aesKey = null;
   try {
-    aesKey = await deriveAesGcmKey(passphrase, transferId);
+    aesKey = await deriveInboundKey(passphrase, transferId);
   } catch {
     return;
   }
@@ -3906,6 +4302,7 @@ async function handleInboundHandshakeMetaFrame(frame, transferId) {
       renderPeerState();
       updateSendButton();
     }
+    ensurePassphraseHandshakeLoop();
     return;
   }
 
@@ -3925,12 +4322,26 @@ async function handleInboundHandshakeMetaFrame(frame, transferId) {
   if (!passphraseVerified) {
     passphraseVerified = true;
     if (E2E_STATE) E2E_STATE.passphraseVerified = true;
+    ensurePassphraseHandshakeLoop();
     renderPeerState();
     updateSendButton();
+    // The peer just proved itself to us; make sure it has our proof too.
+    maybeSendPassphraseHandshake('verified reply', { force: true }).catch(() => {});
   }
 }
 
-async function sendReceipt(transferId, { aesKey = null, status = 'ok', sink = 'discarded', bytes = 0 } = {}) {
+const RECEIPT_SINKS = new Set(['saved', 'download', 'discarded']);
+const RECEIPT_REASON_RE = /^[a-z][a-z_]{0,31}$/;
+
+function normalizeReceiptSink(value) {
+  return RECEIPT_SINKS.has(value) ? value : 'discarded';
+}
+
+function normalizeReceiptReason(value) {
+  return typeof value === 'string' && RECEIPT_REASON_RE.test(value) ? value : '';
+}
+
+async function sendReceipt(transferId, { aesKey = null, status = 'ok', sink = 'discarded', bytes = 0, reason = '' } = {}) {
   if (!transport || !transportOpen) return;
   if (!(transferId instanceof Uint8Array) || transferId.length !== 8) return;
 
@@ -3939,9 +4350,12 @@ async function sendReceipt(transferId, { aesKey = null, status = 'ok', sink = 'd
     v: 1,
     kind: 'receipt',
     status: status === 'ok' ? 'ok' : 'abort',
-    sink: sink === 'saved' ? 'saved' : 'discarded',
+    sink: normalizeReceiptSink(sink),
     bytes: b,
   };
+  // Optional machine-readable hint so the sender can explain a refusal.
+  const why = normalizeReceiptReason(reason);
+  if (why && receipt.status === 'abort') receipt.reason = why;
 
   let plain;
   try {
@@ -3958,7 +4372,9 @@ async function sendReceipt(transferId, { aesKey = null, status = 'ok', sink = 'd
   if (aesKey) {
     flags |= META_FLAG_ENCRYPTED;
     try {
-      payload = await encryptMeta(aesKey, transferId, flags, plain);
+      // Receipts have their own nonce + AAD domain: the sender already used
+      // this transfer's metadata nonce for the META frame under the same key.
+      payload = await encryptReceipt(aesKey, transferId, flags, plain);
     } catch {
       return;
     }
@@ -3982,18 +4398,32 @@ function clearSignalingReconnect() {
   }
   signalingReconnectAttempts = 0;
   signalingReconnectInFlight = false;
+  signalingReconnectNotBefore = 0;
+}
+
+/**
+ * A host that is still waiting for its peer (room open, no negotiation yet)
+ * can lose signaling without losing anything else. Its room must come back,
+ * because the invite it already shared points at it.
+ */
+function canRecoverWaitingRoom() {
+  return !!(isInitiator && activeRoomId && !transport && !transportOpen);
+}
+
+function sessionWantsSignaling() {
+  return !!(activeRoomId && (transportOpen || canRecoverWaitingRoom()));
 }
 
 function scheduleSignalingReconnect() {
-  if (!transportOpen) return;
-  if (!activeRoomId) return;
+  if (!sessionWantsSignaling()) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   if (signalingReconnectTimer || signalingReconnectInFlight) return;
 
   const attempt = Math.max(0, Math.floor(signalingReconnectAttempts));
   const base = 250;
   const max = 10_000;
-  const delay = Math.min(max, base * (2 ** attempt)) + Math.floor(Math.random() * 200);
+  const backoff = Math.min(max, base * (2 ** attempt)) + Math.floor(Math.random() * 200);
+  const delay = Math.max(backoff, signalingReconnectNotBefore - Date.now());
   addActivity('conn', `Signaling reconnect scheduled (attempt ${attempt + 1}) in ${delay}ms`);
 
   signalingReconnectTimer = setTimeout(() => {
@@ -4014,9 +4444,149 @@ function scheduleSignalingReconnect() {
   }, delay);
 }
 
+/**
+ * Messages that mean the same thing on the first signaling socket and on a
+ * reconnected one. Returns true when the message was handled.
+ */
+async function handleRoomMessage(msg) {
+  if (msg.type === 'peer-joined') {
+    if (!isInitiator) return true;
+    applyRoomAuthorityFromMessage(msg);
+    // Only negotiate a new connection if we don't already have one.
+    if (!transport) {
+      try {
+        await startConnection();
+      } catch {
+        addActivity('warn', 'Could not create the connection offer');
+        if (transport && !transportOpen) handleTransportEnded();
+      }
+    } else {
+      setStatus('Peer joined signaling (P2P active)');
+    }
+    return true;
+  }
+
+  if (msg.type === 'signal') {
+    try {
+      await handleSignal(msg.payload);
+    } catch {
+      // An offer or answer this browser cannot apply: the attempt cannot succeed.
+      addActivity('warn', 'Could not apply the other device\'s connection description');
+      if (transport && !transportOpen) handleTransportEnded();
+    }
+    return true;
+  }
+
+  if (msg.type === 'peer-left') {
+    applyRoomAuthorityFromMessage(msg);
+    if (transportOpen) {
+      // Signaling presence is not authoritative once P2P is established.
+      // Transport close is the source of truth.
+      setStatus('Peer left signaling (P2P active)');
+      return true;
+    }
+
+    if (isInitiator) {
+      // The host keeps the room: the invite it shared must stay valid if
+      // the other device reloads or drops out before a channel exists.
+      resetPeerLink();
+      setStatus('The other device left before connecting. Still waiting for it to join.');
+      return true;
+    }
+
+    cleanup();
+    showNotice({
+      tone: 'warn',
+      title: 'The other device left the room',
+      text: 'The room closed before a connection was made. Ask for a new invite, or create a room yourself.',
+    });
+    return true;
+  }
+
+  if (msg.type === 'room-key-rotated') {
+    if (typeof msg.roomJoinKey === 'string') {
+      const nextJoinKey = sanitizeRoomJoinKey(msg.roomJoinKey);
+      if (nextJoinKey) {
+        activeRoomJoinKey = nextJoinKey;
+        if (roomJoinKeyInput) roomJoinKeyInput.value = nextJoinKey;
+        updateJoinLink();
+      }
+    }
+    applyRoomAuthorityFromMessage(msg);
+    if (E2E_STATE) E2E_STATE.roomKeyRotatedCount = (E2E_STATE.roomKeyRotatedCount || 0) + 1;
+    const rotatedBy = sanitizePeerId(msg.rotatedByPeerId);
+    if (rotatedBy && localPeerId && rotatedBy === localPeerId) {
+      setStatus('Room auth key rotated');
+    } else {
+      setStatus('Room auth key rotated by owner');
+    }
+    return true;
+  }
+
+  if (msg.type === 'room-owner-changed') {
+    applyRoomAuthorityFromMessage(msg);
+    if (E2E_STATE) E2E_STATE.roomOwnerChangedCount = (E2E_STATE.roomOwnerChangedCount || 0) + 1;
+    setStatus(isLocalRoomOwner() ? 'You are now room owner' : 'Room owner changed');
+    return true;
+  }
+
+  if (msg.type === 'room-closed') {
+    const closedBy = sanitizePeerId(msg.closedByPeerId);
+    const closedByMe = !!(closedBy && localPeerId && closedBy === localPeerId);
+    if (E2E_STATE) E2E_STATE.roomClosedCount = (E2E_STATE.roomClosedCount || 0) + 1;
+    cleanup();
+    setStatus('Room closed by owner');
+    if (!closedByMe) {
+      showNotice({
+        tone: 'info',
+        title: 'The room was closed',
+        text: 'The device that created the room closed it for everyone. Ask for a new invite to connect again.',
+      });
+    }
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * The live signaling socket closed after the room had been entered.
+ */
+function handleSignalingSocketClosed() {
+  ws = null;
+  if (E2E_STATE) E2E_STATE.signalingConnected = false;
+
+  // After P2P is established, signaling must not be able to kill an active
+  // transfer. Keep the WebRTC transport alive; only renegotiation (ICE
+  // restart) waits until signaling returns.
+  if (transportOpen) {
+    setStatus('Signaling disconnected (P2P active)');
+    scheduleSignalingReconnect();
+    return;
+  }
+
+  // Still waiting for the other device: bring the room back so the invite
+  // that was already shared keeps working.
+  if (canRecoverWaitingRoom()) {
+    setStatus('Lost the connection to the server. Reconnecting…');
+    renderStateStrip();
+    scheduleSignalingReconnect();
+    return;
+  }
+
+  cleanup();
+  showNotice({
+    tone: 'warn',
+    title: 'Lost the connection to the server',
+    text: 'The connection dropped before the two devices were linked, so the room is gone. Check your internet connection, then create or join a room again.',
+  });
+}
+
+const SIGNALING_RECONNECT_ATTEMPT_MS = 15_000;
+const SIGNALING_RETRY_AFTER_MAX_MS = 60_000;
+
 async function attemptSignalingReconnect() {
-  if (!transportOpen) return false;
-  if (!activeRoomId) return false;
+  if (!sessionWantsSignaling()) return false;
   if (ws && ws.readyState === WebSocket.OPEN) return true;
   if (signalingReconnectInFlight) return false;
 
@@ -4024,6 +4594,7 @@ async function attemptSignalingReconnect() {
   addActivity('conn', 'Attempting signaling reconnect');
 
   try {
+    const epoch = sessionEpoch;
     const roomId = activeRoomId;
     const roomJoinKey = sanitizeRoomJoinKey(
       activeRoomJoinKey || (roomJoinKeyInput ? roomJoinKeyInput.value : '')
@@ -4034,28 +4605,55 @@ async function attemptSignalingReconnect() {
     }
     const initiator = !!isInitiator;
 
+    // The session this attempt belongs to can end, or be replaced by a new room, while
+    // the socket is still connecting. Then it must not be adopted.
+    const stale = () => epoch !== sessionEpoch || activeRoomId !== roomId || !sessionWantsSignaling();
+
     const socket = new WebSocket(SIGNALING_URL);
     let settled = false;
     let triedCreate = false;
 
     const ok = await new Promise((resolve) => {
-      socket.onopen = () => {
-        if (!transportOpen) {
+      // Every attempt ends: adopted, refused, closed, or out of time. An attempt that
+      // could stay open forever would block all later ones.
+      let finished = false;
+      const finish = (result) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(attemptTimer);
+        if (!result) {
           try { socket.close(); } catch {}
-          resolve(false);
+        }
+        resolve(result);
+      };
+      const attemptTimer = setTimeout(() => {
+        if (settled) return;
+        addActivity('warn', 'Signaling reconnect attempt timed out');
+        finish(false);
+      }, SIGNALING_RECONNECT_ATTEMPT_MS);
+
+      socket.onopen = () => {
+        if (stale()) {
+          finish(false);
           return;
         }
 
         try {
           socket.send(JSON.stringify({ type: 'join-room', roomId, roomJoinKey }));
         } catch {
-          try { socket.close(); } catch {}
-          resolve(false);
+          finish(false);
         }
       };
 
       socket.onmessage = async (e) => {
-        if (!transportOpen) return;
+        // Before this socket is adopted it only matters while its session is still
+        // the current one; afterwards only while it is the live socket.
+        if (settled) {
+          if (ws !== socket) return;
+        } else if (stale()) {
+          finish(false);
+          return;
+        }
 
         let msg = null;
         try {
@@ -4066,7 +4664,7 @@ async function attemptSignalingReconnect() {
 
         if (!msg || typeof msg.type !== 'string') return;
 
-        if (msg.type === 'room-joined' || msg.type === 'room-created') {
+        if (!settled && (msg.type === 'room-joined' || msg.type === 'room-created')) {
           settled = true;
           if (typeof msg.roomJoinKey === 'string') {
             activeRoomJoinKey = sanitizeRoomJoinKey(msg.roomJoinKey) || roomJoinKey;
@@ -4089,8 +4687,8 @@ async function attemptSignalingReconnect() {
           // If the transport is unhealthy, try an ICE restart now that signaling is back.
           try {
             if (initiator && transport && transport.pc) {
-              const s = transport.pc.iceConnectionState;
-              if (s === 'failed' || s === 'disconnected') {
+              const state = transport.pc.iceConnectionState;
+              if (state === 'failed' || state === 'disconnected') {
                 triggerIceRestart('signaling reconnected').catch(() => {});
               }
             }
@@ -4098,72 +4696,18 @@ async function attemptSignalingReconnect() {
 
           setStatus('Signaling reconnected');
           addActivity('conn', 'Signaling reconnect succeeded');
-          resolve(true);
-          return;
-        }
-
-        if (msg.type === 'peer-joined' && initiator) {
-          applyRoomAuthorityFromMessage(msg);
-          // Only negotiate a new connection if we don't already have one.
-          if (!transport) {
-            await startConnection();
-          } else {
-            setStatus('Peer joined signaling (P2P active)');
-          }
-          return;
-        }
-
-        if (msg.type === 'signal') {
-          await handleSignal(msg.payload);
-          return;
-        }
-
-        if (msg.type === 'peer-left') {
-          applyRoomAuthorityFromMessage(msg);
-          if (transportOpen) {
-            setStatus('Peer left signaling (P2P active)');
-            return;
-          }
-          cleanup();
-          return;
-        }
-
-        if (msg.type === 'room-key-rotated') {
-          if (typeof msg.roomJoinKey === 'string') {
-            const nextJoinKey = sanitizeRoomJoinKey(msg.roomJoinKey);
-            if (nextJoinKey) {
-              activeRoomJoinKey = nextJoinKey;
-              if (roomJoinKeyInput) roomJoinKeyInput.value = nextJoinKey;
-              updateJoinLink();
-            }
-          }
-          applyRoomAuthorityFromMessage(msg);
-          if (E2E_STATE) E2E_STATE.roomKeyRotatedCount = (E2E_STATE.roomKeyRotatedCount || 0) + 1;
-          const rotatedBy = sanitizePeerId(msg.rotatedByPeerId);
-          if (rotatedBy && localPeerId && rotatedBy === localPeerId) {
-            setStatus('Room auth key rotated');
-          } else {
-            setStatus('Room auth key rotated by owner');
-          }
-          return;
-        }
-
-        if (msg.type === 'room-owner-changed') {
-          applyRoomAuthorityFromMessage(msg);
-          if (E2E_STATE) E2E_STATE.roomOwnerChangedCount = (E2E_STATE.roomOwnerChangedCount || 0) + 1;
-          setStatus(isLocalRoomOwner() ? 'You are now room owner' : 'Room owner changed');
-          return;
-        }
-
-        if (msg.type === 'room-closed') {
-          if (E2E_STATE) E2E_STATE.roomClosedCount = (E2E_STATE.roomClosedCount || 0) + 1;
-          cleanup();
-          setStatus('Room closed by owner');
+          finish(true);
           return;
         }
 
         if (msg.type === 'error') {
           const message = typeof msg.message === 'string' ? msg.message : 'Signaling error';
+
+          if (settled) {
+            setStatus(message);
+            return;
+          }
+
           const joinUnavailable = (
             message === 'Join unavailable'
             || message === 'Room not found'
@@ -4172,34 +4716,35 @@ async function attemptSignalingReconnect() {
 
           // During reconnect, join can fail if signaling restarted or if the room has
           // reached peer capacity. For initiators, attempt recreate once as a repair path.
-          if (!settled) {
-            if (joinUnavailable && initiator && !triedCreate) {
-              triedCreate = true;
-              addActivity('conn', 'Reconnect join unavailable; attempting room recreate');
-              try {
-                socket.send(JSON.stringify({ type: 'create-room', roomId, roomJoinKey }));
-                return;
-              } catch {}
-            }
-
-            if (joinUnavailable) {
-              addActivity('warn', 'Signaling reconnect join unavailable');
-              try { socket.close(); } catch {}
-              resolve(false);
+          if (joinUnavailable && initiator && !triedCreate) {
+            triedCreate = true;
+            addActivity('conn', 'Reconnect join unavailable; attempting room recreate');
+            try {
+              socket.send(JSON.stringify({ type: 'create-room', roomId, roomJoinKey }));
               return;
-            }
-
-            if (initiator && message === 'Room already exists') {
-              // Race: if the peer recreated the room, try join.
-              try {
-                socket.send(JSON.stringify({ type: 'join-room', roomId, roomJoinKey }));
-                return;
-              } catch {}
-            }
+            } catch {}
           }
 
-          setStatus(message);
+          if (!joinUnavailable && initiator && message === 'Room already exists') {
+            // Race: if the peer recreated the room, try join.
+            try {
+              socket.send(JSON.stringify({ type: 'join-room', roomId, roomJoinKey }));
+              return;
+            } catch {}
+          }
+
+          // Anything else ends this attempt. The server may say how long to wait
+          // (a rate limit, a full server); the next attempt respects that.
+          const retryAfterMs = Number(msg.retryAfterMs);
+          if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+            signalingReconnectNotBefore = Date.now() + Math.min(retryAfterMs, SIGNALING_RETRY_AFTER_MAX_MS);
+          }
+          addActivity('warn', `Signaling reconnect refused: ${message}`);
+          finish(false);
+          return;
         }
+
+        if (settled) await handleRoomMessage(msg);
       };
 
       socket.onerror = () => {
@@ -4209,24 +4754,15 @@ async function attemptSignalingReconnect() {
 
       socket.onclose = () => {
         if (ws === socket) {
-          // If this was our active socket, treat it like a normal disconnect.
-          ws = null;
-          if (E2E_STATE) E2E_STATE.signalingConnected = false;
-
-          if (transportOpen) {
-            setStatus('Signaling disconnected (P2P active)');
-            scheduleSignalingReconnect();
-            return;
-          }
-
-          cleanup();
+          // This was the live socket: same handling as the first one.
+          handleSignalingSocketClosed();
           return;
         }
 
         // If we never settled, this attempt failed.
         if (!settled) {
           addActivity('warn', 'Signaling reconnect closed before success');
-          resolve(false);
+          finish(false);
         }
       };
     });
@@ -4239,26 +4775,85 @@ async function attemptSignalingReconnect() {
 
 function connectSignaling(roomId, initiator, roomJoinKey) {
   return new Promise((resolve, reject) => {
+    // One signaling socket at a time. A socket left over from an earlier attempt would
+    // still enter the room when it opens, and take the seat the other device needs.
+    if (ws) {
+      const previous = ws;
+      ws = null;
+      try { previous.close(); } catch {}
+    }
+
     const socket = new WebSocket(SIGNALING_URL);
     ws = socket;
     isInitiator = !!initiator;
     let settled = false;
     const normalizedRoomJoinKey = sanitizeRoomJoinKey(roomJoinKey);
 
+    // This socket was replaced by a newer attempt, or the session was torn down while it
+    // was still connecting. Settle the caller, and leave alone the state that now
+    // belongs to whatever replaced it.
+    const standDown = () => {
+      if (settled) return;
+      settled = true;
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try { socket.close(); } catch {}
+      const err = new Error('Signaling closed');
+      err.superseded = true;
+      reject(err);
+    };
+
+    // The room was never entered: drop this socket so the page returns to a
+    // clean "not connected" state and the person can simply try again.
+    // (Leaving it open used to strand the UI as "connected" with every
+    // start/join control disabled.)
+    const failBeforeRoom = (message) => {
+      if (settled) return;
+      settled = true;
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try { socket.close(); } catch {}
+      if (ws === socket) ws = null;
+      isInitiator = false;
+      if (E2E_STATE) E2E_STATE.signalingConnected = false;
+      reject(new Error(message || 'Signaling error'));
+    };
+
     socket.onopen = () => {
-      socket.send(JSON.stringify({
-        type: initiator ? 'create-room' : 'join-room',
-        roomId,
-        roomJoinKey: normalizedRoomJoinKey,
-      }));
+      if (ws !== socket) {
+        standDown();
+        return;
+      }
+      try {
+        socket.send(JSON.stringify({
+          type: initiator ? 'create-room' : 'join-room',
+          roomId,
+          roomJoinKey: normalizedRoomJoinKey,
+        }));
+      } catch {
+        failBeforeRoom('Signaling error');
+      }
     };
 
     socket.onmessage = async (e) => {
-      if (ws !== socket) return;
+      if (ws !== socket) {
+        standDown();
+        return;
+      }
 
-      const msg = JSON.parse(e.data);
+      let msg = null;
+      try {
+        msg = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg.type !== 'string') return;
 
-      if (msg.type === 'room-created' || msg.type === 'room-joined') {
+      if (!settled && (msg.type === 'room-created' || msg.type === 'room-joined')) {
         settled = true;
         activeRoomId = roomId;
         activeRoomJoinKey = sanitizeRoomJoinKey(msg.roomJoinKey) || normalizedRoomJoinKey;
@@ -4272,110 +4867,40 @@ function connectSignaling(roomId, initiator, roomJoinKey) {
         return;
       }
 
-      if (msg.type === 'peer-joined' && initiator) {
-        applyRoomAuthorityFromMessage(msg);
-        // Only negotiate a new connection if we don't already have one.
-        if (!transport) {
-          await startConnection();
-        } else {
-          setStatus('Peer joined signaling (P2P active)');
-        }
-        return;
-      }
-
-      if (msg.type === 'signal') {
-        await handleSignal(msg.payload);
-        return;
-      }
-
-      if (msg.type === 'peer-left') {
-        applyRoomAuthorityFromMessage(msg);
-        if (transportOpen) {
-          // Signaling presence is not authoritative once P2P is established.
-          // Transport close is the source of truth.
-          setStatus('Peer left signaling (P2P active)');
-          return;
-        }
-
-        cleanup();
-        return;
-      }
-
-      if (msg.type === 'room-key-rotated') {
-        if (typeof msg.roomJoinKey === 'string') {
-          const nextJoinKey = sanitizeRoomJoinKey(msg.roomJoinKey);
-          if (nextJoinKey) {
-            activeRoomJoinKey = nextJoinKey;
-            if (roomJoinKeyInput) roomJoinKeyInput.value = nextJoinKey;
-            updateJoinLink();
-          }
-        }
-        applyRoomAuthorityFromMessage(msg);
-        if (E2E_STATE) E2E_STATE.roomKeyRotatedCount = (E2E_STATE.roomKeyRotatedCount || 0) + 1;
-        const rotatedBy = sanitizePeerId(msg.rotatedByPeerId);
-        if (rotatedBy && localPeerId && rotatedBy === localPeerId) {
-          setStatus('Room auth key rotated');
-        } else {
-          setStatus('Room auth key rotated by owner');
-        }
-        return;
-      }
-
-      if (msg.type === 'room-owner-changed') {
-        applyRoomAuthorityFromMessage(msg);
-        if (E2E_STATE) E2E_STATE.roomOwnerChangedCount = (E2E_STATE.roomOwnerChangedCount || 0) + 1;
-        setStatus(isLocalRoomOwner() ? 'You are now room owner' : 'Room owner changed');
-        return;
-      }
-
-      if (msg.type === 'room-closed') {
-        if (E2E_STATE) E2E_STATE.roomClosedCount = (E2E_STATE.roomClosedCount || 0) + 1;
-        cleanup();
-        setStatus('Room closed by owner');
-        return;
-      }
-
       if (msg.type === 'error') {
+        const message = typeof msg.message === 'string' && msg.message ? msg.message : 'Signaling error';
         if (!settled) {
-          settled = true;
-          reject(new Error(msg.message));
+          failBeforeRoom(message);
           return;
         }
         // Already connected. Keep transport alive; surface message.
-        setStatus(msg.message);
+        setStatus(message);
+        return;
       }
+
+      if (settled) await handleRoomMessage(msg);
     };
 
     socket.onerror = () => {
-      if (ws !== socket) return;
-      if (!settled) {
-        settled = true;
-        reject(new Error('Signaling error'));
+      if (ws !== socket) {
+        standDown();
+        return;
       }
+      if (!settled) failBeforeRoom('Signaling error');
     };
 
     socket.onclose = () => {
-      if (ws !== socket) return;
+      if (ws !== socket) {
+        standDown();
+        return;
+      }
 
       if (!settled) {
-        settled = true;
-        try { reject(new Error('Signaling closed')); } catch {}
-        cleanup();
+        failBeforeRoom('Signaling closed');
         return;
       }
 
-      // After P2P is established, signaling should not be able to kill an
-      // active transfer. Keep the WebRTC transport alive; just disable further
-      // negotiation (ICE restart) until signaling returns.
-      if (transportOpen) {
-        ws = null;
-        if (E2E_STATE) E2E_STATE.signalingConnected = false;
-        setStatus('Signaling disconnected (P2P active)');
-        scheduleSignalingReconnect();
-        return;
-      }
-
-      cleanup();
+      handleSignalingSocketClosed();
     };
   });
 }
@@ -4392,19 +4917,42 @@ function sendApp(type, payload) {
 
 /* ---------- Transport ---------- */
 
-function onTransportControlFrame(data) {
-  handleOutboundControlFrame(data).catch(() => {});
-}
+// ABORT and META frames are handled strictly in arrival order. Opening an
+// encrypted receipt takes a key derivation, so without this queue an ABORT
+// sent right after a receipt would overtake it and the reason it carried
+// would be lost.
+let controlFrameTail = Promise.resolve();
 
-async function handleOutboundControlFrame(data) {
-  // Control frames are extremely rare compared to CHUNK frames.
-  // Early-filter by message type to avoid overhead on the hot path.
+function onTransportControlFrame(data) {
+  // Control frames are rare next to CHUNK frames: filter by type first so the
+  // hot path costs one comparison.
   const frame = data instanceof Uint8Array ? data : new Uint8Array(data);
   if (frame.byteLength < 9) return;
 
   const type = frame[0] & 0xff;
+
+  // Flow-control ACK for one of our outbound transfers: open the send window.
+  // Synchronous and order-independent, so it never waits behind the queue.
+  if (type === MSG_ACK) {
+    if (frame.byteLength !== ACK_FRAME_BYTES) return;
+    const flowEntry = outboundTransfers.get(hexId(frame.subarray(1, 9)));
+    if (flowEntry && flowEntry.sender) {
+      flowEntry.sender.handleAck(decodeAckedChunks(frame));
+    }
+    return;
+  }
+
   if (type !== MSG_ABORT && type !== MSG_META) return;
 
+  // A frame still waiting in this queue when its connection is torn down must not be
+  // applied to the connection that comes next.
+  const epoch = linkEpoch;
+  controlFrameTail = controlFrameTail
+    .then(() => (epoch === linkEpoch ? handleOutboundControlFrame(frame, type) : null))
+    .catch(() => {});
+}
+
+async function handleOutboundControlFrame(frame, type) {
   const transferId = frame.subarray(1, 9);
 
   // Passphrase verification handshake (encrypted META in reserved transferId domain).
@@ -4455,18 +5003,21 @@ async function handleOutboundControlFrame(data) {
   let payload = frame.subarray(12, 12 + metaLen);
   const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
 
+  // A transfer that went out encrypted is only ever confirmed by an encrypted receipt.
+  // A plaintext one is something anybody on the path could have written.
+  if (entry.encrypted && !encrypted) {
+    addActivity('warn', `Ignored an unauthenticated receipt for ${key.slice(0, 8)}`);
+    return;
+  }
+
   if (encrypted) {
-    const passphrase = getLocalPassphrase();
-    if (!passphrase) return;
-    let aesKey = null;
-    try {
-      aesKey = await deriveAesGcmKey(passphrase, transferId);
-    } catch {
-      return;
-    }
+    // The key this transfer was sent under, kept with it. Nothing is derived here, so a
+    // peer cannot make this side do key derivations by sending receipts.
+    const aesKey = entry.keyHolder ? entry.keyHolder.key : null;
+    if (!aesKey) return;
 
     try {
-      payload = await decryptMeta(aesKey, transferId, flags, payload);
+      payload = await decryptReceipt(aesKey, transferId, flags, payload);
     } catch {
       return;
     }
@@ -4482,29 +5033,83 @@ async function handleOutboundControlFrame(data) {
   if (!obj || typeof obj !== 'object' || obj.v !== 1 || obj.kind !== 'receipt') return;
 
   const status = obj.status === 'ok' ? 'ok' : 'abort';
-  const sink = obj.sink === 'saved' ? 'saved' : 'discarded';
+  const sink = normalizeReceiptSink(obj.sink);
+
+  // The receiver refused or stopped a transfer that is still streaming: stop
+  // sending now and let startOutboundTransfer() settle the row with the reason.
+  if (status !== 'ok' && entry.sender) {
+    entry.sender.peerAbortReason = normalizeReceiptReason(obj.reason);
+    try { entry.sender.cancel('Receiver cancelled transfer', { notifyPeer: false }); } catch {}
+    return;
+  }
 
   if (entry.receiptTimer) {
     try { clearTimeout(entry.receiptTimer); } catch {}
     entry.receiptTimer = null;
   }
 
-  if (status === 'ok') {
-    try { if (entry.row) entry.row.setStatus(sink === 'saved' ? 'delivered (saved)' : 'delivered (discarded)'); } catch {}
+  // "ok" has to be about the whole file. A receiver that confirms a different number of
+  // bytes did not get what was sent.
+  const sentTotal = typeof entry.getSentBytes === 'function' ? entry.getSentBytes() : null;
+  const confirmedBytes = Number.isSafeInteger(obj.bytes) ? obj.bytes : -1;
+  if (status === 'ok' && sentTotal !== null && confirmedBytes !== sentTotal) {
+    try {
+      if (entry.row) {
+        entry.row.setStatus('not confirmed (size differs)');
+        entry.row.setProgress(-1);
+        entry.row.setOutcome(
+          `The other device reported ${formatBytes(Math.max(0, confirmedBytes))}, but ${formatBytes(sentTotal)} was sent. Treat this file as not delivered and send it again.`,
+          { warn: true }
+        );
+      }
+    } catch {}
     if (entry.ledgerTransfer) {
       updateTransferLedgerTransfer(entry.ledgerTransfer, {
-        state: sink === 'saved' ? 'delivered-saved' : 'delivered-discarded',
+        state: 'receipt-abort',
+        detail: `Receipt size mismatch for ${entry.ledgerTransfer.title || key.slice(0, 8)}`,
+      });
+    }
+    addActivity('warn', `Receipt size mismatch for ${key.slice(0, 8)}: sent ${sentTotal}, confirmed ${confirmedBytes}`);
+    if (IS_E2E && E2E_STATE) E2E_STATE.receiptMismatchCount = (E2E_STATE.receiptMismatchCount || 0) + 1;
+    outboundTransfers.delete(key);
+    return;
+  }
+
+  if (status === 'ok') {
+    const deliveredLabel = sink === 'saved'
+      ? 'delivered (saved)'
+      : (sink === 'download' ? 'delivered (downloaded)' : 'delivered (discarded)');
+    const deliveredDetail = sink === 'saved'
+      ? 'Delivered and saved by peer'
+      : (sink === 'download' ? 'Delivered and handed to the peer’s browser as a download' : 'Delivered and discarded by peer');
+    try {
+      if (entry.row) {
+        entry.row.setStatus(deliveredLabel);
+        entry.row.setOutcome(
+          sink === 'discarded'
+            ? 'The other device received it in test mode and kept nothing.'
+            : 'The other device confirmed it has the complete file.',
+          { ok: sink !== 'discarded', warn: sink === 'discarded' }
+        );
+      }
+    } catch {}
+    if (entry.ledgerTransfer) {
+      updateTransferLedgerTransfer(entry.ledgerTransfer, {
+        state: sink === 'saved' ? 'delivered-saved' : (sink === 'download' ? 'delivered-download' : 'delivered-discarded'),
         sink,
-        detail: sink === 'saved' ? 'Delivered and saved by peer' : 'Delivered and discarded by peer',
+        detail: deliveredDetail,
       });
     }
     addActivity('receipt', `Receipt ok (${sink}) for ${key.slice(0, 8)}`);
     entry.delivered = true;
+    sessionFinishedTransfers += 1;
     if (IS_E2E && E2E_STATE) {
       E2E_STATE.deliveredCount = (E2E_STATE.deliveredCount || 0) + 1;
       if (sink === 'saved') E2E_STATE.deliveredSavedCount = (E2E_STATE.deliveredSavedCount || 0) + 1;
+      if (sink === 'download') E2E_STATE.deliveredDownloadCount = (E2E_STATE.deliveredDownloadCount || 0) + 1;
       if (sink === 'discarded') E2E_STATE.deliveredDiscardCount = (E2E_STATE.deliveredDiscardCount || 0) + 1;
     }
+    renderStateStrip();
   } else {
     try { if (entry.row) entry.row.setStatus('receiver aborted'); } catch {}
     if (entry.ledgerTransfer) {
@@ -4519,28 +5124,63 @@ async function handleOutboundControlFrame(data) {
   outboundTransfers.delete(key);
 }
 
+// How long a connection attempt may stay without an open channel. Network failures are
+// reported by the transport itself; this covers the case where nothing happens at all,
+// such as an offer that is never answered.
+const CONNECT_DEADLINE_MS = 45_000;
+// Test-only: a shorter deadline so the gate does not have to wait 45 s. It can only
+// shorten the deadline, never extend it.
+const E2E_CONNECT_DEADLINE_MS = (() => {
+  if (!IS_E2E) return 0;
+  const raw = Number(PARAMS.get('connectDeadlineMs') || 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(CONNECT_DEADLINE_MS, Math.max(1000, Math.floor(raw)));
+})();
+
 function createTransport() {
+  linkEpoch += 1;
+  resetLinkBinding();
+  localLinkNonce = createLinkNonce();
   transport = new EpheraTransport({
     sendCandidate: (candidate) => sendSignal({ candidate }),
   }, getIceServers() || undefined, getRtcConfig() || undefined);
 
   transport.onOpen = () => {
     transportOpen = true;
-    if (transferSection) transferSection.hidden = false;
+    clearConnectGuidance();
+    clearNotice();
     setStatus('P2P connected');
     sendLocalCapabilities('transport open');
-    if (localReady) {
-      try { sendReadySignal(); } catch {}
-    }
+    // Announce our crypto mode right away (ready or not) so each side can
+    // tell the person whether a passphrase is still missing.
+    try { sendReadySignal(); } catch {}
     renderPeerState();
     updateSendButton();
     if (E2E_STATE) E2E_STATE.transportOpen = true;
+    // First frame on the channel: the passphrase proof below is bound to both nonces.
+    sendLinkHello();
     maybeSendPassphraseHandshake('transport open').catch(() => {});
+    ensurePassphraseHandshakeLoop();
   };
 
-  transport.onClose = cleanup;
-  transport.onError = cleanup;
+  transport.onClose = handleTransportEnded;
+  transport.onError = handleTransportEnded;
   transport.onState = handleTransportState;
+
+  // If no channel appears soon, say why that might be.
+  clearConnectGuidance();
+  connectSlowTimer = setTimeout(() => {
+    connectSlowTimer = null;
+    if (transportOpen || !transport) return;
+    connectSlow = true;
+    renderStateStrip();
+  }, CONNECT_SLOW_MS);
+  connectDeadlineTimer = setTimeout(() => {
+    connectDeadlineTimer = null;
+    if (transportOpen || !transport) return;
+    addActivity('warn', 'No connection before the deadline; giving up on this attempt');
+    handleTransportEnded();
+  }, E2E_CONNECT_DEADLINE_MS || CONNECT_DEADLINE_MS);
 
   // Drain any candidates that arrived before transport existed.
   if (pendingIce.length > 0) {
@@ -4557,6 +5197,124 @@ function createTransport() {
   transport.addEventListener('chunk', onTransportControlFrame);
 }
 
+function clearConnectGuidance() {
+  if (connectSlowTimer) {
+    clearTimeout(connectSlowTimer);
+    connectSlowTimer = null;
+  }
+  if (connectDeadlineTimer) {
+    clearTimeout(connectDeadlineTimer);
+    connectDeadlineTimer = null;
+  }
+  connectSlow = false;
+}
+
+const CONNECT_FAILED_TEXT = 'The two browsers could not find a direct route to each other. A strict firewall, a VPN or a mobile carrier is usually what blocks it. Try a different network on one of the devices, or turn the VPN off.';
+
+/**
+ * Throw away a half-built connection but keep the room, so the same invite
+ * keeps working. Only meaningful for the device that created the room.
+ */
+function resetPeerLink() {
+  linkEpoch += 1;
+  resetLinkBinding();
+  resetOutboundQueue();
+  clearConnectGuidance();
+  peerReady = false;
+  peerCapabilities = null;
+  capabilitiesCompatible = false;
+  compatibilityReason = 'Protocol negotiation pending';
+  peerCryptoMode = 'none';
+  peerHandshakeSeen = false;
+  peerMeaning = null;
+  resetPassphraseVerification();
+  restartInFlight = false;
+  if (restartTimer) {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+  }
+  pendingIce = [];
+  lastIceState = null;
+
+  if (sessionManager) {
+    sessionManager.handleClose();
+    sessionManager.destroy();
+    sessionManager = null;
+  }
+  if (receiver) {
+    receiver.destroy();
+    receiver = null;
+  }
+  if (transport) {
+    transport.destroy();
+    transport = null;
+  }
+
+  if (E2E_STATE) {
+    E2E_STATE.peerReady = false;
+    E2E_STATE.capabilitiesCompatible = false;
+    E2E_STATE.compatibilityReason = compatibilityReason;
+    E2E_STATE.peerProtocolVersion = null;
+    E2E_STATE.iceConnectionState = null;
+    E2E_STATE.restartInFlight = false;
+  }
+
+  renderPeerState();
+  updateSendButton();
+}
+
+/**
+ * The WebRTC transport closed or errored. Say what happened instead of
+ * silently dropping the person back at the start.
+ */
+function handleTransportEnded() {
+  const wasOpen = transportOpen;
+  const hadLiveTransfers = hasLiveTransfers();
+
+  if (!wasOpen && isInitiator && activeRoomId && ws && ws.readyState === WebSocket.OPEN) {
+    resetPeerLink();
+    setStatus('Could not connect to the other device. The room is still open.');
+    showNotice({
+      tone: 'warn',
+      title: 'Could not connect to the other device',
+      text: `${CONNECT_FAILED_TEXT} The room is still open, so they can try the same invite again.`,
+    });
+    return;
+  }
+
+  cleanup();
+
+  if (wasOpen) {
+    showNotice({
+      tone: hadLiveTransfers ? 'error' : 'info',
+      title: 'The connection to the other device ended',
+      text: hadLiveTransfers
+        ? 'A transfer was still running and was stopped. Nothing is kept, so reconnect and send that file again from the start.'
+        : 'They left, closed the tab, or the network dropped. Start or join a room to connect again.',
+    });
+  } else {
+    showNotice({
+      tone: 'warn',
+      title: 'Could not connect to the other device',
+      text: CONNECT_FAILED_TEXT,
+    });
+  }
+}
+
+function handlePeerProtocolError(reason) {
+  const hadLiveTransfers = hasLiveTransfers();
+  addActivity('warn', `Closing the connection: the other device sent an invalid frame (${reason})`);
+  if (E2E_STATE) E2E_STATE.protocolErrorCount = (E2E_STATE.protocolErrorCount || 0) + 1;
+  cleanup();
+  showNotice({
+    tone: 'error',
+    title: 'The connection was closed',
+    text: hadLiveTransfers
+      ? 'The other device sent data this version of Ephera does not understand, so the connection was closed and the running transfer was stopped. Reload the page on both devices and connect again.'
+      : 'The other device sent data this version of Ephera does not understand. Reload the page on both devices and connect again.',
+  });
+}
+
 async function startConnection() {
   createTransport();
   const offer = await transport.createOffer();
@@ -4564,7 +5322,9 @@ async function startConnection() {
 }
 
 async function handleSignal(payload) {
-  if (payload && payload.app) {
+  if (!payload || typeof payload !== 'object') return;
+
+  if (payload.app) {
     handleAppSignal(payload.app);
   }
 
@@ -4587,7 +5347,11 @@ async function handleSignal(payload) {
 
   if (payload.candidate) {
     if (transport) {
-      await transport.addIceCandidate(payload.candidate);
+      try {
+        await transport.addIceCandidate(payload.candidate);
+      } catch {
+        // One unusable candidate does not end the attempt; others may still work.
+      }
     } else {
       // Candidate can arrive before offer in some networks.
       // Queue it until transport exists.
@@ -4648,10 +5412,14 @@ function handleAppSignal(app) {
     renderPeerState();
     updateSendButton();
     maybeSendPassphraseHandshake('peer ready').catch(() => {});
+    ensurePassphraseHandshakeLoop();
     if (E2E_STATE) E2E_STATE.peerReady = peerReady;
     return;
   }
 
+  // Inbound only. This build never sends a file's type or size through the
+  // signaling server (the encrypted peer-to-peer META frame carries them);
+  // an older peer may still send this hint, so it is displayed, not required.
   if (app.type === 'meaning') {
     const mr = new MeaningReceiver();
     mr.onMeaning = (meaning) => {
@@ -4729,29 +5497,6 @@ async function triggerIceRestart(reason) {
 
 /* ---------- Sender ---------- */
 
-function sendAdvisoryMeaning(file) {
-  // Advisory meaning signal (one-shot, no retention)
-  try {
-    const ms = new MeaningSender((meaning) => sendApp('meaning', meaning));
-    const size = Number(file && file.size) || 0;
-    const sizeRange =
-      size < 10 * 1024 * 1024 ? '<10MB'
-        : size < 100 * 1024 * 1024 ? '10-100MB'
-          : size < 1024 * 1024 * 1024 ? '100MB-1GB'
-            : '1GB+';
-    const category = (() => {
-      const t = ((file && file.type) || '').toLowerCase();
-      if (t.startsWith('image/')) return 'image';
-      if (t.startsWith('audio/')) return 'audio';
-      if (t.startsWith('video/')) return 'video';
-      if (t.includes('pdf') || t.startsWith('text/')) return 'document';
-      if (t.includes('zip') || t.includes('gzip') || t.includes('tar')) return 'archive';
-      return 'other';
-    })();
-    ms.send({ mimeHint: file.type || null, category, sizeRange });
-  } catch {}
-}
-
 async function startOutboundTransfer(entry, { weight, passphrase, markE2E = false, ledgerTransfer = null } = {}) {
   const file = entry && entry.file ? entry.file : entry;
   if (!file || !transport) return false;
@@ -4760,7 +5505,7 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
   const displayName = getOutboundEntryDisplayName(entry && entry.file ? entry : { file });
   const totalBytes = Number(file.size) || 0;
 
-  sendAdvisoryMeaning(file);
+  liveTransferCount += 1;
   addActivity('transfer', `Outbound start: ${displayName} (${formatBytes(file.size || 0)})`);
   if (ledgerTransfer) {
     updateTransferLedgerTransfer(ledgerTransfer, {
@@ -4844,13 +5589,23 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
     },
   });
 
+  // Holds this transfer's key so the receipt can be opened with it later.
+  const keyHolder = { key: null };
   const localSender = new EpheraSender(transport, {
     weight,
-    passphrase,
+    ...(passphrase ? {
+      deriveKey: async (id) => {
+        keyHolder.key = await deriveOutboundKey(passphrase, id);
+        return keyHolder.key;
+      },
+    } : null),
+    // Only apply a window if the peer will actually acknowledge chunks.
+    flowWindowChunks: peerSupportsFlowControl() ? FLOW_WINDOW_CHUNKS : 0,
     meta: {
       name: file.name || null,
       type: file.type || null,
-      size: totalBytes || null,
+      // Always stated, zero included: the receiver checks what it got against it.
+      size: totalBytes,
       path: relativePath || null,
     },
   });
@@ -4890,6 +5645,10 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
       receiptTimer: null,
       delivered: false,
       ledgerTransfer,
+      // What a genuine receipt has to match.
+      encrypted: !!passphrase,
+      keyHolder,
+      getSentBytes: () => sentBytes,
     });
     addActivity('transfer', `Outbound transfer id=${transferKey.slice(0, 8)} weight=${Math.max(1, Number(weight) || 1)}`);
   }
@@ -4963,8 +5722,21 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
     const receiverCancelled = cancellationReason === 'Receiver cancelled transfer';
     if (cancelled || cancellationReason) {
       const state = receiverCancelled ? 'receiver-cancelled' : 'cancelled';
-      const status = receiverCancelled ? 'cancelled by receiver' : 'cancelled';
+      const tooLarge = receiverCancelled && localSender.peerAbortReason === 'too_large';
+      const status = tooLarge
+        ? 'refused by receiver (too large)'
+        : (receiverCancelled ? 'cancelled by receiver' : 'cancelled');
       row.setStatus(status);
+      row.setProgress(-1);
+      row.setSpeed('');
+      if (tooLarge) {
+        row.setOutcome(
+          'The other device receives in download mode, which holds files in memory and has a size limit. Ask them to choose “Save to a folder” (Chrome or Edge on a computer) for a file this large.',
+          { warn: true }
+        );
+      } else if (receiverCancelled) {
+        row.setOutcome('The other device stopped this transfer. Nothing was kept on their side.', { warn: true });
+      }
       addActivity('warn', `Outbound ${status}: ${displayName}`);
       if (ledgerTransfer) {
         updateTransferLedgerTransfer(ledgerTransfer, {
@@ -5006,7 +5778,46 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
   } finally {
     activeSenders.delete(localSender);
     row.setCancel(null);
+    liveTransferCount = Math.max(0, liveTransferCount - 1);
+    renderStateStrip();
   }
+}
+
+// Files are sent a few at a time; the rest wait their turn. One data channel is no
+// faster with more of them in flight, every running transfer holds a window of memory
+// on the other device, and that device refuses more than 64 at once.
+const MAX_CONCURRENT_OUTBOUND = 8;
+let outboundRunning = 0;
+let outboundQueueEpoch = 0;
+const outboundWaiters = [];
+
+// Resolves with a token once a slot is free, or with null if the connection the file
+// was queued for has gone in the meantime.
+function acquireOutboundSlot() {
+  const epoch = outboundQueueEpoch;
+  if (outboundRunning < MAX_CONCURRENT_OUTBOUND) {
+    outboundRunning += 1;
+    return Promise.resolve(epoch);
+  }
+  return new Promise((resolve) => {
+    outboundWaiters.push(() => resolve(epoch === outboundQueueEpoch ? epoch : null));
+  });
+}
+
+function releaseOutboundSlot(token) {
+  // A slot from an earlier connection is no longer counted.
+  if (token === null || token !== outboundQueueEpoch) return;
+  const next = outboundWaiters.shift();
+  if (next) next();
+  else outboundRunning = Math.max(0, outboundRunning - 1);
+}
+
+// The peer link is gone: nothing that was waiting may be sent to whoever connects next.
+function resetOutboundQueue() {
+  outboundQueueEpoch += 1;
+  outboundRunning = 0;
+  const waiting = outboundWaiters.splice(0);
+  for (const wake of waiting) wake();
 }
 
 async function sendSelectedFile() {
@@ -5056,15 +5867,28 @@ async function sendSelectedFile() {
       totalBytes: Number(entry && entry.file && entry.file.size) || 0,
       state: 'queued',
     });
-    setTimeout(() => {
-      startOutboundTransfer(entry, {
-        weight,
-        passphrase,
-        markE2E: IS_E2E && i === 0,
-        ledgerTransfer: transfer,
-      })
-        .then(resolve)
-        .catch(() => resolve(false));
+    setTimeout(async () => {
+      const slot = await acquireOutboundSlot();
+      if (slot === null) {
+        updateTransferLedgerTransfer(transfer, {
+          state: 'cancelled',
+          detail: `Not sent: the connection ended before ${displayName} was started`,
+        });
+        resolve(false);
+        return;
+      }
+      try {
+        resolve(await startOutboundTransfer(entry, {
+          weight,
+          passphrase,
+          markE2E: IS_E2E && i === 0,
+          ledgerTransfer: transfer,
+        }));
+      } catch {
+        resolve(false);
+      } finally {
+        releaseOutboundSlot(slot);
+      }
     }, 0);
   }));
   const results = await Promise.all(tasks);
@@ -5091,10 +5915,35 @@ function initReceiver() {
   }
 
   receiver = new EpheraReceiver(transport);
+  const receiverEpoch = linkEpoch;
+  receiver.onProtocolError = (reason) => {
+    // Decoding has stopped for good. Finish the frame that is being handled, then end
+    // the connection: transfers would otherwise wait forever on both devices.
+    setTimeout(() => {
+      if (receiverEpoch === linkEpoch) handlePeerProtocolError(reason);
+    }, 0);
+  };
 
   sessionManager = new SessionManager();
 
   receiver.onSessionEvent = (event) => sessionManager.handleEvent(event);
+
+  // A transfer this side will not take (a transfer id it has already seen, or too many
+  // at once) is aborted so the sender does not wait for it.
+  let limitNoticeShown = false;
+  sessionManager.onRefuse = (transferId, reason) => {
+    addActivity('warn', `Refused inbound transfer ${hexId(transferId).slice(0, 8)} (${reason})`);
+    if (E2E_STATE) E2E_STATE.refusedInboundCount = (E2E_STATE.refusedInboundCount || 0) + 1;
+    sendPeerAbort(transferId);
+    if (reason === 'connection_limit' && !limitNoticeShown) {
+      limitNoticeShown = true;
+      showNotice({
+        tone: 'warn',
+        title: 'This connection has carried as many files as it can',
+        text: 'Disconnect and connect again to keep sending. Files already delivered are not affected.',
+      });
+    }
+  };
 
   sessionManager.onSession = (session) => {
     handleIncomingSession(session);
@@ -5172,6 +6021,10 @@ async function handleIncomingSession(session) {
   let discard = false;
   let aesKey = null;
   let chunkIndex = 0;
+  // Stage 22: tell the sender how far this side has actually consumed, but
+  // only if it advertised support (an older peer would reject the frame type).
+  const ackFlow = peerSupportsFlowControl();
+  let consumedChunks = 0;
 
   let abortSignaled = false;
   const signalAbortOnce = () => {
@@ -5186,44 +6039,64 @@ async function handleIncomingSession(session) {
   let saveRelativePath = '';
   let outputName = saveName;
   let outputRelativePath = '';
+  let metaType = '';
+  let memorySink = null;
+  let sinkMode = 'discard'; // 'folder' | 'download' | 'discard'
 
   let metaEvent = null;
-  let metaApplied = false;
-  let metaFatal = null;
+  // The file this transfer created in the receive folder, until it is complete.
+  let createdTarget = null;
 
-  async function maybeApplyMeta() {
-    if (metaApplied) return;
-    if (!metaEvent) return;
+  // At most one receipt per transfer: the receipt has a single nonce under the transfer
+  // key, so a second one with different content would reuse it.
+  let receiptSent = false;
+  const sendReceiptOnce = (details) => {
+    if (receiptSent) return Promise.resolve();
+    receiptSent = true;
+    return sendReceipt(session.transferId, { aesKey, ...details });
+  };
 
-    metaApplied = true;
+  /**
+   * Read the sender's metadata (name, folder path, size, type). Called once, when the
+   * first CHUNK or END has arrived: the sender puts META between START and the first
+   * CHUNK, so it is here by then if it exists at all.
+   *
+   * With a passphrase the metadata is not optional. It is the only authenticated
+   * statement of how long the file is, and without it nothing would notice a transfer
+   * that was cut short on the way.
+   */
+  async function applyMeta() {
+    const mustBeAuthentic = !!aesKey;
+
+    if (!metaEvent) {
+      if (mustBeAuthentic) throw new Error('Encrypted transfer arrived without metadata');
+      return;
+    }
 
     const flags = (metaEvent.flags || 0) & 0xff;
-    const encrypted = (flags & 0x01) !== 0;
+    const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
 
     let payload = metaEvent.meta;
-    if (!(payload instanceof Uint8Array)) return;
-
-    if (encrypted) {
-      const passphrase = getLocalPassphrase();
-      if (!passphrase) {
-        throw new Error('Encrypted transfer requires passphrase');
-      }
-      if (!aesKey) {
-        // Not ready yet; allow a second attempt after key derivation.
-        metaApplied = false;
-        return;
-      }
-      payload = await decryptMeta(aesKey, session.transferId, flags, payload);
+    if (!(payload instanceof Uint8Array)) {
+      if (mustBeAuthentic) throw new Error('Encrypted transfer arrived without metadata');
+      return;
     }
+
+    if (encrypted && !aesKey) throw new Error('Encrypted transfer requires passphrase');
+    if (!encrypted && aesKey) throw new Error('Unencrypted metadata on an encrypted transfer');
+    if (encrypted) payload = await decryptMeta(aesKey, session.transferId, flags, payload);
 
     let obj = null;
     try {
       obj = JSON.parse(_dec.decode(payload));
     } catch {
-      return;
+      obj = null;
     }
 
-    if (!obj || typeof obj !== 'object' || obj.v !== 1) return;
+    if (!obj || typeof obj !== 'object' || obj.v !== 1) {
+      if (mustBeAuthentic) throw new Error('Encrypted transfer metadata is unreadable');
+      return;
+    }
 
     const safePath = sanitizeRelativeTransferPath(obj.path);
     const safeName = sanitizeFileName(obj.name);
@@ -5241,28 +6114,34 @@ async function handleIncomingSession(session) {
       }
     }
 
-    if (safePath && !writable) {
+    if (safePath) {
       saveRelativePath = safePath;
       const baseName = getTransferPathBasename(safePath);
       if (baseName) saveName = baseName;
     }
 
-    if (safeName) {
-      // Only use the suggested name if we haven't opened the output file yet.
-      if (!writable) saveName = safeName;
-    }
+    if (safeName) saveName = safeName;
 
-    if (Number.isFinite(obj.size) && obj.size >= 0) {
-      expectedBytes = Math.floor(obj.size);
+    if (Number.isSafeInteger(obj.size) && obj.size >= 0) {
+      expectedBytes = obj.size;
       updateTransferLedgerTransfer(ledgerTransfer, {
         totalBytes: expectedBytes,
       });
+    }
+
+    if (mustBeAuthentic && expectedBytes === null) {
+      throw new Error('Encrypted transfer metadata does not state the file size');
+    }
+
+    if (typeof obj.type === 'string') {
+      // Only used to label a download-mode Blob; never trusted beyond that.
+      const t = obj.type.trim().toLowerCase();
+      if (/^[a-z0-9][a-z0-9.+-]{0,60}\/[a-z0-9][a-z0-9.+-]{0,60}$/.test(t)) metaType = t;
     }
   }
 
   session.onMeta = (e) => {
     metaEvent = e;
-    maybeApplyMeta().catch((err) => { metaFatal = err; });
   };
 
   // META can arrive before app wiring attaches the callback.
@@ -5290,24 +6169,32 @@ async function handleIncomingSession(session) {
     } catch {}
   }, { label: 'Stop' });
 
+  liveTransferCount += 1;
+  renderStateStrip();
+
   try {
     const passphrase = getLocalPassphrase();
     if (passphrase) {
       row.setStatus('deriving key');
-      aesKey = await deriveAesGcmKey(passphrase, session.transferId);
+      aesKey = await deriveInboundKey(passphrase, session.transferId);
     }
 
-    // If META arrived while deriving, apply it now.
-    await maybeApplyMeta();
+    // Nothing is named or opened before the first CHUNK (or END) is here. Deciding any
+    // earlier would be deciding before the sender's metadata has arrived, and the file
+    // would be saved under a placeholder name.
+    let next = await reader.read();
+    if (cancelled) throw new Error('cancelled');
+    await applyMeta();
 
     outputName = saveName || DEFAULT_NAME;
     outputRelativePath = saveRelativePath || outputName;
 
     if (receiveDirHandle && typeof receiveDirHandle.getFileHandle === 'function') {
-      const target = await resolveReceiveWriteTarget(receiveDirHandle, id, {
+      const target = await resolveReceiveWriteTargetExclusive(receiveDirHandle, id, {
         relativePath: saveRelativePath,
         fallbackName: saveName || DEFAULT_NAME,
       });
+      createdTarget = target;
       outputName = target.fileName;
       outputRelativePath = target.savedRelativePath || target.fileName;
       const fileHandle = target.fileHandle;
@@ -5320,8 +6207,25 @@ async function handleIncomingSession(session) {
         state: 'receiving',
         detail: `Saving into ${buildReceiveDestinationPath(outputRelativePath)}`,
       });
+      sinkMode = 'folder';
+    } else if (receiveSinkMode === 'download') {
+      // Download mode: collect in bounded memory, then hand the browser a file.
+      sinkMode = 'download';
+      if (Number.isFinite(expectedBytes) && expectedBytes > 0 && !downloadBudget.canHold(expectedBytes)) {
+        throw new DownloadBudgetExceededError(downloadBudget.limitBytes);
+      }
+      memorySink = new MemoryDownloadSink(downloadBudget);
+      row.setTitle(outputRelativePath || outputName);
+      row.setStatus(aesKey ? 'decrypting + receiving' : 'receiving');
+      row.setOutcome('Held in this tab’s memory until complete, then offered as a download.', {});
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        title: outputRelativePath || outputName,
+        state: 'receiving',
+        detail: `Receiving ${outputRelativePath || outputName} for download`,
+      });
     } else {
       discard = true;
+      sinkMode = 'discard';
       row.setTitle(outputRelativePath || outputName);
       row.setStatus(aesKey ? `decrypting + discarding: ${outputRelativePath}` : `discarding: ${outputRelativePath}`);
       row.setOutcome(`destination: ${buildReceiveDestinationPath(outputRelativePath || outputName)}`, { warn: true });
@@ -5332,16 +6236,16 @@ async function handleIncomingSession(session) {
       });
     }
 
-    const modeLabel = discard
-      ? (aesKey ? 'decrypting + discarding (no receive folder)' : 'discarding (no receive folder)')
-      : (aesKey ? `decrypting + saving: ${outputRelativePath}` : `saving: ${outputRelativePath}`);
+    const modeLabel = sinkMode === 'download'
+      ? (aesKey ? 'decrypting + receiving' : 'receiving')
+      : (discard
+        ? (aesKey ? 'decrypting + discarding (no receive folder)' : 'discarding (no receive folder)')
+        : (aesKey ? `decrypting + saving: ${outputRelativePath}` : `saving: ${outputRelativePath}`));
 
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = next;
       if (done) break;
       if (cancelled) break;
-
-      if (metaFatal) throw metaFatal;
 
       const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
       let out = chunk;
@@ -5369,7 +6273,10 @@ async function handleIncomingSession(session) {
         lastSpeedBytes = bytes;
       }
 
-      if (!discard && writable) {
+      if (memorySink) {
+        // Throws DownloadBudgetExceededError once the shared limit is hit.
+        memorySink.write(out);
+      } else if (!discard && writable) {
         await writable.write(out);
       }
 
@@ -5383,20 +6290,47 @@ async function handleIncomingSession(session) {
       }
 
       if (IS_E2E && E2E_RECV_DELAY_MS > 0) {
-        // Test-only slow consumer simulation.
-        // This may trigger receiver backpressure overflow aborts by design.
+        // Test-only slow consumer simulation. With flow control negotiated the
+        // sender is paced to this rate; without it the bounded receive queue
+        // overflows and the transfer aborts by design.
         // eslint-disable-next-line no-await-in-loop
         await new Promise((r) => setTimeout(r, E2E_RECV_DELAY_MS));
       }
+
+      consumedChunks++;
+      if (ackFlow && (consumedChunks % FLOW_ACK_EVERY_CHUNKS) === 0) {
+        sendFlowAck(session.transferId, consumedChunks);
+      }
+
+      // eslint-disable-next-line no-await-in-loop
+      next = await reader.read();
     }
 
-    if (writable) {
+    // The sender said how long the file is. Anything else is not the file: keep nothing.
+    if (!cancelled && expectedBytes !== null && bytes !== expectedBytes) {
+      throw new Error(`Incomplete transfer: received ${bytes} of ${expectedBytes} bytes`);
+    }
+
+    if (writable && !cancelled) {
       await writable.close();
       writable = null;
+      createdTarget = null;
     }
 
     if (cancelled) {
+      if (memorySink) {
+        memorySink.abort();
+        memorySink = null;
+      }
+      if (writable) {
+        try { await writable.abort(); } catch {}
+        writable = null;
+      }
+      await removeUnfinishedReceiveFile(createdTarget);
+      createdTarget = null;
       row.setStatus('cancelled');
+      row.setProgress(-1);
+      row.setSpeed('');
       row.setOutcome('inbound cancelled before completion', { warn: true });
       addActivity('warn', `Inbound cancelled: ${id.slice(0, 8)}`);
       updateTransferLedgerTransfer(ledgerTransfer, {
@@ -5408,41 +6342,84 @@ async function handleIncomingSession(session) {
     }
 
     const finalLabel = outputRelativePath || outputName;
-    const outcomeText = discard
+    const receiptSink = sinkMode === 'download' ? 'download' : (discard ? 'discarded' : 'saved');
+    let outcomeText = discard
       ? `discarded -> ${finalLabel}`
       : `saved -> ${buildReceiveDestinationPath(finalLabel)}`;
 
-    if (aesKey) {
+    if (sinkMode === 'download') {
+      const held = memorySink.finish(metaType);
+      memorySink = null;
+      const downloadName = sanitizeFileName(getTransferPathBasename(finalLabel) || finalLabel) || DEFAULT_NAME;
+      const offered = offerHeldDownload(row, held, downloadName);
+      if (!offered) throw new Error('Could not hand the file to the browser');
+      outcomeText = `downloaded -> ${downloadName}`;
+      row.setStatus(aesKey ? 'received (decrypted, download started)' : 'received (download started)');
+      row.setOutcome(
+        'The download has started. If your browser asked for permission or blocked it, press Save again. The file stays in this tab’s memory until you press Remove or leave the room.',
+        { ok: true }
+      );
+    } else if (aesKey) {
       row.setStatus(discard ? 'received (decrypted, discarded)' : 'received (decrypted, saved)');
     } else {
       row.setStatus(discard ? 'received (discarded)' : 'received (saved)');
     }
     updateTransferLedgerTransfer(ledgerTransfer, {
       bytes,
-      state: discard ? 'received-discarded' : 'received-saved',
-      sink: discard ? 'discarded' : 'saved',
+      state: sinkMode === 'download' ? 'received-download' : (discard ? 'received-discarded' : 'received-saved'),
+      sink: receiptSink,
       detail: outcomeText,
       outcome: outcomeText,
     });
-    row.setOutcome(outcomeText, { ok: !discard, warn: discard });
+    if (sinkMode !== 'download') row.setOutcome(outcomeText, { ok: !discard, warn: discard });
     addActivity('transfer', `Inbound complete: ${finalLabel} (${formatBytes(bytes)}) [${outcomeText}]`);
     if (expectedBytes && expectedBytes > 0) row.setProgress(100);
     row.setSpeed('');
-    sendReceipt(session.transferId, {
-      aesKey,
+    sessionFinishedTransfers += 1;
+    sendReceiptOnce({
       status: 'ok',
-      sink: discard ? 'discarded' : 'saved',
+      sink: receiptSink,
       bytes,
     }).catch(() => {});
     if (IS_E2E && E2E_STATE) E2E_STATE.recvDoneCount = (E2E_STATE.recvDoneCount || 0) + 1;
     if (E2E_STATE) E2E_STATE.recvDone = true;
     if (E2E_STATE) E2E_STATE.lastInboundOutcome = outcomeText;
   } catch (err) {
-    row.setStatus(cancelled ? 'cancelled' : 'aborted');
-    row.setOutcome(cancelled ? 'inbound cancelled' : 'inbound aborted', { warn: true });
+    const overLimit = err instanceof DownloadBudgetExceededError;
+    if (memorySink) {
+      memorySink.abort();
+      memorySink = null;
+    }
+    row.setProgress(-1);
+    row.setSpeed('');
+    if (overLimit) {
+      const limitText = formatBytes(downloadBudget.limitBytes);
+      row.setStatus('too large for download mode');
+      row.setOutcome(
+        `Download mode can hold ${limitText} at a time in this tab’s memory, and this file does not fit. Choose “Save to a folder” (Chrome or Edge on a computer), or remove finished downloads, then ask for the file again.`,
+        { warn: true }
+      );
+      showNotice({
+        tone: 'warn',
+        title: 'That file is too large for download mode',
+        text: `This browser can hold ${limitText} of incoming files in memory at a time. Switch to “Save to a folder” to receive larger files, then ask the other device to send it again.`,
+      });
+      // Tell the sender why. The receipt has to be queued before the abort
+      // below (frames are sent in order), or the sender would stop tracking
+      // this transfer before the explanation arrives.
+      try {
+        await sendReceiptOnce({ status: 'abort', reason: 'too_large' });
+      } catch {}
+    } else {
+      row.setStatus(cancelled ? 'cancelled' : 'aborted');
+      row.setOutcome(cancelled ? 'inbound cancelled' : 'inbound aborted', { warn: true });
+    }
     try {
       if (writable) await writable.abort();
     } catch {}
+    writable = null;
+    await removeUnfinishedReceiveFile(createdTarget);
+    createdTarget = null;
     try {
       const p = reader.cancel();
       if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -5463,6 +6440,8 @@ async function handleIncomingSession(session) {
   } finally {
     try { reader.releaseLock(); } catch {}
     row.setCancel(null);
+    liveTransferCount = Math.max(0, liveTransferCount - 1);
+    renderStateStrip();
   }
 }
 
@@ -5470,6 +6449,11 @@ async function handleIncomingSession(session) {
 
 function cleanup() {
   addActivity('conn', 'Session cleanup');
+  sessionEpoch += 1;
+  linkEpoch += 1;
+  resetLinkBinding();
+  resetOutboundQueue();
+  if (E2E_STATE) E2E_STATE.linkBound = false;
   transportOpen = false;
   peerReady = false;
   peerCapabilities = null;
@@ -5499,7 +6483,14 @@ function cleanup() {
     restartTimer = null;
   }
   receiveDirHandle = null;
+  receiveSinkMode = 'discard';
   pendingIce = [];
+  peerHandshakeSeen = false;
+  securityPromptShown = false;
+  sessionFinishedTransfers = 0;
+  liveTransferCount = 0;
+  clearConnectGuidance();
+  releaseHeldDownloads();
   clearOutboundTransfers();
 
   // Cleanup structured layers first
@@ -5531,16 +6522,21 @@ function cleanup() {
   }
 
   if (ws) {
-    ws.onclose = null;
-    ws.close();
+    // Its handlers see that it is no longer the live socket and stand down; an attempt
+    // that was still connecting is settled that way instead of being left hanging.
+    const socket = ws;
     ws = null;
+    try { socket.close(); } catch {}
   }
 
-  if (transferSection) transferSection.hidden = false;
   createRoomBtn.disabled = false;
   joinRoomBtn.disabled = false;
   disconnectBtn.disabled = true;
 
+  // Files chosen for this session are not carried into the next one: whoever connects
+  // next may be somebody else.
+  setPendingOutboundEntries([], 'none');
+  clearOutboundPickerValues();
   fileInput.value = '';
   if (sendWeightInput) sendWeightInput.value = '1';
   if (sendWeightValue) sendWeightValue.textContent = '1';
@@ -5549,7 +6545,14 @@ function cleanup() {
   syncReceiveDestinationUI();
   setPeerState('');
   setCryptoState('');
-  if (passphraseInput) passphraseInput.value = '';
+  if (passphraseInput) {
+    passphraseInput.value = '';
+    passphraseInput.type = 'password';
+  }
+  if (togglePassphraseBtn) {
+    togglePassphraseBtn.textContent = 'Show';
+    togglePassphraseBtn.setAttribute('aria-pressed', 'false');
+  }
   if (roomJoinKeyInput) roomJoinKeyInput.value = '';
   if (invitePackageInput) invitePackageInput.value = '';
   resetInvitePackageState();
@@ -5890,7 +6893,31 @@ if (closeRoomBtn) {
   };
 }
 
+function handleRoomFailure(err, { creating = false } = {}) {
+  const message = err && err.message ? err.message : (creating ? 'create room failed' : 'join room failed');
+  setStatus(message);
+  showNotice({ tone: 'error', ...describeRoomFailure(message, { creating }) });
+  // The "invite read" confirmation would contradict the failure above it.
+  resetInvitePackageState();
+  if (E2E_STATE) E2E_STATE.error = message;
+  renderPeerState();
+  updateSendButton();
+}
+
+/**
+ * Creating or joining a room takes a moment, and a second press during it (or a press
+ * while an invite link is already joining by itself) would open a second signaling
+ * socket. That socket takes the other seat in the room and the two devices never meet.
+ */
+function beginRoomEntry() {
+  if (roomEntryInFlight || activeRoomId || ws) return false;
+  roomEntryInFlight = true;
+  return true;
+}
+
 createRoomBtn.onclick = async () => {
+  if (!beginRoomEntry()) return;
+  clearNotice();
   try { await RUNTIME_CONFIG_READY; } catch {}
 
   let roomId = roomIdInput.value.trim();
@@ -5924,24 +6951,35 @@ createRoomBtn.onclick = async () => {
       : 'Waiting for peer (signaling room created)');
     if (E2E_STATE) E2E_STATE.signaling = 'room-created';
   } catch (err) {
-    setStatus(err.message);
-    if (E2E_STATE) E2E_STATE.error = err && err.message ? err.message : 'create room failed';
+    if (!(err && err.superseded)) handleRoomFailure(err, { creating: true });
+  } finally {
+    roomEntryInFlight = false;
   }
 };
 
 joinRoomBtn.onclick = async () => {
-  try { await RUNTIME_CONFIG_READY; } catch {}
-
-  const roomId = roomIdInput.value.trim();
-  if (!roomId) return;
-  const roomJoinKey = sanitizeRoomJoinKey(roomJoinKeyInput ? roomJoinKeyInput.value : '');
-  if (!roomJoinKey) {
-    setStatus('Room auth key required to join');
-    return;
-  }
-  activeRoomJoinKey = roomJoinKey;
-
+  if (!beginRoomEntry()) return;
   try {
+    clearNotice();
+    try { await RUNTIME_CONFIG_READY; } catch {}
+
+    const roomId = roomIdInput.value.trim();
+    if (!roomId) {
+      setStatus('Room ID required to join');
+      return;
+    }
+    const roomJoinKey = sanitizeRoomJoinKey(roomJoinKeyInput ? roomJoinKeyInput.value : '');
+    if (!roomJoinKey) {
+      setStatus('Room auth key required to join');
+      showNotice({
+        tone: 'error',
+        title: 'That invite is missing its join key',
+        text: 'Paste the complete invite or link exactly as it was sent, then join again.',
+      });
+      return;
+    }
+    activeRoomJoinKey = roomJoinKey;
+
     await connectSignaling(roomId, false, roomJoinKey);
     createRoomBtn.disabled = true;
     joinRoomBtn.disabled = true;
@@ -5957,14 +6995,29 @@ joinRoomBtn.onclick = async () => {
       syncReceiveDestinationUI();
     }
   } catch (err) {
-    setStatus(err.message);
-    if (E2E_STATE) E2E_STATE.error = err && err.message ? err.message : 'join room failed';
+    if (!(err && err.superseded)) handleRoomFailure(err, { creating: false });
+  } finally {
+    roomEntryInFlight = false;
   }
 };
 
-disconnectBtn.onclick = cleanup;
+disconnectBtn.onclick = () => {
+  clearNotice();
+  cleanup();
+};
 sendFileBtn.onclick = sendSelectedFile;
-window.onbeforeunload = cleanup;
+
+// Closing or reloading mid-transfer loses the transfer for good, so ask first.
+// The teardown itself runs on pagehide, i.e. only once the page really goes.
+window.addEventListener('beforeunload', (event) => {
+  if (!hasLiveTransfers()) return;
+  event.preventDefault();
+  // Legacy browsers need a return value to show their own generic prompt.
+  event.returnValue = '';
+});
+// Also covers pages parked in the back/forward cache: they could otherwise be
+// restored showing a session whose sockets are long dead.
+window.addEventListener('pagehide', () => cleanup());
 
 if (sendWeightInput && sendWeightValue) {
   sendWeightInput.oninput = () => {
@@ -5986,7 +7039,7 @@ if (roomJoinKeyInput) {
 
 if (invitePackageInput) {
   invitePackageInput.oninput = () => {
-    setInvitePackageState('Invite package loaded. Apply to continue.', true);
+    resetInvitePackageState();
     if (E2E_STATE) E2E_STATE.invitePackageParseState = 'pending';
   };
 }
@@ -6007,18 +7060,17 @@ if (generateRoomJoinKeyBtn && roomJoinKeyInput) {
 
 if (launchpadHostBtn) {
   launchpadHostBtn.onclick = () => {
+    if (roomEntryInFlight) return;
     if (createRoomBtn.disabled || activeRoomId || transportOpen || (ws && ws.readyState === WebSocket.OPEN)) {
       setStatus('Already connected. Disconnect first to host a new session.');
       return;
     }
 
-    if (roomIdInput && !roomIdInput.value.trim()) {
-      roomIdInput.value = generateRoomId();
-    }
-    const roomKey = sanitizeRoomJoinKey(roomJoinKeyInput ? roomJoinKeyInput.value : '');
-    if (!roomKey && roomJoinKeyInput) {
-      roomJoinKeyInput.value = generateRoomJoinKey();
-    }
+    // The one-click path always mints a brand-new room. Reusing the ID of an
+    // earlier session could collide with a room the other device still holds.
+    // (Typed values are honoured by "Create with these values" under Advanced.)
+    if (roomIdInput) roomIdInput.value = generateRoomId();
+    if (roomJoinKeyInput) roomJoinKeyInput.value = generateRoomJoinKey();
     updateJoinLink();
     createRoomBtn.click();
   };
@@ -6026,6 +7078,7 @@ if (launchpadHostBtn) {
 
 if (launchpadJoinBtn) {
   launchpadJoinBtn.onclick = () => {
+    if (roomEntryInFlight) return;
     if (joinRoomBtn.disabled || activeRoomId || transportOpen || (ws && ws.readyState === WebSocket.OPEN)) {
       setStatus('Already connected. Disconnect first to join another session.');
       return;
@@ -6078,8 +7131,8 @@ if (pasteInvitePackageBtn) {
         return;
       }
       if (invitePackageInput) invitePackageInput.value = text;
-      setInvitePackageState('Invite package pasted. Apply to continue.', true);
-      setStatus('Invite package pasted');
+      setInvitePackageState('Pasted. Press Join.', true);
+      setStatus('Invite pasted');
     } catch {
       setStatus('Clipboard read blocked. Paste package manually.');
     }
@@ -6292,14 +7345,16 @@ function onPassphraseChanged() {
   updateJoinLink();
   if (sharePassphraseBtn) sharePassphraseBtn.disabled = !getLocalPassphrase();
 
-  // If we're already "ready", update the peer with our crypto mode.
-  if (localReady) {
-    sendReadySignal();
+  // Keep the peer informed of our crypto mode, ready or not.
+  if (localReady || transportOpen) {
+    try { sendReadySignal(); } catch {}
   }
 
-  // If we are already connected and the peer is in passphrase mode, attempt
-  // verification immediately.
-  maybeSendPassphraseHandshake('local passphrase changed').catch(() => {});
+  // Prove the new passphrase once the person stops typing, then keep proving
+  // it until the peer answers with theirs.
+  if (transportOpen && getLocalCryptoMode() === 'passphrase') {
+    schedulePassphraseHandshakeAfterTyping();
+  }
 }
 
 if (passphraseInput) {
@@ -6425,6 +7480,7 @@ if (pickReceiveFolderBtn) {
         try { await dir.requestPermission({ mode: 'readwrite' }); } catch {}
       }
       receiveDirHandle = dir;
+      receiveSinkMode = 'folder';
       localReady = true;
       syncReceiveDestinationUI();
       sendReadySignal();
@@ -6440,6 +7496,7 @@ if (pickReceiveFolderBtn) {
 if (readyDiscardBtn) {
   readyDiscardBtn.onclick = () => {
     receiveDirHandle = null;
+    receiveSinkMode = 'discard';
     localReady = true;
     syncReceiveDestinationUI();
     sendReadySignal();
@@ -6447,35 +7504,31 @@ if (readyDiscardBtn) {
   };
 }
 
-if (copyReceiveDestinationBtn) {
-  copyReceiveDestinationBtn.onclick = async () => {
-    const text = getReceiveDestinationCopyText();
-    try {
-      const ok = await copyText(text);
-      setStatus(ok ? 'Receive destination copied' : 'Copy failed');
-    } catch {
-      setStatus('Copy failed');
-    }
+if (readyDownloadBtn) {
+  readyDownloadBtn.onclick = () => {
+    receiveDirHandle = null;
+    receiveSinkMode = 'download';
+    localReady = true;
+    syncReceiveDestinationUI();
+    sendReadySignal();
+    setStatus('Ready to receive (download when finished)');
   };
 }
 
-if (openReceiveFolderBtn) {
-  openReceiveFolderBtn.onclick = async () => {
-    const ok = await openReceiveFolderAtCurrentDestination();
-    if (ok) {
-      setStatus('Opened folder picker at receive destination');
-      return;
-    }
-    setStatus('Open folder unavailable');
+if (togglePassphraseBtn && passphraseInput) {
+  togglePassphraseBtn.onclick = () => {
+    const reveal = passphraseInput.type === 'password';
+    passphraseInput.type = reveal ? 'text' : 'password';
+    togglePassphraseBtn.textContent = reveal ? 'Hide' : 'Show';
+    togglePassphraseBtn.setAttribute('aria-pressed', String(reveal));
   };
 }
 
-if (operatorConsoleDetailsEl) {
-  operatorConsoleDetailsEl.open = !IS_E2E;
+if (noticeDismissBtn) {
+  noticeDismissBtn.onclick = () => clearNotice();
 }
 
 if (transferAdvancedDetailsEl) {
-  transferAdvancedDetailsEl.open = !IS_E2E;
   transferAdvancedDetailsEl.ontoggle = () => {
     renderStateStrip();
   };
@@ -6488,7 +7541,6 @@ renderTransferLedger();
 
 // Initialize send gating + status strip before any user interaction.
 updateSendButton();
-initConsoleNav();
 addActivity('conn', 'App ready');
 
 /* ---------- E2E Automation (Test-Only) ---------- */

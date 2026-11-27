@@ -1,5 +1,5 @@
 const claims = [
-  'No payload ever touches a server.',
+  'No file ever touches the signaling server.',
   'Signaling is stateless and exits the path.',
   'Abort ends the transfer cleanly and terminally.',
   'Session state exists only while the runtime is alive.'

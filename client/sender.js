@@ -12,6 +12,15 @@
  * - ABORT message on any failure
  * - Each message tagged with transferId
  * - Chunks indexed for ordering verification
+ *
+ * FLOW CONTROL (Stage 22, optional, negotiated by the app layer):
+ * - WebRTC gives the receiver no way to pause the sender, so without help a
+ *   receiver that is slower than the sender overflows its bounded queue and
+ *   has to abort.
+ * - With a flow window, the sender keeps at most `flowWindowChunks` chunks
+ *   unacknowledged. The receiver acknowledges chunks as it finishes consuming
+ *   them (MSG_ACK), which opens the window again.
+ * - The window is O(1) state: two counters, no buffering.
  */
 
 import {
@@ -20,6 +29,7 @@ import {
   encryptChunk,
   encryptMeta,
   GCM_TAG_BYTES,
+  MAX_CHUNK_INDEX,
 } from './crypto.js';
 
 // Protocol message types
@@ -28,6 +38,11 @@ const MSG_CHUNK = 0x02;
 const MSG_END = 0x03;
 const MSG_ABORT = 0x04;
 const MSG_META = 0x05;
+const MSG_ACK = 0x06;
+
+// Largest flow window the sender will honour. The receiver bounds its queue at
+// 4 MiB, so a window of full-size frames must stay comfortably below that.
+const MAX_FLOW_WINDOW_CHUNKS = 56;
 
 // META flags
 const META_FLAG_ENCRYPTED = 0x01;
@@ -159,22 +174,40 @@ class EpheraSender {
     let passphrase = null;
     let kdfIterations = null;
     let meta = null;
+    let flowWindowChunks = 0;
+    let deriveKey = null;
 
     if (weightOrOptions && typeof weightOrOptions === 'object') {
       weight = weightOrOptions.weight;
       passphrase = weightOrOptions.passphrase ?? null;
       kdfIterations = weightOrOptions.kdfIterations ?? null;
       meta = weightOrOptions.meta ?? null;
+      flowWindowChunks = weightOrOptions.flowWindowChunks ?? 0;
+      deriveKey = weightOrOptions.deriveKey ?? null;
     } else {
       weight = weightOrOptions;
       if (maybeOptions && typeof maybeOptions === 'object') {
         passphrase = maybeOptions.passphrase ?? null;
         kdfIterations = maybeOptions.kdfIterations ?? null;
         meta = maybeOptions.meta ?? null;
+        flowWindowChunks = maybeOptions.flowWindowChunks ?? 0;
+        deriveKey = maybeOptions.deriveKey ?? null;
       }
     }
 
+    // Stage 25: the caller can supply the key for this transfer (it knows the
+    // connection the transfer belongs to). With it, `passphrase` is not used.
+    // async (transferId: Uint8Array) => CryptoKey
+    this._deriveKey = typeof deriveKey === 'function' ? deriveKey : null;
+
     this.weight = Number.isFinite(weight) ? Math.max(1, Math.floor(weight)) : 1;
+
+    // Stage 22: receiver-driven flow window (0 = disabled; peer did not negotiate it).
+    this._flowWindow = Number.isFinite(flowWindowChunks) && flowWindowChunks >= 1
+      ? Math.min(MAX_FLOW_WINDOW_CHUNKS, Math.floor(flowWindowChunks))
+      : 0;
+    this._ackedChunks = 0;
+    this._ackWaiter = null;
 
     // Stage 6: optional app-layer encryption (passphrase-derived)
     this.passphrase = sanitizePassphrase(passphrase);
@@ -215,6 +248,7 @@ class EpheraSender {
     this.stream = readableStream;
     this.transferId = generateTransferId();
     this.chunkIndex = 0;
+    this._ackedChunks = 0;
     this.completed = false;
 
     // Serialize metadata once per transfer (small, bounded).
@@ -242,7 +276,13 @@ class EpheraSender {
     this._attachTransport();
 
     try {
-      if (this.passphrase) {
+      if (this._deriveKey) {
+        const key = await this._deriveKey(this.transferId);
+        // No key is a failure, never a reason to send in the clear.
+        if (!key) throw new Error('Transfer key unavailable');
+        if (this.destroyed) throw createTransferTerminationError(this.cancelReason);
+        this._aesKey = key;
+      } else if (this.passphrase) {
         // Derive once per transfer (salt = transferId)
         this._aesKey = await deriveAesGcmKey(this.passphrase, this.transferId, {
           ...(this.kdfIterations ? { iterations: this.kdfIterations } : null),
@@ -266,10 +306,47 @@ class EpheraSender {
     this.destroy();
   }
 
+  /**
+   * Stage 22: the receiver has finished consuming chunks [0, ackedChunks).
+   * Peer input is never trusted beyond what was actually sent, and an ACK can
+   * only move the window forward.
+   */
+  handleAck(ackedChunks) {
+    if (this.destroyed || !this.active) return;
+    if (!Number.isInteger(ackedChunks) || ackedChunks < 0) return;
+
+    const next = Math.min(ackedChunks, this.chunkIndex);
+    if (next <= this._ackedChunks) return;
+
+    this._ackedChunks = next;
+    this._wakeAckWaiter();
+  }
+
+  _flowWindowIsFull() {
+    return this._flowWindow > 0 && (this.chunkIndex - this._ackedChunks) >= this._flowWindow;
+  }
+
+  _waitForAck() {
+    return new Promise((resolve) => {
+      this._ackWaiter = resolve;
+    });
+  }
+
+  _wakeAckWaiter() {
+    if (!this._ackWaiter) return;
+    const resume = this._ackWaiter;
+    this._ackWaiter = null;
+    try { resume(); } catch {}
+  }
+
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
     this.active = false;
+
+    // Release a pull() that is parked on the flow window so it can observe
+    // the termination instead of waiting for an ACK that will never matter.
+    this._wakeAckWaiter();
 
     // Send ABORT if transfer started but did not complete normally
     if (this.transferId && !this.completed && !this._suppressAbort) {
@@ -302,10 +379,12 @@ class EpheraSender {
     // Clear protocol state
     this.transferId = null;
     this.chunkIndex = 0;
+    this._ackedChunks = 0;
     this.completed = false;
 
     // Clear crypto state
     this._aesKey = null;
+    this._deriveKey = null;
     this.passphrase = null;
     this.kdfIterations = null;
 
@@ -400,6 +479,22 @@ class EpheraSender {
             }
             return;
           }
+        }
+
+        // Stage 22: hold the next CHUNK until the receiver has consumed
+        // enough of the previous ones. START/META above are never gated.
+        while (self._flowWindowIsFull() && !self.destroyed) {
+          // eslint-disable-next-line no-await-in-loop
+          await self._waitForAck();
+        }
+        if (stopIfTerminated(controller)) return;
+
+        // The chunk index is a 32-bit wire field and doubles as the AES-GCM
+        // nonce counter. Fail closed long before it could wrap or collide
+        // with the reserved control-frame nonces.
+        if (self.chunkIndex > MAX_CHUNK_INDEX) {
+          try { controller.error(new Error('Transfer exceeds the maximum chunk count')); } catch {}
+          return;
         }
 
         // If we have pending bytes from a previously-read source chunk,
@@ -555,4 +650,13 @@ class EpheraSender {
   }
 }
 
-export { EpheraSender, MSG_START, MSG_CHUNK, MSG_END, MSG_ABORT, MSG_META };
+export {
+  EpheraSender,
+  MSG_START,
+  MSG_CHUNK,
+  MSG_END,
+  MSG_ABORT,
+  MSG_META,
+  MSG_ACK,
+  MAX_FLOW_WINDOW_CHUNKS,
+};

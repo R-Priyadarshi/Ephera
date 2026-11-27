@@ -1,3 +1,139 @@
+/*
+ * Inherited host styles.
+ *
+ * This landing was designed while embedded in a page whose stylesheet also
+ * styled bare elements and a few shared class names. Those rules shaped the
+ * final look: upper-case section titles, pill buttons, two-column grids and
+ * always-visible scene labels. That stylesheet has been replaced, so the rules
+ * that actually reached the landing live here now, carried over verbatim.
+ *
+ * They are scoped to the landing and must stay ABOVE the Tailwind layers:
+ * `:where()` keeps their original low specificity, so every later rule in this
+ * file still overrides them exactly as it did before.
+ */
+.landing-title:where(.ephera-premium-landing *) {
+  margin: 0px;
+  font-family: "Clash Display", Satoshi, "Space Grotesk", "Avenir Next", sans-serif;
+  font-size: clamp(2.1rem, 4vw, 3.5rem);
+  line-height: 1.03;
+  letter-spacing: -0.03em;
+  color: rgba(16, 30, 42, 0.98);
+}
+
+.landing-button:where(.ephera-premium-landing *) {
+  text-decoration: none;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  padding: 11px 16px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transition: transform 120ms, box-shadow 120ms, border-color 120ms, background 120ms;
+}
+
+.landing-button:hover:where(.ephera-premium-landing *) {
+  transform: translateY(-1px);
+}
+
+.landing-button-primary:where(.ephera-premium-landing *) {
+  color: rgba(255, 255, 255, 0.96);
+  background: linear-gradient(120deg, rgb(17, 79, 105), rgb(21, 111, 131));
+  border-color: rgba(17, 79, 105, 0.55);
+  box-shadow: rgba(17, 79, 105, 0.25) 0px 8px 22px;
+}
+
+.landing-button-secondary:where(.ephera-premium-landing *) {
+  color: rgba(121, 48, 26, 0.95);
+  border-color: rgba(173, 79, 44, 0.38);
+  background: rgba(173, 79, 44, 0.1);
+}
+
+h2:where(.ephera-premium-landing *) {
+  margin: 0px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(17, 79, 105, 0.92);
+}
+
+h3:where(.ephera-premium-landing *) {
+  margin: 0px 0px 10px;
+  font-size: 0.96rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.grid:where(.ephera-premium-landing *) {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 900px) {
+  .grid:where(.ephera-premium-landing *) {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+button:where(.ephera-premium-landing *) {
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(27, 27, 36, 0.16);
+  background: rgba(255, 255, 255, 0.72);
+  color: #1b1b24;
+  font-weight: 560;
+  cursor: pointer;
+  transition: transform 120ms, border-color 120ms, background 120ms, box-shadow 120ms;
+}
+
+button:hover:where(.ephera-premium-landing *) {
+  transform: translateY(-1px);
+  border-color: rgba(27, 27, 36, 0.26);
+  box-shadow: rgba(17, 30, 44, 0.08) 0px 4px 10px;
+}
+
+button:active:where(.ephera-premium-landing *) {
+  transform: translateY(0px);
+}
+
+button:disabled:where(.ephera-premium-landing *) {
+  cursor: not-allowed;
+  opacity: 0.48;
+  transform: none;
+  box-shadow: none;
+}
+
+@media (max-width: 860px) {
+  .landing-title:where(.ephera-premium-landing *) {
+    font-size: clamp(1.8rem, 8vw, 2.4rem);
+  }
+}
+
+@media (max-width: 560px) {
+  button:where(.ephera-premium-landing *) {
+    width: 100%;
+  }
+}
+
+.ephera-premium-landing .landing-node-label {
+  display: block;
+  position: absolute;
+  color: rgba(163, 195, 218, 0.68);
+  font-size: 0.68rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+@media (max-width: 1180px) {
+  .landing-grid-overlay:where(.ephera-premium-landing *),
+  [class*="radial-gradient"]:where(.ephera-premium-landing *) {
+    pointer-events: none !important;
+    z-index: -1 !important;
+  }
+}
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -79,28 +215,11 @@
 }
 
 @layer components {
-  .app.app-shell-landing {
-    width: 100%;
-    max-width: none;
-    min-height: 100svh;
-    margin: 0;
-    padding: 0;
-  }
-
-  .app.app-shell-landing::before,
-  .app.app-shell-landing::after,
-  .app.app-shell-landing .product-bar {
-    display: none !important;
-  }
-
-  .app.app-shell-landing .landing-shell {
-    display: block;
-    margin: 0;
-    padding: 0;
-  }
-
-  #landing-react-root,
-  .app.app-shell-landing #landing-react-root {
+  /* The host page (client/app.css) owns the wrappers around this landing.
+     Rules for them used to sit here too, but Tailwind only emitted them when
+     the word "app" happened to appear somewhere in the page copy, so whether
+     they applied depended on wording. They are gone; app.css is the one owner. */
+  #landing-react-root {
     min-height: 100svh;
   }
 

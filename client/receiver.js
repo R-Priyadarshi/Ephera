@@ -18,6 +18,10 @@ const MSG_CHUNK = 0x02;
 const MSG_END = 0x03;
 const MSG_ABORT = 0x04;
 const MSG_META = 0x05;
+// Stage 22: flow-control acknowledgement, sent by the *consumer* of a transfer
+// back to its sender: [type(1)] [transferId(8)] [ackedChunks(4)].
+const MSG_ACK = 0x06;
+const ACK_FRAME_BYTES = 13;
 
 // Keep META bounded; the sender caps at 2048 bytes (plaintext) + tag.
 const MAX_META_BYTES = 4096;
@@ -66,6 +70,28 @@ function decodeTotalChunks(data) {
   ) >>> 0;
 }
 
+function decodeAckedChunks(data) {
+  return decodeChunkIndex(data);
+}
+
+/**
+ * Build a flow-control ACK: "chunks [0, ackedChunks) of this transfer have
+ * been fully consumed on this side".
+ */
+function encodeAckFrame(transferId, ackedChunks) {
+  if (!(transferId instanceof Uint8Array) || transferId.length !== 8) return null;
+  if (!Number.isInteger(ackedChunks) || ackedChunks < 0 || ackedChunks > 0xffffffff) return null;
+
+  const msg = new Uint8Array(ACK_FRAME_BYTES);
+  msg[0] = MSG_ACK;
+  msg.set(transferId, 1);
+  msg[9] = (ackedChunks >>> 24) & 0xff;
+  msg[10] = (ackedChunks >>> 16) & 0xff;
+  msg[11] = (ackedChunks >>> 8) & 0xff;
+  msg[12] = ackedChunks & 0xff;
+  return msg;
+}
+
 /* ---------- Receiver ---------- */
 
 class EpheraReceiver {
@@ -77,6 +103,11 @@ class EpheraReceiver {
 
     // Passive observer ONLY (must not affect logic)
     this.onSessionEvent = null;
+
+    // Called once, with a short reason, when the peer sends a frame this decoder
+    // cannot accept. Decoding stops at that point, so the owner has to end the
+    // sessions that would otherwise wait forever.
+    this.onProtocolError = null;
 
     this._handleFrame = this._handleFrame.bind(this);
     this._handleClose = this._handleClose.bind(this);
@@ -99,6 +130,15 @@ class EpheraReceiver {
 
     this._detachTransport();
     this.onSessionEvent = null;
+    this.onProtocolError = null;
+  }
+
+  _fail(reason) {
+    const report = this.onProtocolError;
+    this.destroy();
+    if (report) {
+      try { report(reason); } catch {}
+    }
   }
 
   /* ---------- Protocol decoding ---------- */
@@ -109,7 +149,7 @@ class EpheraReceiver {
     const frame = data instanceof Uint8Array ? data : new Uint8Array(data);
 
     if (frame.byteLength < 9) {
-      this.destroy();
+      this._fail('frame too short');
       return;
     }
 
@@ -125,7 +165,7 @@ class EpheraReceiver {
 
       case MSG_CHUNK:
         if (frame.byteLength < 13) {
-          this.destroy();
+          this._fail('chunk frame too short');
           return;
         }
         event = {
@@ -138,7 +178,7 @@ class EpheraReceiver {
 
       case MSG_END:
         if (frame.byteLength < 13) {
-          this.destroy();
+          this._fail('end frame too short');
           return;
         }
         event = {
@@ -152,9 +192,23 @@ class EpheraReceiver {
         event = { type, transferId };
         break;
 
+      case MSG_ACK:
+        // Addressed to the sender of an outbound transfer. Decoded here only
+        // so the frame is a known, strictly-framed type; routing ignores it.
+        if (frame.byteLength !== ACK_FRAME_BYTES) {
+          this._fail('ack frame has the wrong length');
+          return;
+        }
+        event = {
+          type,
+          transferId,
+          ackedChunks: decodeAckedChunks(frame),
+        };
+        break;
+
       case MSG_META: {
         if (frame.byteLength < 12) {
-          this.destroy();
+          this._fail('meta frame too short');
           return;
         }
 
@@ -162,13 +216,13 @@ class EpheraReceiver {
         const metaLen = decodeMetaLength(frame);
 
         if (metaLen > MAX_META_BYTES) {
-          this.destroy();
+          this._fail('meta frame too large');
           return;
         }
 
         // Enforce deterministic framing: metaLen must match remaining bytes exactly.
         if (12 + metaLen !== frame.byteLength) {
-          this.destroy();
+          this._fail('meta frame length mismatch');
           return;
         }
 
@@ -182,7 +236,7 @@ class EpheraReceiver {
       }
 
       default:
-        this.destroy();
+        this._fail('unknown frame type');
         return;
     }
 
@@ -239,4 +293,14 @@ class EpheraReceiver {
   }
 }
 
-export { EpheraReceiver, MSG_START, MSG_CHUNK, MSG_END, MSG_ABORT, MSG_META };
+export {
+  EpheraReceiver,
+  MSG_START,
+  MSG_CHUNK,
+  MSG_END,
+  MSG_ABORT,
+  MSG_META,
+  MSG_ACK,
+  encodeAckFrame,
+  decodeAckedChunks,
+};

@@ -62,7 +62,7 @@ export default function ProductPreview() {
             <p className="landing-kicker">Live product preview</p>
             <h2 className="landing-title mt-4 max-w-[10ch]">The transfer surface should feel alive, not simulated.</h2>
             <p className="landing-copy-soft mt-6 max-w-[25rem]">
-              This is an operational cockpit built around the direct path itself. Connection, verification, and payload movement sit inside one readable surface.
+              One screen built around the direct path itself. Connecting, verifying and moving files sit in one readable place, and the heading always says what to do next.
             </p>
           </div>
 
@@ -70,7 +70,7 @@ export default function ProductPreview() {
             <div className="landing-panel-strong overflow-hidden p-5 sm:p-6 xl:p-7">
               <div className="landing-panel flex flex-col gap-4 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
                 <div>
-                  <p className="landing-kicker">Ephera live cockpit</p>
+                  <p className="landing-kicker">Ephera live session</p>
                   <p className="mt-1 text-lg font-semibold tracking-[-0.03em] text-white">Transfer boundary online</p>
                 </div>
 

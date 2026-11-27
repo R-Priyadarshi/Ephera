@@ -469,9 +469,15 @@ class EpheraTransport {
     };
 
     this.channel.onmessage = (e) => {
-      const data = e.data instanceof Uint8Array
-        ? e.data
-        : new Uint8Array(e.data);
+      // Frames are binary. Anything else is dropped: a text message handed to
+      // `new Uint8Array(string)` is read as a length, so "1000000000" would
+      // allocate a gigabyte.
+      const raw = e.data;
+      let data = null;
+      if (raw instanceof Uint8Array) data = raw;
+      else if (raw instanceof ArrayBuffer) data = new Uint8Array(raw);
+      else if (ArrayBuffer.isView(raw)) data = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      if (!data) return;
       this._emit('chunk', data);
     };
   }

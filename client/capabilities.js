@@ -18,11 +18,31 @@ export const DEFAULT_FEATURES = Object.freeze([
   'ready-v1',
   'meaning-v1',
   'receipt-v1',
+  // Receipts are encrypted in their own nonce/AAD domain (Stage 21).
+  'receipt-v2',
   'secure-passphrase-v1',
+  // Receiver-driven flow window with MSG_ACK (Stage 22). Optional: a peer
+  // that does not advertise it is sent no ACK frames and no window is applied.
+  'flow-v1',
+  // Passphrase keys are bound to the connection and the direction, a transfer id is
+  // accepted once, and an encrypted transfer must state its size (Stage 25).
+  'link-binding-v1',
 ]);
 
+export const FEATURE_FLOW_CONTROL = 'flow-v1';
+export const FEATURE_LINK_BINDING = 'link-binding-v1';
+
+export function peerSupportsFeature(peerCaps, feature) {
+  const caps = sanitizeCapabilities(peerCaps);
+  if (!caps || typeof feature !== 'string') return false;
+  return caps.features.includes(feature);
+}
+
+// Required, not optional: a peer that could opt out of the Stage 25 binding could be
+// talked into the older, unbound keys by whoever relays the capability messages.
 export const DEFAULT_REQUIRED_FEATURES = Object.freeze([
   'capabilities-v1',
+  'link-binding-v1',
 ]);
 
 function toVersion(value) {

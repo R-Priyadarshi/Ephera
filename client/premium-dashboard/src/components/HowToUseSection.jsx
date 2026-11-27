@@ -3,65 +3,65 @@ import { motion } from 'framer-motion';
 const quickSteps = [
   {
     title: 'Open Ephera on both devices',
-    short: 'One device will host. The other device will join.',
+    short: 'One device creates the room. The other one joins it.',
     details: [
-      'Open https://ephera.onrender.com on both devices. Chrome or Edge gives the fullest folder-saving experience.',
-      'Press Launch Dashboard on each device. Keep both browser tabs open, both devices awake, and both devices connected to the internet.',
-      'Look at Environment Preflight. WebRTC must be available. HTTPS, folder access, and clipboard support are checked separately.'
+      'Open https://ephera.onrender.com on both devices and press Launch Dashboard. Any current browser works, on a computer or a phone.',
+      'Keep both tabs open, and both devices awake and online, until the transfer has finished.',
+      'The four numbered steps at the top of the screen (Room, Connect, Verify, Transfer) show where you are. The heading under them always says what to do next.'
     ]
   },
   {
-    title: 'Device A hosts the room',
-    short: 'The host opens a temporary private meeting place.',
+    title: 'Device A creates the room',
+    short: 'A temporary, private meeting place for two browsers.',
     details: [
-      'On Device A, press Host Secure Session. Ephera creates a Room ID and Room Auth Key when those boxes are empty.',
-      'Ephera also creates a random Secure Mode passphrase when the host has not entered one. The host becomes the room owner.',
-      'Creating a room sends no file. It only prepares the temporary signaling boundary and waits for Device B.'
+      'On Device A, press Create a room. Ephera generates a room ID, a join key and an encryption passphrase in that tab\'s memory.',
+      'Creating a room sends no file. It only tells the server that two browsers want to meet.',
+      'The screen now shows the invite and the passphrase, and waits for Device B.'
     ]
   },
   {
-    title: 'Share one trusted invitation',
-    short: 'Give Device B the temporary keys needed to enter.',
+    title: 'Send the invite',
+    short: 'Give Device B what it needs to get in.',
     details: [
-      'The easiest option is Copy Invite Package. Send that package to the intended receiver through a trusted private message.',
-      'You can instead share the Join Link or show the Invite QR. A QR contains room secrets, so do not display it where strangers can scan it.',
-      'A normal join link includes the Room Auth Key but not the passphrase. Share the passphrase separately unless you deliberately enable Include passphrase in join link.'
+      'Press Copy link and send it to the other person, or press Show QR code and let them scan it.',
+      'The link does not contain the passphrase unless you tick the box under it. Without that box, send the passphrase separately (Copy, in the Passphrase card), ideally through a different app.',
+      'Copy link and passphrase together puts everything into one message. It is the quickest option; use it when you trust the channel you send it through.'
     ]
   },
   {
     title: 'Device B joins',
-    short: 'The receiver uses the invitation to meet Device A.',
+    short: 'Open the link, paste the invite, or scan the code.',
     details: [
-      'Paste the package and press Apply + Join, open the join link, scan the QR image, or use Start Camera Scan.',
-      'Apply Package fills the fields without joining. Apply + Join fills them and joins immediately. A valid scanned QR also joins immediately.',
-      'Wait for the state strip to show signaling online and P2P up. This means the two browsers have opened their WebRTC lane.'
+      'Opening the invite link joins straight away. Otherwise paste the invite into Join a room and press Join, or press Scan QR code.',
+      'The two browsers now look for a direct route to each other. This normally takes a few seconds.',
+      'If the link did not include the passphrase, Device B is asked for it. Type or paste it into the Passphrase box; the Verify step turns green on both devices as soon as the two match.'
     ]
   },
   {
-    title: 'Device B chooses what receiving means',
-    short: 'The receiver, not the sender, decides where bytes go.',
+    title: 'Device B chooses how to receive',
+    short: 'The receiver, not the sender, decides where the bytes go.',
     details: [
-      'Choose Pick Receive Folder to save incoming files. Approve the browser permission and select the destination folder.',
-      'Choose Ready (Discard) when you only want to verify the transfer. Ephera reads the incoming stream and throws it away instead of saving a file.',
-      'The receiver must choose one of these modes before Send unlocks on Device A. The sender cannot choose or change the receiver\'s folder.'
+      'Save to a folder writes each file straight to disk as it arrives. It is the best choice for large files and is offered in Chrome and Edge on a computer.',
+      'Download when finished works in every browser, phones included. The file is held in the tab\'s memory until it is complete and is then handed to the browser as a normal download. The size limit is shown on the button.',
+      'Test only receives and checks the files and keeps nothing. Until Device B picks one of the three, Send stays locked on Device A.'
     ]
   },
   {
-    title: 'Device A chooses and sends',
-    short: 'Files move only after every safety gate is green.',
+    title: 'Device A chooses files and sends',
+    short: 'Files move only once everything above is in place.',
     details: [
-      'Use Choose Files for one or many files, Choose Folder for a folder tree, or drop files/folders into the transfer bay.',
-      'Check the room, P2P, peer ready, and crypto chips. If Send is disabled, the text directly below it explains the missing step.',
-      'Press Send. Watch each row for bytes, percentage, speed, completion, and the receiver\'s saved-or-discarded receipt.'
+      'Drop files into the Send box, or press Choose files or Choose a folder.',
+      'If Send is still grey, the line directly under it says exactly what is missing.',
+      'Press Send. Each file gets its own row under Transfers, with progress, speed and a Cancel button.'
     ]
   },
   {
     title: 'Finish cleanly',
-    short: 'End the temporary lane when both people are done.',
+    short: 'End the session when both people are done.',
     details: [
-      'Wait for a successful delivery receipt before closing either tab. Sent means streaming finished; delivered confirms what the receiver did.',
-      'Press Disconnect to leave without closing the room for everyone. The owner can press Close Room to remove the room for all connected peers.',
-      'Ephera keeps no cloud copy or recovery history. Refreshing, closing, disconnecting, or aborting means a failed transfer must start again from the beginning.'
+      'Wait until every row on Device A says delivered. Sent means the bytes left; delivered means Device B confirmed it has the whole file.',
+      'Press Leave room when you are done. The other device is told that the session ended.',
+      'Ephera keeps no copy and no history. An interrupted transfer cannot be resumed: connect again and send the file from the start.'
     ]
   }
 ];
@@ -71,146 +71,143 @@ const manualChapters = [
     number: '01',
     eyebrow: 'Invitations',
     title: 'Every way to bring in the second device',
-    intro: 'An invitation is like a temporary ticket. It identifies the room and proves that the joining device was invited.',
+    intro: 'An invite is a temporary ticket. It names the room and proves that the joining device was invited.',
     items: [
-      ['Invite Package', 'Contains the Room ID, Room Auth Key, join link, and a passphrase snapshot. Copy it only after hosting a room. Ephera accepts its own text format, a supported JSON package, or a raw join link.'],
-      ['Paste Package', 'Reads clipboard text when the browser allows it. If clipboard permission is blocked, click the text box and paste manually.'],
-      ['Apply Package', 'Checks the package and fills Room ID, Room Auth Key, and passphrase when present. It does not connect yet.'],
-      ['Apply + Join', 'Checks the package, fills its values, and immediately starts joining. Missing or invalid room credentials fail closed.'],
-      ['Join Link', 'Copy Link copies the generated invitation. Share opens the device share sheet when available. Opening that link automatically joins. Secret values use the URL fragment so they are not sent in the normal HTTP request, and Ephera removes them from the address bar after reading them.'],
-      ['Show Invite QR', 'Draws the invitation locally. Clear QR removes it from the screen. Scan QR Image reads a screenshot/photo. Start Camera Scan begins live scanning, and Stop Camera turns off the preview and releases the camera.'],
-      ['Share buttons', 'On browsers with the system Share API, Share opens the device share sheet. Otherwise Ephera falls back to copying when possible.']
+      ['Invite link', 'Copy link copies it, and Share opens the device share sheet where the browser has one. Opening the link joins immediately. The secret parts sit after the # in the address, which browsers never send to a server, and Ephera removes them from the address bar as soon as it has read them.'],
+      ['Passphrase in the link', 'Off by default. Tick the box under the link to include it, so that opening the link is all the other device has to do. Anyone who gets that link can then join and decrypt, so only do this over a channel you trust.'],
+      ['Copy link and passphrase together', 'One block of text holding the room ID, the join key, the link and the passphrase. Paste it into Join a room on the other device.'],
+      ['Show QR code', 'Draws the invite on this screen only; Hide QR code removes it again. The code includes the passphrase, so show it only to the person you are sending to.'],
+      ['Join a room', 'Accepts a pasted invite, a pasted link, or Ephera\'s JSON invite format. Paste reads the clipboard when the browser allows it. A wrong or out-of-date invite is refused with an explanation, and you can simply try again.'],
+      ['Scan QR code', 'Uses the camera to read the code on the other screen and joins as soon as it is recognised. Stop camera switches the camera off. QR from a picture reads a screenshot or a photo instead.']
     ]
   },
   {
     number: '02',
     eyebrow: 'Rooms',
-    title: 'Manual controls and room ownership',
-    intro: 'The big Host and Join buttons are shortcuts. Operator Console exposes the same room controls one piece at a time.',
+    title: 'What a room is and who controls it',
+    intro: 'A room lives only in the server\'s memory and holds exactly two devices. The device that created it is its owner.',
     items: [
-      ['Room ID', 'Names the temporary room. Generate makes a random ID. Two devices must use the exact same ID.'],
-      ['Room Auth Key', 'Acts like the room password. Generate Key makes a strong random key. A join is rejected when the key is missing or wrong.'],
-      ['Create and Join', 'Create opens the room and makes that device the owner. Join enters an existing room with its ID and auth key. Ephera rooms are built for the two transfer peers.'],
-      ['Disconnect', 'Leaves the current session and clears ephemeral local state. It does not delete a file that the receiver already saved.'],
-      ['Rotate Room Key', 'Owner-only. It replaces the admission key so old invitations stop admitting new joins. Share a newly generated invitation after rotating.'],
-      ['Close Room', 'Owner-only. It closes the signaling room for everyone. If an owner simply leaves while another peer remains, ownership can move to the remaining peer.'],
-      ['State strip', 'Signaling tells you whether the meeting service is connected. P2P tells you whether the browser-to-browser lane is open. Peer, crypto, and role explain readiness, encryption, and ownership.']
+      ['Create a room', 'Always makes a brand-new room with a fresh ID and join key.'],
+      ['While you wait', 'The room stays open for as long as the tab is. If the other device drops out before connecting, or the link to the server blips, the room comes back and the invite you already sent keeps working.'],
+      ['Leave room', 'Ends the session on this device and clears its temporary state. It does not delete a file the receiver already saved.'],
+      ['Room controls', 'Under Advanced. Shows the room ID and join key, and lets you create or join a room with values you type yourself.'],
+      ['Change the join key', 'Owner only. Older invites stop letting anyone in, so share a new one afterwards.'],
+      ['Close room for everyone', 'Owner only. Removes the room for both devices at once.'],
+      ['If the owner leaves', 'Ownership passes to the device that is still in the room.']
     ]
   },
   {
     number: '03',
     eyebrow: 'Receiving',
-    title: 'Save mode, discard mode, and destination tools',
-    intro: 'Nothing is automatically written to disk. The receiving person must make a clear local choice.',
+    title: 'Three ways to receive',
+    intro: 'Nothing is written anywhere until the person receiving makes a clear choice.',
     items: [
-      ['Pick Receive Folder', 'Uses the browser folder picker and asks for read/write permission. Incoming folders keep safe relative paths when the browser provides them. Existing names are changed safely instead of silently overwriting a file.'],
-      ['Ready (Discard)', 'Opens the receive gate without creating local files. Bytes are validated as they stream and then released from memory. Use it for testing, not when you need the file later.'],
-      ['Destination label', 'Always shows whether the current destination is a selected folder or discard mode, and whether this device has announced ready.'],
-      ['Copy Destination', 'Copies a human-readable destination description. It does not copy or expose a file.'],
-      ['Open Folder', 'Reopens the folder picker near the current destination when the browser supports that behavior. It is disabled when no usable folder handle exists.'],
-      ['Receiver cancellation', 'Each live inbound row can be cancelled. Ephera asks the sender to stop and marks the partial transfer as aborted; partial work is never called successful.']
+      ['Save to a folder', 'Asks the browser for a folder and writes each file into it as it arrives, without holding it in memory. Folders keep their layout. A file with the same name as an existing one is saved under a new name instead of overwriting it.'],
+      ['Download when finished', 'For browsers that cannot write into a folder, and for phones. The file is collected in the tab\'s memory and then offered as an ordinary download. Save again repeats the download; Remove frees the memory. Everything held is released when you leave the room.'],
+      ['Size limit in download mode', 'Shown on the button and sized to the device. A file that does not fit is refused before it starts, and the sender is told why.'],
+      ['Test only', 'Receives and verifies the files, then keeps nothing. Handy for checking that two devices can reach each other.'],
+      ['Stop', 'Every incoming row can be stopped. The sender is told and stops sending; a partial file is never reported as received.'],
+      ['A slow device is fine', 'The receiver tells the sender how quickly it can take data, so a slow disk or a slow phone slows the transfer down instead of breaking it.']
     ]
   },
   {
     number: '04',
     eyebrow: 'Sending',
-    title: 'Files, folders, dropping, and scheduling',
-    intro: 'You may stage payloads early, but the Send button stays locked until the room is truly safe to use.',
+    title: 'Files, folders, and what unlocks Send',
+    intro: 'You can choose files at any point. Send unlocks when the other side is ready for them.',
     items: [
-      ['Choose Files', 'Selects one or many files. Multiple selected files are independent concurrent transfers, so one failure does not pretend the whole batch succeeded.'],
-      ['Choose Folder', 'Selects every file inside a folder. Folder hierarchy is preserved when the browser exposes relative paths; unsupported browsers safely downgrade to ordinary file payloads.'],
-      ['Drop zone', 'Click it to open the file picker, press Enter/Space with a keyboard, or drag files and supported folders onto it. A new selection becomes the staged payload set.'],
-      ['Send gate', 'Send requires an open P2P channel, compatible protocol versions, receiver readiness, matching crypto mode, verified matching passphrases when encrypted, and at least one selected payload.'],
-      ['Priority 1-10', 'Controls scheduling when several files are moving together. A higher value gets more early send turns, but lower-priority files are not intentionally starved. It does not make the internet connection itself faster.'],
-      ['Cancel', 'Stops that transfer terminally and notifies the peer when possible. There is no resume button; select and send the file again to retry from byte zero.'],
-      ['Delivery receipt', 'After receiving finishes, Device B reports saved or discarded. Device A shows delivered only after that receipt. If no receipt arrives, do not assume the receiver kept the file.']
+      ['Choose files', 'Selects one or many files. Each one is its own transfer, so one failing never pretends the rest failed too.'],
+      ['Choose a folder', 'Selects every file inside a folder and keeps the folder layout. Browsers that cannot report the layout send the files flat instead.'],
+      ['Drop zone', 'Drop files or folders onto it, or tap it to open the file picker. A new selection replaces the previous one.'],
+      ['When Send unlocks', 'Both devices are connected and run compatible versions, the passphrases match, the receiver has chosen how to receive, and at least one file is chosen. The line under Send names whatever is still missing.'],
+      ['Sending priority', 'Under Advanced, from 1 to 10. When several files move at once, a higher value gets more turns. It does not make the connection itself faster.'],
+      ['Cancel', 'Stops that file for good and tells the other device. There is no resume; choose the file again to retry from the first byte.'],
+      ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say delivered.']
     ]
   },
   {
     number: '05',
     eyebrow: 'Security',
-    title: 'Secure Mode and the passphrase rules',
-    intro: 'WebRTC encrypts its connection. Secure Mode adds Ephera\'s own AES-256-GCM encryption to every payload chunk.',
+    title: 'The passphrase and what it protects',
+    intro: 'WebRTC already encrypts the connection. The passphrase adds Ephera\'s own AES-256-GCM encryption to every chunk, and that protection does not depend on the server being honest.',
     items: [
-      ['Automatic passphrase', 'Hosting generates a random in-memory passphrase when the field is empty. Generate replaces it with a new random value; Clear switches that device to plain mode.'],
-      ['Both sides must match', 'Use exactly the same passphrase on both devices. Ephera performs an encrypted handshake and keeps Send locked until it proves the values match.'],
-      ['Copy and Share', 'Copy places the passphrase on the clipboard. Share uses the device share sheet when available. Treat clipboard history and chat history as places where a secret may remain.'],
-      ['Include in join link', 'Convenient but less separated: the passphrase travels with the invitation. Leave this off for stronger out-of-band verification and send the passphrase through a different trusted channel.'],
-      ['Memory only', 'Ephera does not save the passphrase. A refresh or disconnect clears session state, so keep your own trusted communication available until the transfer completes.'],
-      ['No false downgrade', 'If one peer uses Secure Mode and the other uses plain mode, Send remains disabled instead of silently sending unencrypted data.']
+      ['Automatic passphrase', 'Creating a room generates a random passphrase. It is shown in the Passphrase card: Show reveals it, Copy copies it, Share opens the share sheet.'],
+      ['Both sides must match', 'The two devices prove to each other that they hold the same passphrase without sending it. Until they do, the Verify step stays open and Send stays locked.'],
+      ['More passphrase options', 'Make a new passphrase replaces it. Remove passphrase switches this device to no passphrase. Either change has to be matched on the other device.'],
+      ['No silent downgrade', 'If one device has a passphrase and the other does not, nothing is sent. Ephera never falls back to unencrypted on its own.'],
+      ['Memory only', 'Ephera never stores the passphrase. Leaving the room or closing the tab clears it, so keep your own way of reaching the other person until the transfer is done.'],
+      ['Clipboard and chat history', 'Copying puts the passphrase on the clipboard, and sending it puts it in a chat. Treat both as places where a secret can linger.']
     ]
   },
   {
     number: '06',
     eyebrow: 'Network',
-    title: 'STUN, TURN, ICE, and diagnostics',
-    intro: 'Most people should leave these controls alone. They are available for operators who understand their network.',
+    title: 'Connecting, and what to do when it will not',
+    intro: 'Most people never need these settings. They live under Advanced, in Network.',
     items: [
-      ['Built-in STUN', 'Helps the two browsers discover a direct path through ordinary routers. STUN coordinates addresses; it does not store the file.'],
-      ['Custom ICE servers', 'Accepts an RTCIceServer JSON array. Invalid JSON is rejected. Changes apply on the next connection or reconnect, not magically to an already-open lane.'],
-      ['Force TURN relay only', 'Use only after a trusted TURN server is configured. Without TURN, relay-only mode cannot connect. TURN is not enabled on the public Ephera deployment today.'],
-      ['Include ICE/TURN in link', 'Copies network configuration into the invitation. Leave it off unless the other peer truly needs the same custom setup because query values may appear in external server logs.'],
-      ['Diagnostics', 'When enabled, refreshes local WebRTC state about once per second. Copy exports the visible snapshot. Candidate details are sanitized so IP addresses, ports, and ICE server URLs are not exposed.'],
-      ['Signaling loss', 'Once P2P is open, a temporary signaling outage does not intentionally kill the active data lane. Ephera attempts a best-effort reconnect and can restart ICE when the transport itself becomes unhealthy.']
+      ['Built-in STUN', 'Helps the two browsers discover a direct route through ordinary routers. It only exchanges addresses and never sees a file.'],
+      ['When the devices cannot connect', 'Strict firewalls, VPNs and some mobile carriers block direct connections. Ephera says so after a few seconds, and the room stays open so the other device can try again from a different network.'],
+      ['Custom ICE servers', 'Accepts an RTCIceServer JSON array. Invalid JSON is rejected. A change applies to the next connection, not to one that is already open.'],
+      ['Only connect through a TURN relay', 'For networks where nothing else works. It needs a TURN relay that you trust and have configured; without one it cannot connect. The public Ephera site has no TURN relay.'],
+      ['Include this network setup in the invite link', 'Copies your network settings into the invite. Leave it off unless the other device really needs them, because those values travel in the part of the address that servers can log.'],
+      ['If the server link drops', 'Once the two devices are connected, losing the server does not interrupt a transfer. Ephera reconnects in the background.']
     ]
   },
   {
     number: '07',
-    eyebrow: 'Observability',
-    title: 'What every dashboard panel is telling you',
-    intro: 'These panels explain the current browser session. They are not a server-side account history.',
+    eyebrow: 'Advanced',
+    title: 'What the extra panels are for',
+    intro: 'Everything under Advanced describes the session in this tab. None of it is an account or a server-side history.',
     items: [
-      ['Dashboard navigation', 'Session, Transfer, Security, Network, and Activity jump to the matching dashboard area. Back to Landing hides the cockpit and returns to this public guide without pretending the active session was saved.'],
-      ['Session Phase', 'Shows whether you are onboarding, inside a room, connected by channel, or operating the transfer cockpit. What Unlocks Next explains the next action, the trust boundary, and the condition that unlocks it.'],
-      ['Transfer Flow', 'Shows the order Ephera expects: room, P2P, peer ready, protocol/crypto verification, then payload selection and send. Next tells you the immediate missing action.'],
-      ['Environment Preflight', 'Checks HTTPS secure context, receive-folder support, WebRTC, and clipboard access. WebRTC is essential; other unavailable tools have fallbacks such as discard mode or manual copying.'],
-      ['Live Transfers', 'Shows one row per inbound or outbound payload with direction, name, bytes, progress, speed, status, result, and a Cancel action while cancellation is meaningful.'],
-      ['Transfer Ledger', 'Groups current-session batches and receipts into active, complete, and attention counts. Clear removes settled entries but keeps transfers that are still in flight.'],
-      ['Activity Timeline', 'Records local connection, transfer, receipt, warning, and status messages for this page session. Search narrows text; checkboxes filter kinds; All and None toggle every kind.'],
-      ['Copy and download activity', 'Copy Visible copies only entries passing the current search and filters. Download TXT makes a readable log; Download JSON makes a structured local file. Clear removes the page-session timeline.'],
-      ['Privacy boundary', 'Ledger, activity, diagnostics, and status UI live in the browser session. Ephera has no account, cloud transfer history, payload archive, or server-side recovery copy.']
+      ['The status pill', 'At the top of the screen: not connected, waiting, connecting, or connected, and whether a passphrase is protecting the session.'],
+      ['Browser check', 'Reports whether this browser has a secure page, folder saving, direct connections and clipboard access. Only direct connections are essential; everything else has a fallback.'],
+      ['Connection details', 'The raw state of signaling, the direct channel, readiness, encryption and room role. Show live connection statistics adds numbers from the browser, with addresses and ports left out on purpose.'],
+      ['Transfer log for this session', 'Groups what was sent and received into active, complete and needs-attention. Clear finished entries removes the settled ones and keeps anything still moving.'],
+      ['Activity', 'A running list of what this tab did. Search it, filter it by kind, copy it, or save it as text or JSON.'],
+      ['Where it lives', 'All of this is held in the tab\'s memory and is gone when the tab closes. Ephera has no account, no transfer history and no server-side copy.']
     ]
   },
   {
     number: '08',
     eyebrow: 'End states',
     title: 'Success, failure, retry, and cleanup',
-    intro: 'A clear ending is part of a safe transfer. Ephera does not blur “started” into “delivered.”',
+    intro: 'A clear ending is part of a safe transfer. Ephera does not blur "started" into "delivered".',
     items: [
-      ['Successful save', 'The receiver finishes writing and sends a saved receipt. The sender can then treat delivered as confirmation that the selected destination accepted the complete stream.'],
-      ['Successful discard', 'The receiver consumes the complete stream without keeping a file and returns a discarded receipt. This is success for a discard test, not proof of a saved copy.'],
-      ['Abort or channel death', 'Affected sessions end as failures. If the whole DataChannel dies, active transfers are aborted rather than left pretending to run.'],
-      ['Retry', 'Reconnect if needed, make the receiver ready again, select the payload again, and start a fresh send. Ephera intentionally has no partial cloud upload to resume.'],
-      ['Closing the page', 'Stops the browser runtime and destroys unsaved ephemeral state. Wait for receipts before closing, and keep the receiver awake until local writes finish.'],
-      ['After completion', 'The receiver owns any file it explicitly saved. Ephera does not offer deletion, synchronization, download-again, or history because it never kept a server copy.']
+      ['Delivered (saved)', 'The receiver finished writing the file into its folder and said so.'],
+      ['Delivered (downloaded)', 'The receiver collected the whole file and handed it to its browser as a download.'],
+      ['Delivered (discarded)', 'The receiver was in test mode: it took the whole file and kept nothing. That is success for a test, not proof of a saved copy.'],
+      ['Refused', 'The file was too large for the receiver\'s download mode. Nothing was kept. Ask them to switch to Save to a folder.'],
+      ['Stopped or disconnected', 'Affected files end as failures, with a message saying what happened. Nothing is left pretending to run.'],
+      ['Retry', 'Connect again if needed, let the receiver choose how to receive, choose the file again, and send. There is no partial upload to resume, by design.'],
+      ['Closing the page', 'Ends the session and frees everything it held. If a transfer is still running, the browser asks you to confirm first.']
     ]
   }
 ];
 
 const fixes = [
-  ['Send is grey', 'Read the message below Send. Usually the P2P lane is not open, Device B is not ready, passphrases differ, or no payload is selected.'],
-  ['Folder button is unavailable', 'Use the HTTPS production site in current Chrome or Edge. If the browser still lacks folder access, choose Ready (Discard) or use a supported browser.'],
-  ['The peer cannot join', 'Confirm the complete Room ID and Room Auth Key, use the newest invitation after a key rotation, and make sure the room owner has not closed or left the room.'],
-  ['Crypto keeps verifying', 'Make both passphrase fields identical, including every dash and character. If one side cleared its passphrase, either restore it or clear both sides intentionally.'],
-  ['QR scan does not start', 'Allow camera permission, improve lighting, keep the whole QR inside the frame, or use Scan QR Image / paste the package instead.'],
-  ['P2P never comes up', 'Try without a VPN, switch networks, and reconnect. Very restrictive networks may require a trusted TURN service, which is not currently enabled on the public deployment.'],
-  ['Transfer stopped', 'Keep both tabs open and devices awake, check the connection, then retry as a new transfer. An aborted partial transfer is never marked complete.'],
-  ['No delivery receipt', 'The sender finished streaming but Device B did not confirm saved/discarded. Check Device B before closing or deleting the original file.']
+  ['Send is grey', 'Read the line under Send. Usually the other device has not chosen how to receive yet, the passphrases differ, or no file is chosen.'],
+  ['"Save to a folder" is missing', 'This browser cannot write into folders. Choose Download when finished, or use Chrome or Edge on a computer for very large files.'],
+  ['Could not join that room', 'Paste the whole invite exactly as it was sent, use the newest one if the join key was changed, and check that the room\'s creator still has their tab open.'],
+  ['The passphrases do not match', 'Both boxes must hold exactly the same text, every dash included. Press Show on both devices and compare.'],
+  ['The camera does not start', 'Allow camera access when the browser asks, keep the whole code in view, or use QR from a picture or paste the invite instead.'],
+  ['It never connects', 'Turn off any VPN and try a different network on one of the devices. Very strict networks need a trusted TURN relay, which the public site does not have.'],
+  ['Too large for download mode', 'Download mode holds the file in memory and has a limit. Remove finished downloads to free space, or switch to Save to a folder.'],
+  ['Sent but not delivered', 'The bytes left, but the other device has not confirmed it kept them. Check with them before you close the tab or delete the original.']
 ];
 
 const glossary = [
-  ['Room', 'A temporary meeting place for the two browsers.'],
-  ['Room ID', 'The temporary room name.'],
-  ['Auth Key', 'The secret ticket required to join the room.'],
-  ['Signaling', 'The introduction service that helps peers set up WebRTC.'],
-  ['P2P', 'Peer to peer: the sender browser talks directly to the receiver browser.'],
+  ['Room', 'A temporary meeting place for two browsers.'],
+  ['Room ID', 'The name of that temporary room.'],
+  ['Join key', 'The secret ticket needed to enter the room.'],
+  ['Signaling', 'The introduction service that helps two browsers find each other.'],
+  ['P2P', 'Peer to peer: one browser talks directly to the other.'],
   ['STUN', 'A helper that lets browsers discover a direct route through routers.'],
-  ['TURN', 'An optional relay used when a direct route is blocked.'],
-  ['Ready', 'The receiver has chosen save or discard and can accept a stream.'],
-  ['Passphrase', 'The shared secret used for Ephera Secure Mode encryption.'],
-  ['Receipt', 'The receiver\'s saved-or-discarded completion answer.'],
-  ['Discard', 'Receive and verify the bytes without keeping a file.'],
-  ['Ledger', 'A temporary summary visible only in the current page session.']
+  ['TURN', 'An optional relay for networks that block direct routes.'],
+  ['Passphrase', 'The shared secret that encrypts files on top of the connection.'],
+  ['Delivered', 'The receiver confirmed it has the complete file.'],
+  ['Download mode', 'Collect the file in memory, then save it as a normal download.'],
+  ['Test only', 'Receive and check the bytes without keeping a file.'],
+  ['Transfer log', 'A summary of this session that disappears with the tab.']
 ];
 
 function QuickStep({ step, index }) {
@@ -309,7 +306,7 @@ export default function HowToUseSection({ onLaunchDashboard }) {
               <strong>Receiver</strong>
               <small>chooses destination</small>
             </div>
-            <p>Nothing moves until both devices agree on the room, readiness, protocol, and Secure Mode.</p>
+            <p>Nothing moves until both devices agree on the room, the passphrase, and where the files should go.</p>
           </div>
         </div>
 
@@ -318,7 +315,7 @@ export default function HowToUseSection({ onLaunchDashboard }) {
             <p className="landing-kicker">The careful first transfer</p>
             <h3>Follow these seven cards in order.</h3>
           </div>
-          <p>Device A is the host and usually the sender. Device B is the joiner and usually the receiver. Ephera can transfer in either direction after both peers are ready.</p>
+          <p>Device A creates the room and is usually the sender. Device B joins and is usually the receiver. Files can go in either direction once both are connected.</p>
         </div>
 
         <div className="how-steps">
@@ -332,7 +329,7 @@ export default function HowToUseSection({ onLaunchDashboard }) {
             <p className="landing-kicker">Every control, explained</p>
             <h3>The complete feature manual.</h3>
           </div>
-          <p>Open any chapter to learn what each button means, when to use it, and what Ephera will never do behind your back.</p>
+          <p>Open any chapter to see what each button does, when to use it, and what Ephera will never do behind your back.</p>
         </div>
 
         <div className="how-manual-grid">
@@ -346,7 +343,7 @@ export default function HowToUseSection({ onLaunchDashboard }) {
             <p className="landing-kicker">When something says no</p>
             <h3>Read the light. Fix one small thing.</h3>
           </div>
-          <p>Ephera blocks unsafe or incomplete actions on purpose. A disabled button is usually protecting the transfer, not hiding it.</p>
+          <p>Ephera blocks unsafe or incomplete actions on purpose, and says why. A disabled button is protecting the transfer, not hiding it.</p>
         </div>
 
         <div className="how-fix-grid">
@@ -369,7 +366,7 @@ export default function HowToUseSection({ onLaunchDashboard }) {
           <div className="how-glossary-intro">
             <p className="landing-kicker">Tiny dictionary</p>
             <h3>Words that sound harder than they are.</h3>
-            <p>If a dashboard word feels technical, use this as the plain-language translation.</p>
+            <p>If a word on the screen feels technical, this is the plain-language version.</p>
           </div>
           <dl>
             {glossary.map(([term, meaning]) => (
@@ -384,7 +381,7 @@ export default function HowToUseSection({ onLaunchDashboard }) {
         <div className="how-last-note">
           <div>
             <p className="landing-kicker">The one rule to remember</p>
-            <p>Do not close either device until the sender sees the receiver's saved or discarded receipt.</p>
+            <p>Do not close either device until every file says delivered on the sender's screen.</p>
           </div>
           <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-warm">
             Begin A Transfer

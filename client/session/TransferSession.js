@@ -14,6 +14,17 @@
  * - Clean END vs Abort are distinct
  */
 
+// The receive queue is bounded in bytes. Every queued chunk is charged at least this
+// much, so the bound also limits how many chunks can wait: without it a peer could
+// queue millions of empty or one-byte chunks and never reach the byte limit.
+const QUEUE_HIGH_WATER_BYTES = 4 * 1024 * 1024;
+const MIN_QUEUED_CHUNK_COST_BYTES = 4096;
+
+function queuedChunkCost(chunk) {
+    const size = (chunk && chunk.byteLength) ? chunk.byteLength : 0;
+    return Math.max(size, MIN_QUEUED_CHUNK_COST_BYTES);
+}
+
 class TransferSession {
     /**
      * @param {Uint8Array} transferId - MUST be the same reference passed by SessionManager
@@ -67,8 +78,8 @@ class TransferSession {
                 this._abort('consumer cancelled');
             },
         }, {
-            highWaterMark: 4 * 1024 * 1024,
-            size: (chunk) => (chunk && chunk.byteLength) ? chunk.byteLength : 0,
+            highWaterMark: QUEUE_HIGH_WATER_BYTES,
+            size: queuedChunkCost,
         });
     }
 
@@ -93,8 +104,7 @@ class TransferSession {
         // Bounded buffering: if the consumer is not keeping up, abort deterministically.
         const desired = this.controller.desiredSize;
         if (desired !== null && desired !== undefined) {
-            const size = payload && payload.byteLength ? payload.byteLength : 0;
-            if (desired < size) {
+            if (desired < queuedChunkCost(payload)) {
                 this._abort('receiver backpressure overflow');
                 return;
             }
