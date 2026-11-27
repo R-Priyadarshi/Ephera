@@ -351,6 +351,9 @@ async function startSecureDevServer(port) {
   return { proc, exited };
 }
 
+// Filled in by watchPage() inside run(); read when the run fails.
+const lastWaitFailure = { at: null, error: null, pages: null };
+
 async function run() {
   const { chromium } = require('playwright-core');
 
@@ -579,7 +582,34 @@ async function run() {
         ...defaultContextOptions,
         ...(extraOptions && typeof extraOptions === 'object' ? extraOptions : {}),
       };
-      return browser.newContext(merged);
+      const context = await browser.newContext(merged);
+      context.on('page', watchPage);
+      return context;
+    }
+
+    // A wait that times out says nothing about why. Keep what every open page believed
+    // at that moment; it is printed only if the run fails, so a timeout that a scenario
+    // expects costs nothing.
+    const openPages = new Set();
+    function watchPage(page) {
+      openPages.add(page);
+      page.on('close', () => openPages.delete(page));
+      const waitForFunction = page.waitForFunction.bind(page);
+      page.waitForFunction = async (...args) => {
+        try {
+          return await waitForFunction(...args);
+        } catch (err) {
+          const pages = [];
+          for (const open of openPages) {
+            // eslint-disable-next-line no-await-in-loop
+            pages.push(await describePageState(open));
+          }
+          lastWaitFailure.at = new Date().toISOString();
+          lastWaitFailure.error = String(err && err.message ? err.message : err).split('\n')[0];
+          lastWaitFailure.pages = pages;
+          throw err;
+        }
+      };
     }
 
     // Snapshot of what a page believes is going on: session flags plus the
@@ -1405,10 +1435,25 @@ async function run() {
       }
     }
 
+    // A sender that goes away in the middle of a transfer, twice:
+    // - 'unload': the page's own way out. Its pagehide handler says goodbye and closes the
+    //   connection, and the receiver has to end the transfer at once.
+    // - 'destroyed': the page is destroyed without warning. How much of that way out still
+    //   runs is up to the browser, so the receiver may be told (as above), may be told only
+    //   by the goodbye and learn the rest from the browser's ICE timers (about 16 s), or may
+    //   be told nothing. A page that vanishes without a word looks like a dropped network:
+    //   the file is paused and the receiver waits for the other device to come back.
+    // Never a completed file, and never a transfer left running.
     async function runSenderCloseMidTransferScenario() {
       const label = 'sender-close-mid-transfer';
-      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
-      const roomJoinKey = generateRoomJoinKey(label);
+      await runSenderGoneMidTransfer(label, 'unload');
+      await runSenderGoneMidTransfer(label, 'destroyed');
+      console.log(`--- E2E (${label}) PASS: receiver aborted and did not hang ---`);
+    }
+
+    async function runSenderGoneMidTransfer(label, how) {
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}-${how}`;
+      const roomJoinKey = generateRoomJoinKey(`${label}-${how}`);
       const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}`;
 
       // Use the deploy path (server/serve.js) and same-origin signaling.
@@ -1421,7 +1466,7 @@ async function run() {
       const receiver = await receiverCtx.newPage();
 
       try {
-        console.log(`--- E2E (${label}): launching pages ---`);
+        console.log(`--- E2E (${label}): launching pages (${how}) ---`);
         await sender.goto(senderUrl, { waitUntil: 'domcontentloaded' });
         await sender.waitForFunction(
           () => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created',
@@ -1467,7 +1512,7 @@ async function run() {
         await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
         await sender.evaluate(() => document.getElementById('send-file').click());
 
-        // Ensure the receiver is actually receiving before killing the sender.
+        // Ensure the receiver is actually receiving before the sender goes.
         try {
           await receiver.waitForFunction(
             () => window.__epheraE2E && window.__epheraE2E.recvBytes > 0 && window.__epheraE2E.recvDoneCount === 0,
@@ -1476,51 +1521,76 @@ async function run() {
           );
         } catch {}
 
-        console.log(`--- E2E (${label}): closing sender page mid-transfer ---`);
-        try { await senderCtx.close(); } catch {}
+        if (how === 'unload') {
+          console.log(`--- E2E (${label}): the sender page takes its own way out mid-transfer ---`);
+          // What the browser fires when a tab closes or navigates away. Fired here, where
+          // the page is certain to get through all of it.
+          await sender.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
+        } else {
+          console.log(`--- E2E (${label}): closing sender page mid-transfer ---`);
+          try { await senderCtx.close(); } catch {}
+        }
 
         console.log(`--- E2E (${label}): waiting for receiver abort ---`);
-        // A closing page says goodbye through signaling and closes its connection. The
-        // receiver can see the two in either order, or the goodbye alone:
-        // - goodbye, then the close: the receive loop is aborted at once;
-        // - goodbye, no close (the page was gone before it got out): the browser reports
-        //   ICE "disconnected" after about 5 s and the transport gives that 10 s to
-        //   recover, so about 16 s, and more on a busy machine;
-        // - the close, then goodbye: the file is paused as for a dropped link, and the
-        //   goodbye ends the pause.
-        try {
-          await receiver.waitForFunction(() => {
-            const s = window.__epheraE2E;
-            if (!s) return false;
-            if (s.recvAbortCount >= 1 || s.error) return true;
-            return (s.inboundPartialsKept || 0) >= 1 && s.linkRecoveryActive === false && s.transportOpen === false;
-          }, null, { timeout: 60_000 });
-        } catch (err) {
-          console.error(`--- E2E (${label}): receiver state: ${JSON.stringify(await describePageState(receiver))} ---`);
-          throw err;
+        // Over: the receive loop was aborted, or the file was paused first (the close
+        // overtook the goodbye) and the goodbye then ended the pause.
+        // Waiting: the file is paused and the receiver is reconnecting.
+        await receiver.waitForFunction((mayWait) => {
+          const s = window.__epheraE2E;
+          if (!s) return false;
+          if (s.recvAbortCount >= 1 || s.error) return true;
+          if ((s.inboundPartialsKept || 0) < 1 || s.transportOpen !== false) return false;
+          return s.linkRecoveryActive === false || (mayWait && s.linkRecoveryActive === true);
+        }, how === 'destroyed', { timeout: how === 'unload' ? 20_000 : 60_000 });
+
+        // One look at everything, so a goodbye that is still on its way cannot fall
+        // between two reads.
+        const seen = await receiver.evaluate(() => {
+          const s = window.__epheraE2E;
+          return {
+            recvDoneCount: s.recvDoneCount || 0,
+            recvAbortCount: s.recvAbortCount || 0,
+            partialsKept: s.inboundPartialsKept || 0,
+            reconnecting: s.linkRecoveryActive === true,
+            notice: s.notice || '',
+            rows: Array.from(document.querySelectorAll('#transfers .transfer-in'))
+              .map((row) => row.textContent.replace(/\s+/g, ' ').trim()),
+          };
+        });
+        if (seen.recvDoneCount !== 0) {
+          throw new Error(`Expected recvDoneCount=0, got ${seen.recvDoneCount}`);
         }
 
-        const receiverState = await receiver.evaluate(() => window.__epheraE2E);
-        if (receiverState.recvDoneCount !== 0) {
-          throw new Error(`Expected recvDoneCount=0, got ${receiverState.recvDoneCount}`);
+        if (seen.reconnecting) {
+          // Told nothing: paused and reconnecting, and the person can still get out.
+          if (seen.notice !== 'Connection lost. Reconnecting…') {
+            throw new Error(`Expected the receiver to say it is reconnecting, got "${seen.notice}"`);
+          }
+          if (seen.rows.length !== 1 || !/paused at \d+% \(connection lost\)/.test(seen.rows[0]) || !/Discard/.test(seen.rows[0])) {
+            throw new Error(`Expected one paused file with a Discard button, got ${JSON.stringify(seen.rows)}`);
+          }
+          await receiver.evaluate(() => window.__epheraE2E.disconnect());
+          await receiver.waitForFunction(
+            () => window.__epheraE2E && window.__epheraE2E.linkRecoveryActive === false && window.__epheraE2E.signalingConnected === false,
+            null,
+            { timeout: 10_000 }
+          );
+        } else {
+          const pausedFirst = seen.recvAbortCount < 1 && seen.partialsKept >= 1;
+          if (!pausedFirst && seen.recvAbortCount < 1) {
+            throw new Error(`Expected recvAbortCount>=1, got ${seen.recvAbortCount}`);
+          }
+          if (seen.notice !== 'The connection to the other device ended') {
+            throw new Error(`Expected the receiver to be told the connection ended, got "${seen.notice}"`);
+          }
         }
-        const pausedFirst = receiverState.recvAbortCount < 1 && (receiverState.inboundPartialsKept || 0) >= 1;
-        if (!pausedFirst && receiverState.recvAbortCount < 1) {
-          throw new Error(`Expected recvAbortCount>=1, got ${receiverState.recvAbortCount}`);
-        }
-        if (receiverState.notice !== 'The connection to the other device ended') {
-          throw new Error(`Expected the receiver to be told the connection ended, got "${receiverState.notice}"`);
-        }
-        // Whichever way it ended, no row of the unfinished file is left on screen.
+
+        // Whichever way it went, no row of the unfinished file is left on screen.
         const rowsLeft = await receiver.evaluate(() => document.querySelectorAll('#transfers > *').length);
         if (rowsLeft !== 0) {
           throw new Error(`Expected no transfer row after the session ended, got ${rowsLeft}`);
         }
-        if (process.env.E2E_VERBOSE_CLOSE) {
-          console.log(`--- E2E (${label}): ended via ${pausedFirst ? 'pause, then goodbye' : 'abort'} ---`);
-        }
-
-        console.log(`--- E2E (${label}) PASS: receiver aborted and did not hang ---`);
+        console.log(`--- E2E (${label}): ${how}: the receiver ${seen.reconnecting ? 'paused the file and waited, and leaving ended it' : 'ended the transfer'} ---`);
       } finally {
         try { await receiverCtx.close(); } catch {}
         try { await senderCtx.close(); } catch {}
@@ -5603,5 +5673,9 @@ async function run() {
 
 run().catch((err) => {
   console.error(err && err.stack ? err.stack : String(err));
+  if (lastWaitFailure.pages) {
+    console.error(`--- E2E: the last wait that timed out (${lastWaitFailure.at}): ${lastWaitFailure.error} ---`);
+    for (const page of lastWaitFailure.pages) console.error(`--- E2E: page state: ${JSON.stringify(page)} ---`);
+  }
   process.exit(1);
 });

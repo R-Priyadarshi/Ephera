@@ -2,23 +2,32 @@
 
 ## 2026-11-28
 
-### A test that ran out of time when a tab closed abruptly
+### A test that timed out when the sending page was destroyed
 
 - **Found by CI** on the release below: `sender-close-mid-transfer` timed out. The app was not
-  at fault and is not changed; the test's limit was shorter than the app's own patience.
-- **What happens.** A closing page says goodbye through signaling and closes its connection.
-  When the page is gone before the close gets out, the receiver has only the goodbye, and a
-  message relayed by the signaling server does not end a connection that is open between the
-  two devices. It waits for the browser: ICE reports "disconnected" after about 5 seconds, and
-  the transport gives that 10 seconds to recover. About 16 seconds in all; the test allowed
-  20, and a busy CI machine needed more. On two CPUs the page went before its close in 11
-  runs of 14.
-- **Test.** It now allows 60 seconds and accepts the goodbye and the close in either order
-  (when the close comes first the file is paused, and the goodbye ends the pause). It also
-  checks that the receiver is told the connection ended and that no row of the unfinished
-  file is left, and prints the receiver's state when it fails. With the goodbye removed in a
-  scratch copy it still fails, because the receiver is then left reconnecting.
-- The wait itself is listed under "Known Limits" in `RELEASE_READINESS.md`.
+  at fault and is not changed; the test expected more than a destroyed page can promise.
+- **What happens.** A page on its way out says goodbye through signaling and closes its
+  connection. The test destroyed the page's whole browser context instead, and how much of
+  that way out still runs is then up to the browser. All three cases were reproduced on two
+  CPUs. Both get out, and the receiver ends the transfer at once. Only the goodbye gets out,
+  and the receiver waits for the browser's own timers, about 16 seconds, because a message
+  relayed by the signaling server does not end a connection that is open between the two
+  devices. Or nothing gets out, which looks like a dropped network: the file is paused and
+  the receiver waits two minutes for the other device to come back. The test allowed 20
+  seconds and assumed the first case.
+- **Test.** Two parts now. First the page takes its own way out (its `pagehide` handler), and
+  the receiver must end the transfer within 20 seconds; with the goodbye removed in a scratch
+  copy this part fails. Then the page is destroyed as before, and each of the three outcomes
+  passes, checked for what the person sees: told that the connection ended, or told that it
+  is reconnecting, with the file paused and a way to discard it. Never a completed file, and
+  never a row left running.
+- **Also.** When a wait times out, the browser suite now prints what every open page believed
+  at that moment: its session flags and the end of its activity log. CI failed once in
+  `connect-disconnect-cycles` as well, where the second of five connections between the same
+  two pages did not open within 20 seconds. More than 800 cycles on one machine, with and
+  without load, did not reproduce it; the next occurrence will say what the pages saw.
+- The wait for a device that vanishes is listed under "Known Limits" in
+  `RELEASE_READINESS.md`.
 
 ### A file the receiver was still writing when the link dropped
 

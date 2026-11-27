@@ -72,12 +72,18 @@ a continuation waits for an earlier attempt), has a scenario that forces it
 found that a refusal arriving after the sender had handed a whole file over left it labelled
 "sent"; fixed and tested in `download-mode`.
 
-CI failed once more on the commit that carried this fix, in `sender-close-mid-transfer`. That
-one was the test: it allowed 20 seconds for something the app takes about 16 to do when a page
-is gone before its connection has closed (see "Known Limits"), and the CI machine needed
-longer. It was reproduced on two CPUs, where the page goes first in most runs. The limit is
-now 60 seconds, the test accepts the goodbye and the close in either order, and it still fails
-with the goodbye removed. The app was not changed.
+CI failed twice more after that, both times in a test. `sender-close-mid-transfer` destroyed
+the sending page and allowed 20 seconds for the receiver to end the transfer. A destroyed page
+may get out its goodbye and its close, only the goodbye, or nothing, and the last two take the
+receiver about 16 seconds or, by design, two minutes (see "Known Limits"). All three were
+reproduced on two CPUs. The test now checks the page's own way out strictly, accepts each
+designed outcome of a destroyed page, and still fails with the goodbye removed.
+
+Then `connect-disconnect-cycles` failed once: the second of five connections between the same
+two pages did not open within 20 seconds. That one is not explained. More than 800 cycles on
+one machine, with and without load, did not reproduce it, and the suite now prints what every
+open page believed when a wait times out, so the next occurrence can be read. The app was not
+changed for either.
 
 Tests, reading and screenshots found these defects before release, all fixed: the sending device
 did not request the wake lock; a signaling socket that closed during a reconnect ended the
@@ -98,7 +104,7 @@ between 900 and 1279 px), except the rows that say otherwise.
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
-| Full E2E | `npm run e2e` | pass, 57 scenario checks (9 of them Stage 26), 200 s. Run again after the `sender-close-mid-transfer` test was corrected (see "Review") |
+| Full E2E | `npm run e2e` | pass, 57 scenario checks (9 of them Stage 26), 221 s. Run again after the `sender-close-mid-transfer` test was reworked (see "Review") |
 | Layout gate | `npm run e2e:mobile` | pass: 5 widths up to 768 px with a two-device session, and the landing page alone at 900, 1024, 1180, 1280 and 1440 px |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
@@ -106,7 +112,7 @@ between 900 and 1279 px), except the rows that say otherwise.
 | TURN relay | `npm run e2e:relay:required` | pass in CI on this code (`relay-required` job, with a coturn service). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on 2026-11-27, before Stage 26 (3 checks) |
 | Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the three deploys on 2026-11-28, this change included (3 checks: create and join, small transfer, receiver cancel) |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. It then failed once in `full-e2e` on a commit that changed only this file, which is how the defect described under "Review" was found. On the commit that deployed the fix, `fast-checks` and `relay-required` passed and `full-e2e` failed in `sender-close-mid-transfer`, on the test's own time limit (see "Review"). On the next commit, which changes only that test, every job passes |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit that carries this note reworks the first of those tests and adds the page-state printout; its own result is the mark GitHub shows on it |
 
 Also checked, outside the gates:
 
@@ -146,6 +152,8 @@ Also checked, outside the gates:
   phone's screen really stays on during a transfer has not been checked on a device.
 - **Resume across browser engines.** The resume scenarios run in Chromium. Firefox and WebKit
   ran the ordinary transfers of the cross-browser gate on this code, not a dropped connection.
+- **Why one connection did not open in CI.** `connect-disconnect-cycles` failed once on
+  GitHub's runner and never on this machine; see "Review".
 
 ## Still To Do
 
