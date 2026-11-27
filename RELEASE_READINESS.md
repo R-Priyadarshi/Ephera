@@ -6,12 +6,12 @@ Previous checkpoint: 2026-03-09 (backend only)
 
 ## Summary
 
-Status: **RELEASE CANDIDATE, not yet deployed.**
+Status: **LIVE.** Deployed to `https://ephera.onrender.com` on 2026-11-27.
 
-Everything below describes the code in this repository. The public site
-(`https://ephera.onrender.com`) keeps serving the previous version until this work is pushed.
-That version can be stopped by a single malformed request or WebSocket frame (see the first two
-items below), so deploying is itself a fix.
+Everything below describes the code in this repository, which is what the public site now
+serves. The version it replaced could be stopped by a single malformed request or WebSocket
+frame (see the first two items below). After the deploy, the smoke test passed against the live
+site and the GitHub `CI` workflow passed on the deployed code.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27):
 
@@ -55,6 +55,8 @@ Linux, Chrome 149. Node 22.22 unless noted. All on the final code.
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0 in all 6 pairings, both directions, SHA-256 verified |
 | TURN relay | `npm run e2e:relay:required` against a local coturn 4.6.2 container | pass: full suite plus a relay-only session using server-issued TURN credentials |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass (3 checks) |
+| Deployed-site smoke test, against the live site after the deploy | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass (3 checks: create and join, small transfer, receiver cancel) |
+| GitHub `CI` on the deployed code | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass |
 
 Also checked, outside the gates:
 
@@ -72,28 +74,27 @@ Also checked, outside the gates:
   on macOS and iOS, and Chrome and Firefox on Android, have not been tried by hand.
 - **Two different networks.** Every automated run connects two browsers on one machine. Whether two
   particular networks can reach each other directly depends on their NATs; see "Known Limits".
-- **GitHub CI.** The `CI` workflow is currently disabled on GitHub (GitHub turns off scheduled
-  workflows after 60 days without activity). None of this has run there.
-- **The deployed site.** It still runs the previous commit.
+- **The deployed site, beyond the smoke test.** The live site passed the three smoke checks. The
+  hostile-input tests ran locally and in CI only; none of them was pointed at the live site.
 - **`TRUST_PROXY=1` on Render.** Set in `render.yaml` on reasoning, not on a measurement; see
-  "Behind A Reverse Proxy" in `docs/DEPLOYMENT.md` for the reasoning and how to check it.
+  "Behind A Reverse Proxy" in `docs/DEPLOYMENT.md` for the reasoning and how to check it. Whether
+  the variable is set on the live service at all was not checked either: `render.yaml` only
+  applies to a service created from it as a Blueprint.
 - **A real folder picker.** Saving into a folder is tested with a stand-in for the browser's
   folder picker, which cannot be automated. The rules a real file system applies to names
   (reserved characters, length) are handled in code but were not exercised against one.
 - **A real drag and drop of several files.** The fix reads the drop the way the browser requires;
   an automated test cannot reproduce the browser emptying the drop after its event.
 
-## Before This Is Live
+## Still To Do
 
-1. Review and commit the working tree, then push `main` (Render deploys `main` automatically).
-   People with the page open during the deploy are asked to reload: the passphrase protocol changed.
-2. Re-enable CI: `gh workflow enable ci.yml`. The push will then run `fast-checks`, `full-e2e`,
-   `relay-required` and `required-checks`.
-3. Run the `staging-smoke` workflow against the deployed URL
-   (or `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke`).
-4. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
+Done on 2026-11-27: `main` pushed and deployed by Render, the `CI` workflow re-enabled and green
+on the deployed code, and the smoke test run against the live site.
+
+1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.
+2. In the Render dashboard, confirm that `TRUST_PROXY` is set on the service (see "Not Verified").
 
 ## Known Limits
 
