@@ -32,6 +32,9 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 an
 - A transfer cut off by a dropped connection continues from where it stopped once the two
   devices are connected again, and the page keeps the screen on while a file is moving
   (Stage 26). Nothing is stored for it; see "Known Limits" for what that means.
+- A defect in that, found the same day by a failed CI run and fixed: a file a slow receiver
+  was still writing when the link dropped could be refused or saved twice (see "Review").
+- The landing page no longer breaks between 900 and 1279 px wide.
 - The invite QR code is a plain link that any phone camera opens.
 - Freeze notes exist through Stage 26.
 
@@ -56,6 +59,17 @@ Stage 26 was not reviewed independently. It was checked this way instead:
 - The change was read through again after the tests passed, and the paused state was looked at on
   a phone-sized and a desktop-sized screen.
 
+One defect got past all of that and was found after release, by CI failing on a commit that
+changed only a text file. A slow receiver can still be writing a file after the sender has
+handed all of it over; if the link dropped then and came back before the receiver had finished,
+the continuation was refused, or saved as a second copy, while the first attempt completed the
+file. The twelve-file scenario could hit this, but only when the reconnect was faster than the
+receiver, which is why it had passed some fifty times. It is fixed (one receive loop per file:
+a continuation waits for an earlier attempt), has a scenario that forces it
+(`resume-slow-receiver`), and that scenario fails with the fix removed. The same investigation
+found that a refusal arriving after the sender had handed a whole file over left it labelled
+"sent"; fixed and tested in `download-mode`.
+
 Tests, reading and screenshots found these defects before release, all fixed: the sending device
 did not request the wake lock; a signaling socket that closed during a reconnect ended the
 session; paused transfers were hidden while reconnecting; a paused transfer would have continued
@@ -66,40 +80,37 @@ before its first byte left an "aborted" row behind.
 
 ## Gates Run On 2026-11-28
 
-Linux, Chrome 149. Node 22.22 unless noted. All on the final Stage 26 code, except the two rows
-that say otherwise.
-
-The landing page correction that followed changed only the landing bundle and its source. After
-it the scan, `npm test`, the fast E2E and the layout gate were run again, GitHub `CI` (which
-includes the full E2E and the relay gate) passed on that commit, and the smoke test passed
-against the live site. Performance, soak and cross-browser were not repeated for it.
+Linux, Chrome 149. Node 22.22 unless noted. Every row was run on the code of the day's last
+change (the fix for a file still being written when the link dropped, and the landing page
+between 900 and 1279 px), except the rows that say otherwise.
 
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
-| Full E2E | `npm run e2e` | pass, 56 scenario checks (8 of them Stage 26), 181 s |
-| Layout gate, 5 widths | `npm run e2e:mobile` | pass |
+| Full E2E | `npm run e2e` | pass, 57 scenario checks (9 of them Stage 26), 214 s |
+| Layout gate | `npm run e2e:mobile` | pass: 5 widths up to 768 px with a two-device session, and the landing page alone at 900, 1024, 1180, 1280 and 1440 px |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0 in all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass in CI on the Stage 26 code (`relay-required` job, with a coturn service). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
+| TURN relay | `npm run e2e:relay:required` | pass in CI on the code before this change (`relay-required` job, with a coturn service). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on 2026-11-27, before Stage 26 (3 checks) |
-| Deployed-site smoke test, against the live site after the Stage 26 deploy | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass (3 checks: create and join, small transfer, receiver cancel) |
-| GitHub `CI` on the deployed Stage 26 code | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the two deploys on 2026-11-28 (3 checks: create and join, small transfer, receiver cancel). Not yet run for this change: see "Still To Do" |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on both deploys of 2026-11-28. It then failed once in `full-e2e` on a commit that changed only this file, which is how the defect described under "Review" was found. Not yet run on the fix |
 
 Also checked, outside the gates:
 
 - Accessibility pass over nine dashboard states at 1280 px and 390 px (before Stage 25, which did
   not change the layout): every control has an accessible name and a visible focus ring, no text
   below WCAG AA contrast, touch targets of at least 24 px. A scripted check, not a formal audit.
-- The intro is visually unchanged. So is the landing page, except for its hero, corrected on
-  2026-11-28: two labels that predated the relay, and the stat cards between 900 and 1279 px,
-  which overlapped (see `CHANGELOG.md`). The cards were measured at 23 widths from 320 to
-  1920 px. At six widths outside that range the position and size of every element in the page
-  flow were compared with the previous version: only the two labels and their row differ. The
-  checked-in landing bundle is byte-identical to a fresh build of its source.
+- The intro is visually unchanged. The landing page changed on 2026-11-28 in two ways: two
+  labels that predated the relay, and its layout between 900 and 1279 px, where cards were
+  squeezed until text overlapped and left them (see `CHANGELOG.md`). Outside that range it is
+  as it was: at eight widths from 360 to 1920 px the position and size of every element in the
+  page flow were compared with the previous version, and none differs. The layout gate now
+  covers the range. The checked-in landing bundle is byte-identical to a fresh build of its
+  source.
 - Relay settings in an invite link are read from the fragment, removed from the address bar, and
   never appear in a request (checked in Chrome).
 
@@ -133,6 +144,9 @@ Done on 2026-11-27, again for Stage 26 on 2026-11-28 and again for the landing p
 that day: `main` pushed and deployed by Render, the `CI` workflow green on the deployed code,
 and the smoke test run against the live site.
 
+0. Deploy the last change of 2026-11-28 (the fix for a file still being written when the link
+   dropped, and the landing page between 900 and 1279 px), then run the smoke test against the
+   live site and check that `CI` passes on it.
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.

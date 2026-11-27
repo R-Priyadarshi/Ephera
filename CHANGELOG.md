@@ -2,7 +2,49 @@
 
 ## 2026-11-28
 
-### Landing page
+### A file the receiver was still writing when the link dropped
+
+- **Found by a failed CI run** on a commit that changed only a text file: the twelve-file resume
+  scenario, which had passed some fifty times, timed out.
+- **What happened.** A slow receiver can still be writing a file after the sender has handed
+  all of it over. If the link dropped then, that first attempt went on to complete the file by
+  itself, but the continuation could arrive before it had. With nothing registered yet as
+  partial or complete, the continuation was refused ("could not continue") or, when nothing
+  had been confirmed, saved as a second copy under another name. The sender showed a file as
+  not delivered although it had arrived, and the receiver could end up with duplicates.
+- **Fix.** One receive loop per file at a time. A transfer that names a file an earlier attempt
+  is still working on waits for that attempt, then is decided by what it left: the complete
+  file, a partial one, or nothing. After 60 seconds of waiting it is refused.
+- **Also fixed.** A transfer the receiver refused after the sender had handed all of it over
+  ended up labelled "sent", or "receiver aborted" with no reason. It now says what a refusal
+  during the transfer says: "could not continue", or "refused by receiver (too large)".
+- Tests: `resume-slow-receiver` (two files still being written when the link drops, one with
+  nothing confirmed and one partly confirmed; each is confirmed once and saved once) and a
+  small file over the limit in `download-mode`. Each fix was removed in a scratch copy to
+  confirm its test fails without it. With the receiver slowed down, the twelve-file scenario
+  failed 2 runs in 3 before the fix and 0 in 6 after it; 20 of 20 repeat runs across the
+  resume scenarios passed.
+
+### Landing page between 900 and 1279 px
+
+- The hero was not the only part squeezed at tablet widths. The old `.grid` rule turns every
+  grid without explicit columns into two columns from 900 px, nested ones too. In the
+  architecture, preview and trust sections cards shrank to 64–150 px, labels overlapped and
+  text ran out of the cards; at 1024 px the navigation bar's middle panel collapsed to 27 px,
+  with its text one word per line across the first button.
+- The rule now starts at 1280 px, where the page was designed. Below that those grids are
+  single-column, as they always were under 900 px. This replaces the hero-only fix from
+  earlier in the day; the hero's own columns are back to what they were.
+- The navigation bar's middle panel is hidden between 1024 and 1279 px, where it has no room,
+  and the two device pills in the architecture diagram have less side padding there.
+- Measured across the whole page: text leaving its card in 13 to 20 places per width between
+  900 and 1023 px before, none after. At eight widths outside 900–1279 px (360 to 1920 px) no
+  element moved or changed size.
+- `npm run e2e:mobile` now also loads the landing page at 900, 1024, 1180, 1280 and 1440 px and
+  fails if any text leaves its card or is squeezed into a sliver. It fails on the previous
+  version at 900 px.
+
+### Landing page labels
 
 - Two labels in the hero dated from before the site had a relay and are corrected: "No relay
   payload" now reads "No stored payload", and "Direct only" reads "Direct first". Connections
