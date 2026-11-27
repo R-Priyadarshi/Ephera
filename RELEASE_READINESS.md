@@ -96,9 +96,11 @@ on the deployed code, and the smoke test run against the live site.
 
 ## Known Limits
 
-- **No TURN relay on the public site.** Two devices behind strict NATs or firewalls (some mobile
-  carriers, some corporate networks) cannot connect. The app says so when it happens and the room
-  stays open. `deploy/docker-compose.turn.yml` and `docs/DEPLOYMENT.md` cover adding a relay.
+- **The public site's relay is small.** Since 2026-11-27 it uses Metered's free TURN plan
+  (500 MB of relayed data a month), set through `ICE_SERVERS_JSON` on Render. It was checked with
+  relay-only connections: they work with its credentials and fail with wrong ones. Most connections
+  go direct and use none of it. Once the month's quota is used up, two devices behind strict NATs
+  or firewalls cannot connect until it renews; the app says so and the room stays open.
 - **A weak hand-typed passphrase can be guessed offline** by someone inside the channel who
   recorded a proof. Generated passphrases (the default) are out of reach. Closing this for typed
   ones needs a password-authenticated key exchange.
@@ -107,7 +109,9 @@ on the deployed code, and the smoke test run against the live site.
 - **Sharing an address still means sharing its connection slots.** One client cannot get others
   disconnected any more, but 64 sockets from one address is the cap for everybody behind it.
 - **TURN credentials are handed to any caller of `/runtime-config`** when a relay is configured.
-  They are short-lived; set quotas on the relay.
+  Credentials made from `TURN_AUTH_SECRET` are short-lived. The fixed ones on the public site are
+  not, so anyone could use up its monthly quota; the plan has no card on file, so the worst case
+  is a relay that stops until the quota renews.
 - **Download mode holds the whole file in the tab's memory**, within a hard budget (a quarter of
   device memory, 256 MiB to 2 GiB). Larger files need a browser with folder access. This is the one
   deliberate exception to stream-only receiving (`docs/ARCHITECTURE_FREEZE_STAGE_23.0.md`).
