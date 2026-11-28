@@ -286,11 +286,12 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
 2. In the same session: send a large file and switch the phone's network off for a few seconds
    mid-transfer (both pages should say "Reconnecting…" and the file should continue), and leave
    the phone untouched during a long transfer to see that its screen stays on.
-3. Tell Google about the site, which only its owner can do: in Google Search Console add a "URL
-   prefix" property for `https://ephera.onrender.com/` and verify it with the "HTML tag" method
-   (the tag goes into the head of `client/index.html`, then a deploy); then submit
-   `sitemap.xml` and ask for the home page to be indexed. Bing Webmaster Tools can then import
-   the site from Search Console, which covers Bing and the engines that use its index.
+3. Finish telling Google about the site, which only its owner can do. On 2026-11-28 the owner
+   added a "URL prefix" property for `https://ephera.onrender.com/` in Google Search Console,
+   and its verification tag (`google-site-verification`) went into the head of
+   `client/index.html`. Left: press "Verify" if it has not been pressed, submit `sitemap.xml`,
+   and ask for the home page to be indexed. Bing Webmaster Tools can then import the site from
+   Search Console, which covers Bing and the engines that use its index.
 
 ## Known Limits
 

@@ -59,6 +59,9 @@ engine's would.
   IndexNow that a page has changed. It is public by design.
 - The server serves these three files by name, at the top only (`SEARCH_FILES` in
   `server/static.js`). Other text and XML files under `client/` stay unreachable.
+- In the head, `google-site-verification`: the tag Google Search Console gave the site's owner
+  (added the same evening), which shows Google that they control the site. It has to stay, or
+  the site stops being verified. Like the IndexNow key, it is public by design.
 
 ### What it costs, and what it saves
 
@@ -156,6 +159,7 @@ Nothing is kept in the browser.
 - How a browser is driven does not change what it is shown.
 - A visit that opens on the dashboard never shows the landing page's HTML.
 - A join link asks search engines not to keep it.
+- The Google Search Console tag stays in the head.
 - Nothing written into the HTML needs a style attribute.
 - The comparison says only what anyone can check about the other products, and says when
   something else is the better choice.
@@ -163,9 +167,10 @@ Nothing is kept in the browser.
 
 ## Known Limits Left Open
 
-- Whether and where the site appears in results is the search engines' decision. Google hears
-  of it only through links to it until its owner adds it to Google Search Console
-  (`RELEASE_READINESS.md`, "Still To Do"); Bing and the engines that share IndexNow were told.
+- Whether and where the site appears in results is the search engines' decision. Its owner
+  has added it to Google Search Console, whose verification tag is in the head (what is left
+  to do there: `RELEASE_READINESS.md`, "Still To Do"); Bing and the engines that share
+  IndexNow were told.
 - The address is a subdomain of the host's, `ephera.onrender.com`.
 - Every visit carries the landing page's HTML, a join link included, where it stays out of
   sight: `index.html` is 71 KB, 14 KB compressed, where it was 30 KB and 5 KB.

@@ -18,7 +18,8 @@
 - **What search engines are told.** `robots.txt` (everything may be read) and `sitemap.xml`
   (the one address); the site's name as structured data; search results may show the shared
   picture large. A join link asks not to be kept in an index. An IndexNow key lets the site
-  tell Bing and the engines that share it when the page changes.
+  tell Bing and the engines that share it when the page changes. The head carries the tag
+  Google Search Console gave the site's owner, which verifies the site there.
 - **A join link shows the dashboard at once.** An empty area a screen tall, where the landing
   page would go, stood above the dashboard until the app's script had run. On a simulated
   slow phone the dashboard's first paragraph now paints at 0.66 s instead of 1.64 s. A first
