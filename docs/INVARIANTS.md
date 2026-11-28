@@ -227,4 +227,14 @@
   - The lock may be held only while a transfer runs or waits to continue
   - A browser without the API, or one that refuses it, must behave exactly as before
 
+- Overall Progress Of A Run (Stage 27):
+  - The totals of a run (`run`, `runFiles`, `runBytes`) may travel only in a file's META,
+    peer-to-peer, and must be the first thing left out when the META would not fit
+  - They are for display only: they must never decide whether a file is accepted, complete or
+    kept, and a value that makes no sense must be ignored, never fail a transfer
+  - The sending side must count bytes the receiver confirmed, never bytes it only handed to
+    the connection
+  - On the receiving side a file must count once per run, however many attempts it took
+  - The tallies may hold counters and file ids only, and must be cleared by `cleanup()`
+
 If a behavior is not listed here, it is forbidden.

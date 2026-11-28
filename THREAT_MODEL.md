@@ -343,6 +343,20 @@ What a peer can and cannot do with it:
 The marker that tells devices apart travels through the signaling server. It does not protect
 against a malicious signaling server, which plain mode already has to trust (1.3).
 
+### 3.6 Batch totals (Stage 27)
+
+A file's metadata may state the run it belongs to and how many files and bytes that run has, so
+that the receiver can show how far the whole batch has got. Both devices keep counters and file
+ids for it, in RAM, cleared with the session. The totals go where the file's name and size go:
+peer-to-peer only, and encrypted with them when there is a passphrase. The signaling server
+never sees them.
+
+| The other device… | Result |
+|-------------------|--------|
+| states totals that are false | The receiver's line is wrong. Nothing else reads them: which files are accepted, whether one is complete and what is kept do not depend on them |
+| states totals that make no sense, or a new run id with every file | Ignored, or the line starts over. No transfer fails because of it |
+| acknowledges bytes it did not store | The sender's line runs ahead, clamped to what was sent. "Delivered" still takes the receipt |
+
 ### 3.4 Why Recovery is Impossible
 
 1. **No persistence layer exists** — there is no disk, database, or cache to recover from

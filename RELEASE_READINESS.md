@@ -11,11 +11,12 @@ and the screen wake lock) followed on 2026-11-28, then two corrections the same 
 landing page's labels and hero, and a fix for a resume defect together with the landing page
 between 900 and 1279 px.
 
-Everything below describes the code in this repository, which is what the public site now
-serves: after each of the three deploys on 2026-11-28 the client files it serves were
-compared with this repository byte for byte, and the smoke test passed against it. The
-version replaced on 2026-11-27 could be stopped by a single malformed request or WebSocket
-frame (see the first two items below).
+Everything below describes the code in this repository. The public site serves it up to and
+including the third deploy of 2026-11-28: after each of that day's deploys the client files
+it serves were compared with this repository byte for byte, and the smoke test passed against
+it. **Stage 27 (one line for a whole batch of files) is in the repository and not yet on the
+public site**; see "Still To Do". The version replaced on 2026-11-27 could be stopped by a
+single malformed request or WebSocket frame (see the first two items below).
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -38,7 +39,9 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 an
   was still writing when the link dropped could be refused or saved twice (see "Review").
 - The landing page no longer breaks between 900 and 1279 px wide.
 - The invite QR code is a plain link that any phone camera opens.
-- Freeze notes exist through Stage 26.
+- One line and one bar say how far a whole batch of files has got, on both devices
+  (Stage 27). The sender's figure is what the receiver has confirmed.
+- Freeze notes exist through Stage 27.
 
 ## Review
 
@@ -85,6 +88,15 @@ one machine, with and without load, did not reproduce it, and the suite now prin
 open page believed when a wait times out, so the next occurrence can be read. The app was not
 changed for either.
 
+Stage 27 was not reviewed independently either. Nine parts of it were removed one at a time
+in a copy of the client. Seven removals make a test fail. Two do not: the "Paused" label for
+a connection that is being restored while some file is not itself paused, and forgetting a
+transfer that was cut off before it started. Both are tested as logic in `tally.test.js`;
+nothing tests that the app calls them. The browser scenario was repeated nine times, three at
+a time on two CPUs, without a failure, and the line was looked at on a phone-sized and a
+desktop-sized screen. Looking at it is how the first version was found to be wrong: the
+sender counted what it had handed to the connection and read 96% while the receiver had 13%.
+
 Tests, reading and screenshots found these defects before release, all fixed: the sending device
 did not request the wake lock; a signaling socket that closed during a reconnect ended the
 session; paused transfers were hidden while reconnecting; a paused transfer would have continued
@@ -96,23 +108,22 @@ before its first byte left an "aborted" row behind.
 ## Gates Run On 2026-11-28
 
 Linux, Chrome 149. Node 22.22 unless noted. Every row was run on the code of the day's last
-change (the fix for a file still being written when the link dropped, and the landing page
-between 900 and 1279 px), except the rows that say otherwise.
+change (Stage 27, the line for a whole batch), except the rows that say otherwise.
 
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
-| Full E2E | `npm run e2e` | pass, 57 scenario checks (9 of them Stage 26), 221 s. Run again after the `sender-close-mid-transfer` test was reworked (see "Review") |
-| Layout gate | `npm run e2e:mobile` | pass: 5 widths up to 768 px with a two-device session, and the landing page alone at 900, 1024, 1180, 1280 and 1440 px |
+| Full E2E | `npm run e2e` | pass, 58 scenario checks (9 of them Stage 26, 1 Stage 27), 225 s |
+| Layout gate | `npm run e2e:mobile` | pass: 5 widths up to 768 px with a two-device session, which now includes the overall line on both devices, and the landing page alone at 900, 1024, 1180, 1280 and 1440 px |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0 in all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass in CI on this code (`relay-required` job, with a coturn service). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
+| TURN relay | `npm run e2e:relay:required` | pass in CI on the code before Stage 27 (`relay-required` job, with a coturn service). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on 2026-11-27, before Stage 26 (3 checks) |
-| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the three deploys on 2026-11-28, this change included (3 checks: create and join, small transfer, receiver cancel) |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit that carries this note reworks the first of those tests and adds the page-state printout; its own result is the mark GitHub shows on it |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the three deploys on 2026-11-28 (3 checks: create and join, small transfer, receiver cancel). Not yet run for Stage 27: see "Still To Do" |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. Not yet run on Stage 27 |
 
 Also checked, outside the gates:
 
@@ -163,6 +174,8 @@ between 900 and 1279 px): `main` pushed and deployed by Render, the files the si
 compared with this repository, the smoke test run against the live site, and the `CI`
 workflow checked on the deployed code (for the last of these, see the `CI` row under "Gates").
 
+0. Deploy Stage 27 (the line for a whole batch), then compare the files the site serves with
+   this repository, run the smoke test against the live site and check that `CI` passes on it.
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.
@@ -202,6 +215,9 @@ workflow checked on the deployed code (for the last of these, see the `CI` row u
   seconds, and the app gives it 10 more to recover before it says the connection was lost. A
   goodbye relayed by the signaling server does not shorten this, because the server is not
   trusted to end a connection that is open between the two devices.
+- **The line for a whole batch counts what is confirmed.** On the sending device a batch of
+  files smaller than about 3 MiB each moves one file at a time, because each is confirmed in
+  full by its receipt. There is no estimate of the time remaining.
 - **Plain mode trusts the signaling server.** Without a passphrase, a malicious server could place
   itself between the two devices. New rooms start with a passphrase for this reason.
 - **Received file names are made portable.** Characters Windows refuses (`< > : " | ? *`) become

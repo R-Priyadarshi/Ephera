@@ -81,6 +81,9 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     resume fields in META, what the receiver accepts, how long anything is kept). No state of its own.
 - `client/wake-lock.js`
   - Stage 26: `TransferWakeLock`, which keeps the screen on while a transfer runs.
+- `client/tally.js`
+  - Stage 27: `RunTally` and the text of the one line that says how far a whole batch of files
+    has got. Counters and file ids only.
 - `client/vendor/`
   - `qrcode-generator.js` and `jsQR.js`, vendored so QR works offline and under the CSP.
 - `client/app.js`
@@ -215,6 +218,9 @@ All tests here run against the real engine stack using loopback transports (fast
 - `client/test/wake-lock.test.js`
   - Stage 26: the screen lock is requested only during transfers, re-requested when the page is
     visible again, and its absence or refusal changes nothing.
+- `client/test/tally.test.js`
+  - Stage 27: the totals a file's metadata may state, how files that finish, fail, pause and are
+    sent again move the count, when a run is over on the receiving side, and the line's text.
 
 ## `server/` (Stateless Signaling)
 

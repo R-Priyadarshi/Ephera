@@ -26,6 +26,7 @@
   - Pass Stage 25 connection-binding regressions (`client/test/link-binding.test.js` + WebRTC `hostile-peer`, `plain-download-name`, `double-join`, `receive-folder-names`, `connect-deadline`, `reconnect-refused`)
   - Pass Stage 25 signaling-robustness regressions (`server/test/signaling.test.js`: refused/kicked sockets, fair message share, forged `X-Forwarded-For`, cooldown across reconnects; `server/test/serve.test.js`: refused WebSocket cannot stop the app server)
   - Pass Stage 26 resume and wake-lock regressions (`client/test/resume.test.js`, `client/test/wake-lock.test.js` + WebRTC `resume-after-drop`, `resume-after-network-loss`, `resume-many-files`, `resume-download-mode`, `resume-refused`, `resume-imposter`, `resume-other-device`, `wake-lock`)
+  - Pass Stage 27 overall-progress regressions (`client/test/tally.test.js`, `client/test/metadata.test.js` + WebRTC `overall-progress`; the layout gate checks the line at five phone widths)
   - Pass the zero-memory scan: `npm run scan`
   - Pass WebRTC E2E: `npm run e2e`
   - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)

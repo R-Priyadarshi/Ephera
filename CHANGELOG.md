@@ -2,6 +2,28 @@
 
 ## 2026-11-28
 
+### One line for the whole batch (Stage 27)
+
+- **What it is.** Above the transfer rows, one line and one bar per direction for everything
+  that is being sent or received: "Sending 3 of 12 files · 45% · 210 MB of 468 MB". It shows
+  for two files or more, on both devices, says "Paused" while a dropped connection is being
+  restored, and ends on what arrived: "Sent 12 of 12 files · 468 MB". A file that failed is
+  named: "1 not delivered", "1 not received".
+- **What the sender counts.** Bytes the receiver has confirmed, not bytes handed to the
+  connection. With eight files in flight the second figure can be about 24 MiB ahead; in a test
+  with a slow receiver it read 96% while the receiver had 13%.
+- **How the receiver knows the total.** Each file's metadata states the run it belongs to and
+  how many files and bytes that run has. Metadata travels only between the two devices and is
+  encrypted with the file's name when there is a passphrase; nothing about a batch goes through
+  the signaling server. The receiver uses the totals for this line and for nothing else, and
+  they are the first thing left out when the metadata would not fit.
+- **Also fixed.** The hint shown during a transfer still said an interrupted file has to be
+  sent again from the start. It continues from where it stopped, and the hint says so.
+- Tests: `tally.test.js`, more cases in `metadata.test.js`, the browser scenario
+  `overall-progress`, and the layout gate now checks the line on both devices at five phone
+  widths. Each part was removed in a scratch copy to confirm its test fails without it.
+- Details: `docs/ARCHITECTURE_FREEZE_STAGE_27.0.md`.
+
 ### A test that timed out when the sending page was destroyed
 
 - **Found by CI** on the release below: `sender-close-mid-transfer` timed out. The app was not
