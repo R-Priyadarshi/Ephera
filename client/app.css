@@ -47,13 +47,14 @@
 
   --shadow-card: 0 18px 48px rgba(1, 8, 16, 0.42);
 
-  --font-sans:
-    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono:
-    ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  /* Short lists on purpose: each name a device does not have costs a lookup for every run
+     of text, and WebKit spent seconds on the long ones. Sora and IBM Plex Mono come from
+     this site (fonts.css). */
+  --font-sans: system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
 
   /* Consumed by preloader.css. */
-  --premium-font-mono: "SF Mono", "JetBrains Mono", "Cascadia Mono", "IBM Plex Mono", "Consolas", monospace;
+  --premium-font-mono: "IBM Plex Mono", ui-monospace, monospace;
 }
 
 /* ---------- Base ---------- */
@@ -81,7 +82,7 @@ body {
   overflow-x: hidden;
   color: var(--text);
   background: var(--bg);
-  font-family: Inter, "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   font-size: 16px;
   line-height: 1.5;
   text-rendering: optimizeLegibility;
@@ -1632,4 +1633,29 @@ details[open] > summary::before {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Shown only where JavaScript is switched off: nothing on this page can work there */
+
+.noscript {
+  position: fixed;
+  z-index: 200000;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+  text-align: center;
+}
+
+.noscript strong {
+  font-size: 1.4rem;
+}
+
+.noscript span {
+  max-width: 44ch;
+  color: var(--text-soft);
 }

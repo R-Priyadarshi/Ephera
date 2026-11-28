@@ -14,13 +14,16 @@
   const skip = document.getElementById('ephera-preloader-skip');
   const enter = document.getElementById('ephera-preloader-enter');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const startedAt = performance.now();
-  const minimumDuration = reducedMotion ? 180 : 2350;
-  const maximumWait = reducedMotion ? 1200 : 5500;
+  // How long the intro plays when nobody skips it.
+  const playDuration = reducedMotion ? 180 : 1700;
+  // The intro is also the loading screen: it stays until the landing page is there. This is
+  // the limit for a page that never arrives, so that the intro cannot stay for good.
+  const maximumWait = 12000;
+  let pageReady = false;
+  let introPlayed = false;
+  let skipRequested = false;
   let isDismissing = false;
-  let isReady = false;
-  let entryRequested = false;
-  let statusTimers = [];
+  let isFinished = false;
 
   if (app) {
     app.inert = true;
@@ -53,12 +56,9 @@
     return document.fonts.ready.catch(() => {});
   }
 
-  function clearStatusTimers() {
-    for (const timer of statusTimers) window.clearTimeout(timer);
-    statusTimers = [];
-  }
-
   function finishDismissal() {
+    if (isFinished) return;
+    isFinished = true;
     preloader.hidden = true;
     root.classList.remove('ephera-preloader-enabled', 'ephera-preloader-revealing');
     if (app) {
@@ -68,65 +68,56 @@
     window.dispatchEvent(new CustomEvent('ephera:preloader-complete'));
   }
 
-  function dismiss({ immediate = false } = {}) {
+  function dismiss() {
     if (isDismissing) return;
     isDismissing = true;
-    clearStatusTimers();
-    if (status) status.textContent = 'Direct path ready';
+    if (status) status.textContent = 'Ready';
     root.classList.add('ephera-preloader-revealing');
     preloader.classList.add('is-exiting');
 
-    if (immediate || reducedMotion) {
-      window.setTimeout(finishDismissal, reducedMotion ? 120 : 40);
+    if (reducedMotion) {
+      window.setTimeout(finishDismissal, 120);
       return;
     }
 
-    const fallback = window.setTimeout(finishDismissal, 1100);
-    preloader.addEventListener('transitionend', (event) => {
+    // The exit is a transition on the intro itself. Transitions of its children bubble up
+    // here too and must not end it early; the timer covers a browser that reports none.
+    const fallback = window.setTimeout(finishDismissal, 800);
+    const onTransitionEnd = (event) => {
       if (event.target !== preloader) return;
+      preloader.removeEventListener('transitionend', onTransitionEnd);
       window.clearTimeout(fallback);
       finishDismissal();
-    }, { once: true });
+    };
+    preloader.addEventListener('transitionend', onTransitionEnd);
   }
 
-  function requestEntry() {
-    if (isDismissing) return;
-    entryRequested = true;
-    if (isReady) {
-      dismiss({ immediate: false });
-    } else if (status) {
-      status.textContent = 'Preparing landing surface';
+  // The intro opens by itself: when the page is there and the intro has played, or, for a
+  // visitor who asked to skip it, as soon as the page is there. Nobody has to click.
+  function openWhenDue() {
+    if (pageReady && (introPlayed || skipRequested)) dismiss();
+  }
+
+  function requestSkip() {
+    skipRequested = true;
+    openWhenDue();
+  }
+
+  if (enter) enter.addEventListener('click', requestSkip);
+  if (skip) skip.addEventListener('click', requestSkip);
+
+  const loaded = Promise.all([waitForWindowLoad(), waitForLandingHero(), waitForFonts()]).catch(() => {});
+  Promise.race([loaded, delay(maximumWait)]).then(() => {
+    // Still no landing page after all that time. The app itself does not need it: show the
+    // app, not an empty page.
+    if (!document.querySelector('#hero h1')) {
+      window.dispatchEvent(new CustomEvent('ephera:open-dashboard'));
     }
-  }
-
-  if (enter) enter.addEventListener('click', requestEntry);
-  if (skip) skip.addEventListener('click', requestEntry);
-
-  if (!reducedMotion && status) {
-    statusTimers = [
-      window.setTimeout(() => { status.textContent = 'Opening ephemeral boundary'; }, 700),
-      window.setTimeout(() => { status.textContent = 'Verifying peer lane'; }, 1450),
-      window.setTimeout(() => {
-        if (!entryRequested) status.textContent = 'Click the logo to enter';
-      }, 2050),
-    ];
-  }
-
-  const ready = Promise.all([waitForWindowLoad(), waitForLandingHero(), waitForFonts()]);
-  Promise.race([ready, delay(maximumWait)])
-    .then(() => delay(Math.max(0, minimumDuration - (performance.now() - startedAt))))
-    .then(() => {
-      isReady = true;
-      preloader.classList.add('is-ready');
-      if (entryRequested) {
-        dismiss({ immediate: false });
-      } else if (status) {
-        status.textContent = 'Click the logo to enter';
-      }
-    })
-    .catch(() => {
-      isReady = true;
-      preloader.classList.add('is-ready');
-      if (entryRequested) dismiss({ immediate: false });
-    });
+    pageReady = true;
+    openWhenDue();
+  });
+  delay(playDuration).then(() => {
+    introPlayed = true;
+    openWhenDue();
+  });
 }());

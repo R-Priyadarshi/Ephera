@@ -9,9 +9,11 @@ module.exports = {
     extend: {
       opacity: opacityScale,
       fontFamily: {
-        display: ['"Sora"', '"Avenir Next"', '"Segoe UI"', 'sans-serif'],
-        body: ['"Plus Jakarta Sans"', '"Avenir Next"', '"Segoe UI"', 'sans-serif'],
-        mono: ['"IBM Plex Mono"', '"JetBrains Mono"', 'monospace']
+        // Short lists on purpose: each name a device does not have costs a lookup for every
+        // run of text. Sora and IBM Plex Mono are served by the site (client/fonts.css).
+        display: ['"Sora"', 'system-ui', 'sans-serif'],
+        body: ['system-ui', 'sans-serif'],
+        mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace']
       },
       colors: {
         ephera: {

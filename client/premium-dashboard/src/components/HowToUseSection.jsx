@@ -1,11 +1,9 @@
-import { motion } from 'framer-motion';
-
 const quickSteps = [
   {
     title: 'Open Ephera on both devices',
     short: 'One device creates the room. The other one joins it.',
     details: [
-      'Open https://ephera.onrender.com on both devices and press Launch Dashboard. Any current browser works, on a computer or a phone.',
+      'Open ephera.onrender.com on both devices and press Start a transfer. Any current browser works, on a computer or a phone.',
       'Keep both tabs open, and both devices awake and online, until the transfer has finished.',
       'The four numbered steps at the top of the screen (Room, Connect, Verify, Transfer) show where you are. The heading under them always says what to do next.'
     ]
@@ -52,18 +50,31 @@ const quickSteps = [
     details: [
       'Drop files into the Send box, or press Choose files or Choose a folder.',
       'If Send is still grey, the line directly under it says exactly what is missing.',
-      'Press Send. Each file gets its own row under Transfers, with progress, speed and a Cancel button.'
+      'Press Send. A line at the top of the page shows how far everything has got, and each file has its own row under Transfers, with progress, speed and a Cancel button.'
     ]
   },
   {
     title: 'Finish cleanly',
     short: 'End the session when both people are done.',
     details: [
-      'Wait until every row on Device A says delivered. Sent means the bytes left; delivered means Device B confirmed it has the whole file.',
+      'Wait until every row on Device A says Delivered. Sent means the bytes left; Delivered means Device B confirmed it has the whole file.',
       'Press Leave room when you are done. The other device is told that the session ended.',
-      'Ephera keeps no copy and no history. An interrupted transfer cannot be resumed: connect again and send the file from the start.'
+      'Ephera keeps no copy and no history. If the connection drops, keep both tabs open: the two devices reconnect and the file continues from where it stopped. Once a tab is closed, an unfinished file has to be sent again.'
     ]
   }
+];
+
+const threeSteps = [
+  ['Create a room', 'On the first device, press Start a transfer and then Create a room. Nothing is sent yet.'],
+  ['Open the invite on the other device', 'Send the link, or let the other device scan the QR code. The two browsers connect by themselves.'],
+  ['Choose files and press Send', 'The other device chooses where they go. A bar at the top shows how far everything has got.']
+];
+
+const goodToKnow = [
+  ['Keep both tabs open', 'A transfer lives in the two open pages. Leave them open until every file says Delivered.'],
+  ['A dropped connection is not the end', 'The two devices reconnect and the file continues from where it stopped.'],
+  ['Phones and computers', 'It works in any current browser. Chrome and Edge on a computer can also save very large files straight to a folder.'],
+  ['No account, no install', 'Nothing to sign up for and nothing to download. The room disappears when you leave.']
 ];
 
 const manualChapters = [
@@ -121,8 +132,8 @@ const manualChapters = [
       ['Drop zone', 'Drop files or folders onto it, or tap it to open the file picker. A new selection replaces the previous one.'],
       ['When Send unlocks', 'Both devices are connected and run compatible versions, the passphrases match, the receiver has chosen how to receive, and at least one file is chosen. The line under Send names whatever is still missing.'],
       ['Sending priority', 'Under Advanced, from 1 to 10. When several files move at once, a higher value gets more turns. It does not make the connection itself faster.'],
-      ['Cancel', 'Stops that file for good and tells the other device. There is no resume; choose the file again to retry from the first byte.'],
-      ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say delivered.']
+      ['Cancel', 'Stops that file for good and tells the other device. A cancelled file does not continue; choose it again to send it from the first byte.'],
+      ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say Delivered.']
     ]
   },
   {
@@ -146,9 +157,9 @@ const manualChapters = [
     intro: 'Most people never need these settings. They live under Advanced, in Network.',
     items: [
       ['Built-in STUN', 'Helps the two browsers discover a direct route through ordinary routers. It only exchanges addresses and never sees a file.'],
-      ['When the devices cannot connect', 'Strict firewalls, VPNs and some mobile carriers block direct connections. Ephera says so after a few seconds, and the room stays open so the other device can try again from a different network.'],
-      ['Custom ICE servers', 'Accepts an RTCIceServer JSON array. Invalid JSON is rejected. A change applies to the next connection, not to one that is already open.'],
-      ['Only connect through a TURN relay', 'For networks where nothing else works. It needs a TURN relay that you trust and have configured; without one it cannot connect. The public Ephera site has no TURN relay.'],
+      ['When the devices cannot connect directly', 'Strict firewalls, VPNs and some mobile carriers block direct connections. The public site then uses a small relay by itself, and the pill at the top says Connected through a relay. If even that fails, Ephera says so after a few seconds, and the room stays open so the other device can try again from a different network.'],
+      ['ICE servers (JSON)', 'Accepts an RTCIceServer JSON array. Invalid JSON is rejected. A change applies to the next connection, not to one that is already open.'],
+      ['Only connect through a TURN relay', 'Forces every connection through a relay, for networks where nothing else works. It needs a relay to be configured; without one it cannot connect. The public Ephera site has a small one with a monthly allowance.'],
       ['Include this network setup in the invite link', 'Copies your network settings into the invite. Leave it off unless the other device really needs them, because those values travel in the part of the address that servers can log.'],
       ['If the server link drops', 'Once the two devices are connected, losing the server does not interrupt a transfer. Ephera reconnects in the background.']
     ]
@@ -159,7 +170,7 @@ const manualChapters = [
     title: 'What the extra panels are for',
     intro: 'Everything under Advanced describes the session in this tab. None of it is an account or a server-side history.',
     items: [
-      ['The status pill', 'At the top of the screen: not connected, waiting, connecting, or connected, and whether a passphrase is protecting the session.'],
+      ['The status pill', 'At the top of the screen: not connected, waiting, connecting, or connected, whether the connection is direct or goes through a relay, and whether a passphrase is protecting the session.'],
       ['Browser check', 'Reports whether this browser has a secure page, folder saving, direct connections and clipboard access. Only direct connections are essential; everything else has a fallback.'],
       ['Connection details', 'The raw state of signaling, the direct channel, readiness, encryption and room role. Show live connection statistics adds numbers from the browser, with addresses and ports left out on purpose.'],
       ['Transfer log for this session', 'Groups what was sent and received into active, complete and needs-attention. Clear finished entries removes the settled ones and keeps anything still moving.'],
@@ -173,12 +184,11 @@ const manualChapters = [
     title: 'Success, failure, retry, and cleanup',
     intro: 'A clear ending is part of a safe transfer. Ephera does not blur "started" into "delivered".',
     items: [
-      ['Delivered (saved)', 'The receiver finished writing the file into its folder and said so.'],
-      ['Delivered (downloaded)', 'The receiver collected the whole file and handed it to its browser as a download.'],
-      ['Delivered (discarded)', 'The receiver was in test mode: it took the whole file and kept nothing. That is success for a test, not proof of a saved copy.'],
+      ['Delivered', 'The receiver confirmed it has the complete file. The line under it says what the receiver did with it: saved it to its folder, or offered it as a download in its browser.'],
+      ['Delivered in test mode', 'The receiver took the whole file and kept nothing. That is success for a test, not proof of a saved copy.'],
       ['Refused', 'The file was too large for the receiver\'s download mode. Nothing was kept. Ask them to switch to Save to a folder.'],
-      ['Stopped or disconnected', 'Affected files end as failures, with a message saying what happened. Nothing is left pretending to run.'],
-      ['Retry', 'Connect again if needed, let the receiver choose how to receive, choose the file again, and send. There is no partial upload to resume, by design.'],
+      ['Stopped or disconnected', 'A file that is stopped ends as a failure, with a message saying what happened. A dropped connection pauses its files instead, and they continue once the two devices are connected again. Nothing is left pretending to run.'],
+      ['Retry', 'Connect again if needed, let the receiver choose how to receive, choose the file again, and send. Only a file cut off by a dropped connection continues by itself, while both tabs stay open; anything else starts again from the first byte.'],
       ['Closing the page', 'Ends the session and frees everything it held. If a transfer is still running, the browser asks you to confirm first.']
     ]
   }
@@ -190,7 +200,7 @@ const fixes = [
   ['Could not join that room', 'Paste the whole invite exactly as it was sent, use the newest one if the join key was changed, and check that the room\'s creator still has their tab open.'],
   ['The passphrases do not match', 'Both boxes must hold exactly the same text, every dash included. Press Show on both devices and compare.'],
   ['The camera does not start', 'Allow camera access when the browser asks, keep the whole code in view, or use QR from a picture or paste the invite instead.'],
-  ['It never connects', 'Turn off any VPN and try a different network on one of the devices. Very strict networks need a trusted TURN relay, which the public site does not have.'],
+  ['It never connects', 'Turn off any VPN and try a different network on one of the devices. The public site has a small relay for networks that block direct connections; when its monthly allowance is used up, such networks cannot connect until it renews.'],
   ['Too large for download mode', 'Download mode holds the file in memory and has a limit. Remove finished downloads to free space, or switch to Save to a folder.'],
   ['Sent but not delivered', 'The bytes left, but the other device has not confirmed it kept them. Check with them before you close the tab or delete the original.']
 ];
@@ -212,13 +222,7 @@ const glossary = [
 
 function QuickStep({ step, index }) {
   return (
-    <motion.article
-      initial={{ opacity: 0, y: 18 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.15 }}
-      transition={{ duration: 0.34, delay: Math.min(index * 0.04, 0.2) }}
-      className="how-step-card"
-    >
+    <article className="how-step-card">
       <div className="how-step-number" aria-hidden="true">{String(index + 1).padStart(2, '0')}</div>
       <div className="how-step-content">
         <h3>{step.title}</h3>
@@ -232,20 +236,13 @@ function QuickStep({ step, index }) {
           ))}
         </ol>
       </div>
-    </motion.article>
+    </article>
   );
 }
 
-function ManualChapter({ chapter, index }) {
+function ManualChapter({ chapter }) {
   return (
-    <motion.details
-      className="how-manual-card"
-      initial={{ opacity: 0, y: 14 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.1 }}
-      transition={{ duration: 0.3, delay: Math.min(index * 0.035, 0.18) }}
-      open={index < 2}
-    >
+    <details className="how-manual-card">
       <summary>
         <span className="how-manual-index">{chapter.number}</span>
         <span className="how-manual-heading">
@@ -265,36 +262,43 @@ function ManualChapter({ chapter, index }) {
           ))}
         </dl>
       </div>
-    </motion.details>
+    </details>
   );
 }
 
 export default function HowToUseSection({ onLaunchDashboard }) {
+  const openGuide = () => {
+    const guide = document.getElementById('how-full-guide');
+    if (!guide) return;
+    guide.open = true;
+    guide.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   return (
     <section id="how-to-use" className="landing-section landing-scroll-anchor how-to-section">
       <div className="landing-container">
         <div className="how-hero landing-panel-strong">
           <div className="how-hero-copy">
-            <p className="landing-kicker">How to use / complete field manual</p>
-            <h2 className="landing-title mt-4 max-w-[11ch]">Two devices. One temporary room. No guessing.</h2>
+            <p className="landing-kicker">How it works</p>
+            <h2 className="landing-title mt-4 max-w-[13ch]">Two devices, three steps.</h2>
             <p className="landing-body mt-6 max-w-[43rem]">
-              Think of Ephera like passing a sealed box directly to a friend. The room helps both devices meet, the receiver chooses where the box goes, and the sender moves it only when every safety light is ready.
+              Think of Ephera like passing a sealed box directly to a friend. A room lets the two devices meet, the receiver chooses where the box goes, and it moves only when both are ready.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-primary">
-                Open The Dashboard
+                Start a transfer
               </button>
-              <a className="landing-button landing-button-secondary" href="#how-quick-start">
-                Start With Step 1
-              </a>
+              <button type="button" onClick={openGuide} className="landing-button landing-button-secondary">
+                Read the full guide
+              </button>
             </div>
           </div>
 
           <div className="how-route" aria-label="Simple Ephera route">
             <div className="how-route-device">
               <span>A</span>
-              <strong>Host</strong>
-              <small>chooses files</small>
+              <strong>First device</strong>
+              <small>creates the room</small>
             </div>
             <div className="how-route-lane" aria-hidden="true">
               <span>invite</span>
@@ -303,88 +307,115 @@ export default function HowToUseSection({ onLaunchDashboard }) {
             </div>
             <div className="how-route-device how-route-device-receiver">
               <span>B</span>
-              <strong>Receiver</strong>
-              <small>chooses destination</small>
+              <strong>Second device</strong>
+              <small>opens the invite</small>
             </div>
             <p>Nothing moves until both devices agree on the room, the passphrase, and where the files should go.</p>
           </div>
         </div>
 
-        <div className="how-section-heading">
-          <div id="how-quick-start" className="landing-scroll-anchor">
-            <p className="landing-kicker">The careful first transfer</p>
-            <h3>Follow these seven cards in order.</h3>
-          </div>
-          <p>Device A creates the room and is usually the sender. Device B joins and is usually the receiver. Files can go in either direction once both are connected.</p>
-        </div>
-
-        <div className="how-steps">
-          {quickSteps.map((step, index) => (
-            <QuickStep key={step.title} step={step} index={index} />
-          ))}
-        </div>
-
-        <div className="how-section-heading how-manual-heading-block">
-          <div>
-            <p className="landing-kicker">Every control, explained</p>
-            <h3>The complete feature manual.</h3>
-          </div>
-          <p>Open any chapter to see what each button does, when to use it, and what Ephera will never do behind your back.</p>
-        </div>
-
-        <div className="how-manual-grid">
-          {manualChapters.map((chapter, index) => (
-            <ManualChapter key={chapter.number} chapter={chapter} index={index} />
-          ))}
-        </div>
-
-        <div className="how-section-heading">
-          <div>
-            <p className="landing-kicker">When something says no</p>
-            <h3>Read the light. Fix one small thing.</h3>
-          </div>
-          <p>Ephera blocks unsafe or incomplete actions on purpose, and says why. A disabled button is protecting the transfer, not hiding it.</p>
-        </div>
-
-        <div className="how-fix-grid">
-          {fixes.map(([problem, answer], index) => (
-            <motion.article
-              key={problem}
-              initial={{ opacity: 0, y: 12 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, amount: 0.2 }}
-              transition={{ duration: 0.26, delay: Math.min(index * 0.03, 0.15) }}
-            >
-              <span>{String(index + 1).padStart(2, '0')}</span>
-              <h4>{problem}</h4>
-              <p>{answer}</p>
-            </motion.article>
-          ))}
-        </div>
-
-        <div className="how-glossary landing-panel-strong">
-          <div className="how-glossary-intro">
-            <p className="landing-kicker">Tiny dictionary</p>
-            <h3>Words that sound harder than they are.</h3>
-            <p>If a word on the screen feels technical, this is the plain-language version.</p>
-          </div>
-          <dl>
-            {glossary.map(([term, meaning]) => (
-              <div key={term}>
-                <dt>{term}</dt>
-                <dd>{meaning}</dd>
+        <div className="how-steps how-steps-three">
+          {threeSteps.map(([title, text], index) => (
+            <article key={title} className="how-step-card">
+              <div className="how-step-number" aria-hidden="true">{index + 1}</div>
+              <div className="how-step-content">
+                <h3>{title}</h3>
+                <p className="how-step-plain">{text}</p>
               </div>
-            ))}
-          </dl>
+            </article>
+          ))}
         </div>
+
+        <div className="how-know-grid">
+          {goodToKnow.map(([title, text]) => (
+            <article key={title}>
+              <h4>{title}</h4>
+              <p>{text}</p>
+            </article>
+          ))}
+        </div>
+
+        <details id="how-full-guide" className="how-guide landing-scroll-anchor">
+          <summary>
+            <span className="how-manual-heading">
+              <span className="landing-kicker">The full guide</span>
+              <strong>Every step and every button, explained.</strong>
+            </span>
+            <span className="how-manual-toggle" aria-hidden="true">+</span>
+          </summary>
+
+          <div className="how-guide-body">
+            <div className="how-section-heading how-guide-first-heading">
+              <div id="how-quick-start" className="landing-scroll-anchor">
+                <p className="landing-kicker">The careful first transfer</p>
+                <h3>Follow these seven cards in order.</h3>
+              </div>
+              <p>Device A creates the room and is usually the sender. Device B joins and is usually the receiver. Files can go in either direction once both are connected.</p>
+            </div>
+
+            <div className="how-steps">
+              {quickSteps.map((step, index) => (
+                <QuickStep key={step.title} step={step} index={index} />
+              ))}
+            </div>
+
+            <div className="how-section-heading how-manual-heading-block">
+              <div>
+                <p className="landing-kicker">Every control, explained</p>
+                <h3>The complete feature manual.</h3>
+              </div>
+              <p>Open any chapter to see what each button does, when to use it, and what Ephera will never do behind your back.</p>
+            </div>
+
+            <div className="how-manual-grid">
+              {manualChapters.map((chapter) => (
+                <ManualChapter key={chapter.number} chapter={chapter} />
+              ))}
+            </div>
+
+            <div className="how-section-heading">
+              <div>
+                <p className="landing-kicker">When something says no</p>
+                <h3>Read the light. Fix one small thing.</h3>
+              </div>
+              <p>Ephera blocks unsafe or incomplete actions on purpose, and says why. A disabled button is protecting the transfer, not hiding it.</p>
+            </div>
+
+            <div className="how-fix-grid">
+              {fixes.map(([problem, answer], index) => (
+                <article key={problem}>
+                  <span>{String(index + 1).padStart(2, '0')}</span>
+                  <h4>{problem}</h4>
+                  <p>{answer}</p>
+                </article>
+              ))}
+            </div>
+
+            <div className="how-glossary landing-panel-strong">
+              <div className="how-glossary-intro">
+                <p className="landing-kicker">Tiny dictionary</p>
+                <h3>Words that sound harder than they are.</h3>
+                <p>If a word on the screen feels technical, this is the plain-language version.</p>
+              </div>
+              <dl>
+                {glossary.map(([term, meaning]) => (
+                  <div key={term}>
+                    <dt>{term}</dt>
+                    <dd>{meaning}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          </div>
+        </details>
 
         <div className="how-last-note">
           <div>
             <p className="landing-kicker">The one rule to remember</p>
-            <p>Do not close either device until every file says delivered on the sender's screen.</p>
+            <p>Do not close either device until every file says Delivered on the sender's screen.</p>
           </div>
           <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-warm">
-            Begin A Transfer
+            Start a transfer
           </button>
         </div>
       </div>

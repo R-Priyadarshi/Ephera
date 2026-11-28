@@ -13,6 +13,12 @@
  * proof, flow control, receipts and download mode interoperate between
  * engines, not just between two copies of the same one.
  *
+ * Before the pairings, each engine walks through the front door on its own:
+ * the landing page behind the intro that opens by itself, the landing page
+ * fetched only when a visit needs it, and the QR code drawn by a library that
+ * is fetched on first use. Those depend on how an engine loads scripts and
+ * fonts, which is exactly where engines differ.
+ *
  * Needs the Firefox and WebKit builds that match the installed `playwright`
  * package:   npx playwright install firefox webkit
  * An engine that is not installed, or that has no WebRTC in its Playwright
@@ -271,6 +277,131 @@ async function sendAndVerify({ label, from, to, files }) {
   return { bytes, ms: Date.now() - startedAt };
 }
 
+const LANDING_SCRIPT = '**/landing-react/landing-react.js*';
+
+function watchRequests(page, baseUrl) {
+  const seen = [];
+  page.on('request', (request) => seen.push(request.url()));
+  return {
+    landing: () => seen.filter((url) => url.startsWith(`${baseUrl}/landing-react/landing-react.js`)).map((url) => url.slice(baseUrl.length)),
+    vendor: () => seen.filter((url) => url.startsWith(`${baseUrl}/vendor/`)).map((url) => url.slice(baseUrl.length)),
+    outside: () => seen.filter((url) => !url.startsWith(baseUrl) && !/^(data|blob):/.test(url)),
+  };
+}
+
+// An automated browser is sent straight to the dashboard. These visits are a person's.
+function asVisitor() {
+  Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false });
+}
+
+async function runFrontDoor({ baseUrl, engine }) {
+  const label = `front door ${engine.name}`;
+
+  // 1. A first visit: the intro, which opens by itself onto the landing page.
+  {
+    const context = await engine.browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await context.addInitScript(asVisitor);
+    const page = await context.newPage();
+    const errors = [];
+    watchErrors(page, errors);
+    const requests = watchRequests(page, baseUrl);
+    try {
+      await page.goto(`${baseUrl}/`, { waitUntil: 'commit' });
+      await page.locator('#ephera-preloader').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('#ephera-preloader').waitFor({ state: 'hidden', timeout: 20_000 });
+      await page.locator('#hero h1').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.evaluate(() => document.fonts.ready);
+      const state = await page.evaluate(() => ({
+        inert: document.querySelector('main.app').inert,
+        headline: getComputedStyle(document.querySelector('#hero h1')).fontFamily.split(',')[0].replace(/["']/g, ''),
+        sora: document.fonts.check('700 32px "Sora"'),
+        mono: document.fonts.check('400 12px "IBM Plex Mono"') && document.fonts.check('600 12px "IBM Plex Mono"'),
+        steps: document.querySelectorAll('.how-steps-three .how-step-card').length,
+        guideOpen: document.querySelector('#how-full-guide').open,
+        qrLibraries: `${typeof window.qrcode}/${typeof window.jsQR}`,
+      }));
+      assert.deepStrictEqual(state, {
+        inert: false,
+        headline: 'Sora',
+        sora: true,
+        mono: true,
+        steps: 3,
+        guideOpen: false,
+        qrLibraries: 'undefined/undefined',
+      }, `${label}: landing page`);
+      assert.deepStrictEqual(requests.landing(), ['/landing-react/landing-react.js'], `${label}: the landing page is fetched once`);
+      assert.deepStrictEqual(requests.vendor(), [], `${label}: QR libraries in the page load`);
+      assert.deepStrictEqual(requests.outside(), [], `${label}: requests that left the site`);
+
+      await page.locator('#hero').getByRole('button', { name: 'Start a transfer' }).click();
+      await page.locator('.app-shell-dashboard').waitFor({ state: 'visible', timeout: 5_000 });
+      assert.deepStrictEqual(errors, [], `${label}: errors on a first visit`);
+    } finally {
+      await context.close();
+    }
+  }
+
+  // 2. A dashboard link, which is what a join link is: the landing page is not fetched until
+  //    "About Ephera" asks for it. Its first fetch fails here; pressing again fetches again.
+  {
+    const context = await engine.browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await context.addInitScript(asVisitor);
+    const page = await context.newPage();
+    const errors = [];
+    watchErrors(page, errors);
+    const requests = watchRequests(page, baseUrl);
+    try {
+      let blocked = true;
+      await page.route(LANDING_SCRIPT, (route) => (blocked ? route.abort() : route.continue()));
+      await page.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'load' });
+      assert.strictEqual(await page.locator('#ephera-preloader').isVisible(), false, `${label}: a dashboard link showed the intro`);
+      await page.locator('.app-shell-dashboard').waitFor({ state: 'visible', timeout: 5_000 });
+      assert.deepStrictEqual(requests.landing(), [], `${label}: a dashboard link fetched the landing page`);
+
+      await page.locator('#return-landing').click();
+      await page.waitForFunction(() => /Could not open the About page/.test(document.querySelector('#status').textContent || ''), null, { timeout: 10_000 });
+      assert.strictEqual(await page.locator('.app-shell-dashboard').count(), 1, `${label}: the dashboard was left for a page that did not load`);
+
+      blocked = false;
+      await page.locator('#return-landing').click();
+      await page.locator('.app-shell-landing').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.locator('#hero h1').waitFor({ state: 'visible', timeout: 5_000 });
+      assert.deepStrictEqual(
+        requests.landing(),
+        ['/landing-react/landing-react.js', '/landing-react/landing-react.js?attempt=1'],
+        `${label}: fetches of the landing page`,
+      );
+
+      // 3. Back on the dashboard: the QR code is drawn by a library fetched when it is asked for.
+      await page.locator('#hero').getByRole('button', { name: 'Start a transfer' }).click();
+      await page.locator('.app-shell-dashboard').waitFor({ state: 'visible', timeout: 5_000 });
+      assert.deepStrictEqual(requests.vendor(), [], `${label}: a QR library was fetched before any code was asked for`);
+      await page.locator('#launchpad-host').click();
+      await page.locator('#invite-card').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.locator('#show-invite-qr').click();
+      await page.locator('#invite-qr-canvas').waitFor({ state: 'visible', timeout: 10_000 });
+      const drawn = await page.evaluate(() => {
+        const canvas = document.querySelector('#invite-qr-canvas');
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        let dark = 0;
+        for (let i = 0; i < pixels.length; i += 4) if (pixels[i] < 128) dark += 1;
+        return { side: canvas.width, dark: dark / (pixels.length / 4) };
+      });
+      assert(drawn.side >= 200 && drawn.dark > 0.15 && drawn.dark < 0.7, `${label}: the invite QR code is not a code: ${JSON.stringify(drawn)}`);
+      assert.deepStrictEqual(requests.vendor(), ['/vendor/qrcode-generator.js'], `${label}: what drawing the code fetched`);
+      await page.locator('#disconnect').click();
+      assert.deepStrictEqual(requests.outside(), [], `${label}: requests that left the site`);
+      // The fetch that was made to fail is reported by the browser itself; nothing else is.
+      const unexpected = errors.filter((entry) => !/landing-react\.js|Failed to load resource|ERR_FAILED|NS_ERROR|Load failed|Importing a module script failed/i.test(entry));
+      assert.deepStrictEqual(unexpected, [], `${label}: errors on a dashboard link`);
+    } finally {
+      await context.close();
+    }
+  }
+
+  console.log(`PASS ${label}: intro opens by itself, landing page and QR code are fetched when needed`);
+}
+
 async function runPair({ baseUrl, host, joiner }) {
   const label = `${host.name} -> ${joiner.name}`;
   const hostContext = await host.browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
@@ -397,6 +528,10 @@ async function main() {
     }
     if (engines.length < 2) {
       throw new Error(`Need at least two usable engines, have ${engines.length} (${engines.map((e) => e.name).join(', ') || 'none'}). Run: npx playwright install firefox webkit`);
+    }
+
+    for (const engine of engines) {
+      await runFrontDoor({ baseUrl, engine });
     }
 
     // Every ordered pair of different engines, so each one is exercised both

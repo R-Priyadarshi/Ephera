@@ -3,9 +3,8 @@
  *
  * This landing was designed while embedded in a page whose stylesheet also
  * styled bare elements and a few shared class names. Those rules shaped the
- * final look: upper-case section titles, pill buttons, two-column grids and
- * always-visible scene labels. That stylesheet has been replaced, so the rules
- * that actually reached the landing live here now, carried over verbatim.
+ * final look, pill buttons and two-column grids among them. That stylesheet has
+ * been replaced, so the rules that still reach the landing live here now.
  *
  * One exception: the two-column `.grid` rule used to start at 900px. It applies to
  * every grid without explicit columns, nested ones included, and between 900 and
@@ -19,7 +18,7 @@
  */
 .landing-title:where(.ephera-premium-landing *) {
   margin: 0px;
-  font-family: "Clash Display", Satoshi, "Space Grotesk", "Avenir Next", sans-serif;
+  font-family: "Sora", system-ui, sans-serif;
   font-size: clamp(2.1rem, 4vw, 3.5rem);
   line-height: 1.03;
   letter-spacing: -0.03em;
@@ -123,15 +122,6 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 }
 
-.ephera-premium-landing .landing-node-label {
-  display: block;
-  position: absolute;
-  color: rgba(163, 195, 218, 0.68);
-  font-size: 0.68rem;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-
 @media (max-width: 1180px) {
   .landing-grid-overlay:where(.ephera-premium-landing *),
   [class*="radial-gradient"]:where(.ephera-premium-landing *) {
@@ -184,7 +174,7 @@ button:disabled:where(.ephera-premium-landing *) {
   body {
     margin: 0;
     overflow-x: hidden;
-    font-family: "Inter", "Segoe UI", sans-serif;
+    font-family: system-ui, sans-serif;
     color: var(--landing-title);
     background:
       radial-gradient(circle at 14% 18%, rgba(28, 88, 168, 0.16), transparent 24%),
@@ -234,6 +224,14 @@ button:disabled:where(.ephera-premium-landing *) {
     min-height: 100svh;
     overflow-x: clip;
     isolation: isolate;
+    font-family: system-ui, sans-serif;
+    /* A word too long for its box, a web address on a small phone, breaks. It never runs
+       out of its card. */
+    overflow-wrap: break-word;
+  }
+  .landing-root :is(button, a, summary):focus-visible {
+    outline: 2px solid var(--landing-cyan);
+    outline-offset: 3px;
   }
 
   /* The legacy dashboard stylesheet defines `.grid` as two columns on desktop.
@@ -307,12 +305,6 @@ button:disabled:where(.ephera-premium-landing *) {
     pointer-events: none;
   }
 
-  @media (max-width: 1199px) {
-    .landing-nav-shell {
-      position: relative;
-      top: auto;
-    }
-  }
 
   .landing-nav-shell .landing-nav-surface {
     pointer-events: auto;
@@ -341,29 +333,30 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   .landing-kicker {
-    font-family: "IBM Plex Mono", "SFMono-Regular", monospace;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
     font-size: 0.72rem;
-    letter-spacing: 0.24em;
+    letter-spacing: 0.18em;
     text-transform: uppercase;
     color: rgba(184, 197, 214, 0.62);
   }
 
   .landing-display {
-    font-family: "Sora", "Inter", sans-serif;
-    font-size: clamp(3.35rem, 8vw, 7.4rem);
-    line-height: 0.92;
-    letter-spacing: -0.09em;
+    font-family: "Sora", system-ui, sans-serif;
+    font-size: clamp(2.35rem, 4.3vw, 4rem);
+    line-height: 1.06;
+    letter-spacing: -0.035em;
     font-weight: 700;
     color: var(--landing-title);
     text-wrap: balance;
   }
 
   .landing-title {
-    font-family: "Sora", "Inter", sans-serif;
-    font-size: clamp(2.2rem, 4vw, 4.1rem);
-    line-height: 0.96;
-    letter-spacing: -0.07em;
-    font-weight: 680;
+    font-family: "Sora", system-ui, sans-serif;
+    font-size: clamp(1.9rem, 3.2vw, 3rem);
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+    font-weight: 650;
+    text-transform: none;
     color: var(--landing-title);
     text-wrap: balance;
   }
@@ -384,17 +377,17 @@ button:disabled:where(.ephera-premium-landing *) {
 
   .landing-button {
     display: inline-flex;
-    min-height: 3.5rem;
+    min-height: 3rem;
     align-items: center;
     justify-content: center;
     gap: 0.6rem;
     border-radius: 999px;
-    padding: 0.95rem 1.5rem;
-    font-family: "IBM Plex Mono", "SFMono-Regular", monospace;
-    font-size: 0.73rem;
+    padding: 0.75rem 1.35rem;
+    font-family: system-ui, sans-serif;
+    font-size: 0.98rem;
     font-weight: 600;
-    letter-spacing: 0.2em;
-    text-transform: uppercase;
+    letter-spacing: 0;
+    text-transform: none;
     transition:
       transform 180ms ease,
       background-color 180ms ease,
@@ -426,21 +419,6 @@ button:disabled:where(.ephera-premium-landing *) {
     color: rgba(255, 236, 219, 0.94);
   }
 
-  .landing-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.65rem;
-    border-radius: 999px;
-    border: 1px solid rgba(148, 163, 184, 0.12);
-    background: rgba(255, 255, 255, 0.03);
-    padding: 0.72rem 1rem;
-    font-family: "IBM Plex Mono", "SFMono-Regular", monospace;
-    font-size: 0.69rem;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: rgba(214, 227, 239, 0.84);
-  }
-
   .landing-chip-dot {
     height: 0.55rem;
     width: 0.55rem;
@@ -450,38 +428,11 @@ button:disabled:where(.ephera-premium-landing *) {
     box-shadow: 0 0 14px rgba(103, 232, 249, 0.7);
   }
 
-  .landing-status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.7rem;
-    border-radius: 999px;
-    border: 1px solid rgba(148, 163, 184, 0.12);
-    background: rgba(255, 255, 255, 0.03);
-    padding: 0.76rem 1rem;
-  }
-
   .landing-grid-overlay {
     background-image:
       linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
       linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
     background-size: 48px 48px;
-  }
-
-  .landing-node-label {
-    position: absolute;
-    top: calc(100% + 0.55rem);
-    left: 50%;
-    right: auto;
-    bottom: auto;
-    margin: 0;
-    transform: translateX(-50%);
-    pointer-events: none;
-    font-family: "IBM Plex Mono", "SFMono-Regular", monospace;
-    font-size: 0.7rem;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: rgba(186, 200, 216, 0.72);
-    white-space: nowrap;
   }
 
   .how-to-section {
@@ -571,14 +522,15 @@ button:disabled:where(.ephera-premium-landing *) {
     border-radius: 50%;
     background: rgba(103, 232, 249, 0.1);
     color: #dffbff;
-    font-family: "IBM Plex Mono", monospace;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
   }
 
   .how-route-device strong {
     margin-top: 1rem;
     color: #fff;
     font-size: clamp(1rem, 1.4vw, 1.24rem);
-    letter-spacing: -0.035em;
+    letter-spacing: -0.02em;
+    font-family: "Sora", system-ui, sans-serif;
   }
 
   .how-route-device small {
@@ -598,7 +550,7 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   .how-route-lane > span {
-    font-family: "IBM Plex Mono", monospace;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
     font-size: 0.58rem;
     letter-spacing: 0.14em;
     text-transform: uppercase;
@@ -633,11 +585,11 @@ button:disabled:where(.ephera-premium-landing *) {
     margin: 0.75rem 0 0;
     max-width: 19ch;
     color: #fff;
-    font-family: "Sora", sans-serif;
-    font-size: clamp(2rem, 4vw, 3.7rem);
+    font-family: "Sora", system-ui, sans-serif;
+    font-size: clamp(1.6rem, 2.8vw, 2.4rem);
     font-weight: 650;
-    line-height: 1;
-    letter-spacing: -0.065em;
+    line-height: 1.12;
+    letter-spacing: -0.03em;
   }
 
   .how-section-heading > p,
@@ -688,7 +640,7 @@ button:disabled:where(.ephera-premium-landing *) {
     border-radius: 20px;
     background: rgba(103, 232, 249, 0.07);
     color: rgba(207, 250, 254, 0.9);
-    font-family: "IBM Plex Mono", monospace;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
     font-size: clamp(0.86rem, 1.5vw, 1rem);
     letter-spacing: 0.12em;
   }
@@ -699,7 +651,8 @@ button:disabled:where(.ephera-premium-landing *) {
     font-size: clamp(1.25rem, 2.2vw, 1.72rem);
     font-weight: 650;
     line-height: 1.15;
-    letter-spacing: -0.045em;
+    letter-spacing: -0.02em;
+    font-family: "Sora", system-ui, sans-serif;
   }
 
   .how-step-short {
@@ -727,7 +680,7 @@ button:disabled:where(.ephera-premium-landing *) {
   .how-detail-list span {
     padding-top: 0.15rem;
     color: rgba(103, 232, 249, 0.58);
-    font-family: "IBM Plex Mono", monospace;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
     font-size: 0.63rem;
     letter-spacing: 0.08em;
   }
@@ -739,6 +692,386 @@ button:disabled:where(.ephera-premium-landing *) {
     line-height: 1.7;
   }
 
+  /* The short version: a calmer headline, three steps, four things worth knowing */
+  .landing-hero {
+    padding-block: clamp(2.5rem, 5vw, 4.5rem);
+  }
+  .landing-nav-surface .landing-button {
+    min-height: 2.75rem;
+    padding: 0.55rem 1.15rem;
+  }
+  .landing-button-lg {
+    min-height: 3.4rem;
+    padding: 0.95rem 1.75rem;
+    font-size: 1.05rem;
+  }
+  .landing-card-title {
+    margin: 0;
+    color: #fff;
+    font-family: "Sora", system-ui, sans-serif;
+    font-size: clamp(1.12rem, 1.5vw, 1.3rem);
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .landing-proof {
+    display: grid;
+    gap: 0.6rem;
+    margin-bottom: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .landing-proof li {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    color: rgba(214, 227, 239, 0.9);
+    font-size: 0.98rem;
+    line-height: 1.4;
+  }
+
+  /* The hero picture: the two real screens during a transfer, as an example */
+  .scene {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    align-items: start;
+    row-gap: 1rem;
+  }
+  .scene-laptop,
+  .scene-phone {
+    /* What changes inside a screen stays inside it. */
+    contain: layout paint;
+    border: 1px solid rgba(160, 205, 235, 0.16);
+    background: linear-gradient(180deg, #0e1e30, #0b1826);
+    box-shadow: 0 28px 72px rgba(1, 5, 12, 0.5);
+    color: #eef6fc;
+  }
+  .scene-laptop {
+    grid-column: 1 / span 8;
+    grid-row: 1;
+    border-radius: 18px;
+    padding: 1rem 1.15rem 1.15rem;
+  }
+  .scene-phone {
+    grid-column: 9 / span 4;
+    grid-row: 1;
+    z-index: 1;
+    margin-top: 5rem;
+    margin-left: -0.75rem;
+    border-color: rgba(98, 217, 255, 0.32);
+    border-radius: 22px;
+    padding: 0.85rem 0.85rem 1rem;
+  }
+  .scene-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    border-bottom: 1px solid rgba(160, 205, 235, 0.12);
+    padding-bottom: 0.65rem;
+  }
+  .scene-logo {
+    width: 1.4rem;
+    height: 1.4rem;
+  }
+  .scene-brand {
+    font-size: 0.9rem;
+    font-weight: 650;
+  }
+  .scene-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-left: auto;
+    border: 1px solid rgba(160, 205, 235, 0.2);
+    border-radius: 999px;
+    padding: 0.2rem 0.6rem;
+    color: #b9cad9;
+    font-size: 0.72rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .scene-pill i {
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 50%;
+    background: #6ee7b7;
+  }
+  .scene-title {
+    margin: 0.85rem 0 0;
+    font-size: 1.12rem;
+    font-weight: 680;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+  }
+  .scene-phone .scene-title {
+    font-size: 0.96rem;
+  }
+  .scene-progress {
+    margin-top: 0.7rem;
+    border: 1px solid rgba(98, 217, 255, 0.35);
+    border-radius: 12px;
+    padding: 0.6rem 0.75rem 0.7rem;
+    background: #0e1e30;
+  }
+  .scene-progress p {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.1rem 0.45rem;
+    margin: 0;
+    color: #b9cad9;
+    font-size: 0.82rem;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+  }
+  .scene-progress strong {
+    color: #eef6fc;
+  }
+  .scene-track {
+    overflow: hidden;
+    margin-top: 0.5rem;
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .scene-fill {
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #62d9ff, #5eead4);
+    transition: width 240ms linear;
+  }
+  .scene-progress[data-tone="done"] .scene-fill {
+    background: #6ee7b7;
+  }
+  .scene-progress[data-tone="done"] strong {
+    color: #6ee7b7;
+  }
+  .scene-rows {
+    display: grid;
+    gap: 0.4rem;
+    margin: 0.7rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .scene-rows li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.5rem;
+    border: 1px solid rgba(160, 205, 235, 0.12);
+    border-radius: 10px;
+    padding: 0.45rem 0.6rem;
+    background: #07121e;
+    font-size: 0.78rem;
+    line-height: 1.35;
+  }
+  .scene-rows li[data-state="wait"] {
+    opacity: 0.62;
+  }
+  .scene-tag {
+    border-radius: 999px;
+    padding: 0.1rem 0.4rem;
+    background: rgba(98, 217, 255, 0.12);
+    color: #62d9ff;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: 0.58rem;
+    letter-spacing: 0.08em;
+  }
+  .scene-name {
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scene-status {
+    color: #b9cad9;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .scene-rows li[data-state="done"] .scene-status {
+    color: #6ee7b7;
+  }
+  .scene-phone .scene-rows li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.1rem;
+  }
+  .scene-phone .scene-tag {
+    display: none;
+  }
+  .scene-caption {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin: 0;
+    color: rgba(164, 177, 194, 0.9);
+    font-size: 0.82rem;
+  }
+  @media (max-width: 640px) {
+    .scene-laptop {
+      grid-column: 1 / -1;
+    }
+    .scene-phone {
+      grid-column: 5 / -1;
+      grid-row: 2;
+      margin-top: -1.25rem;
+      margin-left: 0;
+    }
+    .scene-caption {
+      grid-row: 3;
+    }
+  }
+  /* How the first screen comes in. It is seen when the landing page is opened from the
+     dashboard; on a first visit the intro is in front while it plays. `backwards`: once it
+     has played, nothing of it stays on the element. */
+  @keyframes landing-rise {
+    from {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+  }
+  @keyframes landing-drop {
+    from {
+      opacity: 0;
+      transform: translateY(-12px);
+    }
+  }
+  .landing-enter {
+    animation: landing-rise 440ms ease-out backwards;
+  }
+  .landing-enter-1 {
+    animation-delay: 80ms;
+  }
+  .landing-enter-2 {
+    animation-delay: 140ms;
+  }
+  .landing-enter-3 {
+    animation-delay: 200ms;
+  }
+  .landing-enter-scene {
+    animation-duration: 500ms;
+    animation-delay: 140ms;
+  }
+  .landing-nav-shell {
+    animation: landing-drop 320ms ease-out backwards;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .landing-root *,
+    .landing-root *::before,
+    .landing-root *::after {
+      animation-duration: 0.01ms !important;
+      animation-delay: 0s !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+  .how-steps-three {
+    margin-top: 1rem;
+  }
+  .how-step-plain {
+    margin: 0.65rem 0 0;
+    color: rgba(181, 194, 209, 0.86);
+    font-size: 0.98rem;
+    line-height: 1.6;
+  }
+  .how-know-grid {
+    display: grid;
+    gap: 1rem;
+    margin-top: 1rem;
+  }
+  .how-know-grid article {
+    border: 1px solid rgba(148, 163, 184, 0.11);
+    border-radius: 24px;
+    padding: 1.4rem;
+    background: rgba(8, 16, 26, 0.9);
+  }
+  .how-know-grid h4 {
+    margin: 0;
+    color: #fff;
+    font-size: 1.08rem;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    font-family: "Sora", system-ui, sans-serif;
+  }
+  .how-know-grid p {
+    margin: 0.6rem 0 0;
+    color: rgba(181, 194, 209, 0.78);
+    font-size: 0.91rem;
+    line-height: 1.68;
+  }
+  .how-guide {
+    margin-top: 1rem;
+    overflow: hidden;
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-radius: 24px;
+    background: linear-gradient(180deg, rgba(12, 21, 33, 0.94), rgba(7, 14, 23, 0.98));
+  }
+  .how-guide > summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 1rem;
+    align-items: center;
+    padding: 1.4rem 1.5rem;
+    cursor: pointer;
+    list-style: none;
+  }
+  .how-guide > summary::-webkit-details-marker {
+    display: none;
+  }
+  .how-guide > summary:focus-visible {
+    outline: 2px solid rgba(103, 232, 249, 0.7);
+    outline-offset: -3px;
+  }
+  .how-guide[open] > summary .how-manual-toggle {
+    transform: rotate(45deg);
+    border-color: rgba(103, 232, 249, 0.3);
+    color: #cffafe;
+  }
+  .how-guide-body {
+    border-top: 1px solid rgba(148, 163, 184, 0.1);
+    padding: 0 clamp(1rem, 3vw, 2rem) clamp(1.25rem, 3vw, 2rem);
+  }
+  .how-guide-body .how-guide-first-heading {
+    margin-top: clamp(2rem, 4vw, 3rem);
+  }
+  .privacy-limits {
+    display: grid;
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .privacy-limits li {
+    position: relative;
+    padding-left: 1.4rem;
+    color: rgba(214, 227, 239, 0.86);
+    font-size: 1rem;
+    line-height: 1.65;
+  }
+  .privacy-limits li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.62em;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 999px;
+    background: var(--landing-warm);
+  }
+  @media (min-width: 700px) {
+    .how-know-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 1024px) {
+    .how-steps.how-steps-three {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .how-steps.how-steps-three .how-step-card:last-child {
+      grid-column: auto;
+    }
+    .how-know-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
   .how-manual-grid {
     display: grid;
     gap: 1rem;
@@ -781,7 +1114,7 @@ button:disabled:where(.ephera-premium-landing *) {
     border-radius: 16px;
     background: rgba(246, 179, 122, 0.055);
     color: rgba(255, 226, 200, 0.82);
-    font-family: "IBM Plex Mono", monospace;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
     font-size: 0.68rem;
     letter-spacing: 0.1em;
   }
@@ -795,7 +1128,8 @@ button:disabled:where(.ephera-premium-landing *) {
     color: #fff;
     font-size: clamp(1.08rem, 2vw, 1.32rem);
     line-height: 1.2;
-    letter-spacing: -0.035em;
+    letter-spacing: -0.02em;
+    font-family: "Sora", system-ui, sans-serif;
   }
 
   .how-manual-toggle {
@@ -873,7 +1207,7 @@ button:disabled:where(.ephera-premium-landing *) {
 
   .how-fix-grid article > span {
     color: rgba(246, 179, 122, 0.62);
-    font-family: "IBM Plex Mono", monospace;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
     font-size: 0.65rem;
     letter-spacing: 0.12em;
   }
@@ -883,7 +1217,8 @@ button:disabled:where(.ephera-premium-landing *) {
     color: #fff;
     font-size: 1.15rem;
     line-height: 1.2;
-    letter-spacing: -0.035em;
+    letter-spacing: -0.02em;
+    font-family: "Sora", system-ui, sans-serif;
   }
 
   .how-fix-grid p {
@@ -916,7 +1251,7 @@ button:disabled:where(.ephera-premium-landing *) {
 
   .how-glossary dt {
     color: rgba(103, 232, 249, 0.82);
-    font-family: "IBM Plex Mono", monospace;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
     font-size: 0.67rem;
     letter-spacing: 0.1em;
     text-transform: uppercase;
@@ -1005,14 +1340,24 @@ button:disabled:where(.ephera-premium-landing *) {
       min-height: 0;
     }
 
+    /* Stacked devices: the lane between them runs down, and stays between them. It used
+       to be the wide lane turned on its side, which drew its line across both cards. */
     .how-route-lane {
-      min-height: 5rem;
-      align-content: center;
-      transform: rotate(90deg);
+      justify-items: center;
     }
 
-    .how-route-lane > span {
-      transform: rotate(-90deg);
+    .how-route-lane > div {
+      width: 1px;
+      height: 3.25rem;
+      flex-direction: column;
+      background: linear-gradient(180deg, rgba(103, 232, 249, 0.22), rgba(103, 232, 249, 0.86), rgba(94, 234, 212, 0.22));
+    }
+
+    /* Inside the guide the cards are boxes in a box. On a phone the outer one gives up most
+       of its side padding, or a 320px screen leaves 175px for a line of text. */
+    .how-guide-body {
+      padding-left: 0.5rem;
+      padding-right: 0.5rem;
     }
 
     .how-step-card {

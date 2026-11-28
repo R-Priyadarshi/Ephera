@@ -685,6 +685,9 @@ let localPeerId = null;
 let roomOwnerPeerId = null;
 let localRoomRole = 'none'; // 'none' | 'owner' | 'peer'
 let lastInviteQrPayload = '';
+// Counts every request to show the invite code or to clear it. What draws the code may
+// still be on its way when the room is left or the code is cleared, and must not draw then.
+let inviteQrRequest = 0;
 let qrCameraStream = null;
 let qrScanTimer = null;
 let qrScanInFlight = false;
@@ -763,10 +766,11 @@ const TRANSFER_LEDGER_LIMIT = 40;
 const transferLedgerEntries = [];
 let transferLedgerSeq = 0;
 const QR_DETECTOR_SUPPORTED = typeof BarcodeDetector === 'function';
-const QR_JSQR_SUPPORTED = typeof window !== 'undefined' && typeof window.jsQR === 'function';
-const QR_SCAN_SUPPORTED = QR_DETECTOR_SUPPORTED || QR_JSQR_SUPPORTED;
+// Scanning is always on offer: where the browser has no detector of its own, or the
+// detector finds nothing, jsQR reads the code, and jsQR is fetched when it is first needed
+// (loadVendorScript).
 if (E2E_STATE) {
-  E2E_STATE.qrScanSupported = QR_SCAN_SUPPORTED;
+  E2E_STATE.qrScanSupported = true;
   E2E_STATE.qrScanMode = QR_SCAN_MODE;
 }
 
@@ -1802,6 +1806,7 @@ function updateQrE2EState({ source = '', status = '', engine = '' } = {}) {
 }
 
 function clearInviteQr() {
+  inviteQrRequest += 1;
   lastInviteQrPayload = '';
   if (inviteQrCanvas) {
     try {
@@ -1826,11 +1831,7 @@ function resetQrPairingUi() {
     E2E_STATE.qrLastScanStatus = '';
     E2E_STATE.qrScanEngine = '';
   }
-  if (QR_SCAN_SUPPORTED) {
-    setQrPairingState('QR pairing idle.', null);
-  } else {
-    setQrPairingState('QR scan unavailable in this browser. Use paste/apply path.', false);
-  }
+  setQrPairingState('QR pairing idle.', null);
 }
 
 function getInviteQrPayload() {
@@ -1846,13 +1847,84 @@ function getInviteQrPayload() {
   });
 }
 
-function renderInviteQr(payload) {
+// --- QR libraries, fetched on first use ---
+//
+// vendor/qrcode-generator.js draws the invite code. vendor/jsQR.js reads a code where the
+// browser has no detector of its own or the detector finds nothing. Most visits need
+// neither, and together they are almost as large as this file, so they are not part of the
+// page: each is fetched from this site, as a script like any other, the first time it is
+// wanted. A fetch that failed is not kept, so asking again tries again.
+const VENDOR_QR_GENERATOR = 'vendor/qrcode-generator.js';
+const VENDOR_JSQR = 'vendor/jsQR.js';
+const VENDOR_RETRY_AFTER_MS = 4000;
+const vendorScriptLoads = new Map();
+const vendorScriptFailedAt = new Map();
+
+// Resolves true once the script has run and false when it could not be fetched. Never
+// rejects. `retryNow: false` is for callers that ask many times a second (the camera): a
+// fetch that has just failed is then not repeated for a few seconds.
+function loadVendorScript(src, { retryNow = true } = {}) {
+  const known = vendorScriptLoads.get(src);
+  if (known) return known;
+  if (!retryNow) {
+    const failedAt = vendorScriptFailedAt.get(src);
+    if (failedAt !== undefined && performance.now() - failedAt < VENDOR_RETRY_AFTER_MS) {
+      return Promise.resolve(false);
+    }
+  }
+
+  const pending = new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.onload = () => resolve(true);
+    script.onerror = () => {
+      vendorScriptLoads.delete(src);
+      vendorScriptFailedAt.set(src, performance.now());
+      try { script.remove(); } catch {}
+      resolve(false);
+    };
+    document.head.appendChild(script);
+  });
+  vendorScriptLoads.set(src, pending);
+  return pending;
+}
+
+async function ensureQrGenerator(options) {
+  if (typeof window.qrcode === 'function') return true;
+  await loadVendorScript(VENDOR_QR_GENERATOR, options);
+  return typeof window.qrcode === 'function';
+}
+
+async function ensureJsQr(options) {
+  if (typeof window.jsQR === 'function') return true;
+  await loadVendorScript(VENDOR_JSQR, options);
+  return typeof window.jsQR === 'function';
+}
+
+// true: the code is on screen. false: it could not be drawn, and the page says why.
+// null: overtaken by a newer request or by clearing; there is nothing to report.
+async function renderInviteQr(payload) {
   if (!(inviteQrCanvas instanceof HTMLCanvasElement)) return false;
   const text = typeof payload === 'string' ? payload.trim() : '';
   if (!text) return false;
 
+  inviteQrRequest += 1;
+  const request = inviteQrRequest;
   if (typeof window.qrcode !== 'function') {
-    setQrPairingState('QR generator unavailable (local script missing).', false);
+    setQrPairingState('Preparing the code…', null);
+    const loaded = await ensureQrGenerator();
+    if (request !== inviteQrRequest) return null;
+    if (!loaded) {
+      setQrPairingState('Could not load the QR code generator. Check the connection and try again.', false);
+      return false;
+    }
+  }
+  return paintInviteQr(text);
+}
+
+function paintInviteQr(text) {
+  if (typeof window.qrcode !== 'function') {
+    setQrPairingState('Could not load the QR code generator. Check the connection and try again.', false);
     return false;
   }
 
@@ -1961,10 +2033,11 @@ async function decodeQrWithBarcodeDetector(source) {
   }
 }
 
-function decodeQrWithJsQr(source) {
-  if (!QR_JSQR_SUPPORTED || QR_SCAN_MODE === 'detector') return '';
+// `loaded: false` means jsQR could not be fetched, which is not the same as finding no code.
+async function decodeQrWithJsQr(source, options) {
+  if (!(await ensureJsQr(options))) return { raw: '', loaded: false };
   const imageData = getQrImageData(source);
-  if (!imageData || !imageData.data || !imageData.width || !imageData.height) return '';
+  if (!imageData || !imageData.data || !imageData.width || !imageData.height) return { raw: '', loaded: true };
 
   let out = null;
   try {
@@ -1972,28 +2045,36 @@ function decodeQrWithJsQr(source) {
       inversionAttempts: 'attemptBoth',
     });
   } catch {
-    return '';
+    return { raw: '', loaded: true };
   }
-  if (!out || typeof out.data !== 'string') return '';
-  return out.data.trim();
+  if (!out || typeof out.data !== 'string') return { raw: '', loaded: true };
+  return { raw: out.data.trim(), loaded: true };
 }
 
-async function decodeQrFromSource(source) {
-  if (!QR_SCAN_SUPPORTED) return { raw: '', engine: '' };
-
+// `unavailable: true` means nothing on this device could look at the picture: the browser
+// has no detector (or the test asked for jsQR only) and jsQR could not be fetched.
+async function decodeQrFromSource(source, options) {
   if (QR_SCAN_MODE !== 'jsqr') {
     const raw = await decodeQrWithBarcodeDetector(source);
     if (raw) return { raw, engine: 'detector' };
     if (QR_SCAN_MODE === 'detector') return { raw: '', engine: 'detector' };
   }
 
-  if (QR_SCAN_MODE !== 'detector') {
-    const raw = decodeQrWithJsQr(source);
-    if (raw) return { raw, engine: 'jsqr' };
-    if (QR_SCAN_MODE === 'jsqr') return { raw: '', engine: 'jsqr' };
+  const read = await decodeQrWithJsQr(source, options);
+  if (read.raw) return { raw: read.raw, engine: 'jsqr' };
+  if (!read.loaded && (QR_SCAN_MODE === 'jsqr' || !QR_DETECTOR_SUPPORTED)) {
+    return { raw: '', engine: '', unavailable: true };
   }
-
+  if (QR_SCAN_MODE === 'jsqr') return { raw: '', engine: 'jsqr' };
   return { raw: '', engine: '' };
+}
+
+const QR_READER_UNAVAILABLE_TEXT = 'Could not load the QR code reader. Check the connection and try again, or paste the invite instead.';
+
+// Called when someone is about to scan: the reader is fetched while they pick a picture or
+// answer the camera prompt.
+function warmUpQrReader() {
+  if (QR_SCAN_MODE !== 'detector') ensureJsQr().catch(() => {});
 }
 
 async function loadQrImageSourceFromFile(file) {
@@ -2045,17 +2126,17 @@ async function scanQrFromImageFile(file) {
     updateQrE2EState({ source: 'image', status: 'empty' });
     return false;
   }
-  if (!QR_SCAN_SUPPORTED) {
-    setQrPairingState('QR image scan unavailable in this browser.', false);
-    updateQrE2EState({ source: 'image', status: 'unsupported' });
-    return false;
-  }
 
   let source = null;
   try {
     source = await loadQrImageSourceFromFile(file);
     const decoded = await decodeQrFromSource(source);
     if (source && typeof source.close === 'function') source.close();
+    if (decoded.unavailable) {
+      setQrPairingState(QR_READER_UNAVAILABLE_TEXT, false);
+      updateQrE2EState({ source: 'image', status: 'unavailable' });
+      return false;
+    }
     return applyScannedQrRaw(decoded.raw, 'image', decoded.engine);
   } catch {
     if (source && typeof source.close === 'function') {
@@ -2098,7 +2179,7 @@ function stopQrCamera({ silent = false } = {}) {
 }
 
 async function startQrCameraScan() {
-  if (!QR_SCAN_SUPPORTED || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
     setQrPairingState('Camera QR scan unavailable in this browser.', false);
     updateQrE2EState({ source: 'camera', status: 'unsupported' });
     return false;
@@ -2110,6 +2191,7 @@ async function startQrCameraScan() {
   }
   if (qrCameraStream) return true;
 
+  warmUpQrReader();
   try {
     qrCameraStream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -2141,7 +2223,15 @@ async function startQrCameraScan() {
     if (qrScanInFlight) return;
     qrScanInFlight = true;
     try {
-      const decoded = await decodeQrFromSource(qrCameraPreview);
+      const decoded = await decodeQrFromSource(qrCameraPreview, { retryNow: false });
+      // Stopped while this frame was being read.
+      if (!qrCameraStream) return;
+      if (decoded.unavailable) {
+        stopQrCamera({ silent: true });
+        setQrPairingState(QR_READER_UNAVAILABLE_TEXT, false);
+        updateQrE2EState({ source: 'camera', status: 'unavailable' });
+        return;
+      }
       if (!decoded.raw) return;
       const ok = applyScannedQrRaw(decoded.raw, 'camera', decoded.engine);
       if (ok) stopQrCamera({ silent: true });
@@ -2645,11 +2735,8 @@ function renderLaunchpad() {
   const inviteReady = !!buildInvitePackageText();
   if (copyInvitePackageBtn) copyInvitePackageBtn.disabled = !inviteReady;
   if (showInviteQrBtn) showInviteQrBtn.disabled = !inviteReady;
-  if (scanQrImageBtn) scanQrImageBtn.disabled = inSession || !QR_SCAN_SUPPORTED;
-  const cameraScanSupported = (
-    QR_SCAN_SUPPORTED
-    && !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function')
-  );
+  if (scanQrImageBtn) scanQrImageBtn.disabled = inSession;
+  const cameraScanSupported = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
   if (startQrCameraBtn) {
     startQrCameraBtn.disabled = inSession || !cameraScanSupported || !!qrCameraStream;
     startQrCameraBtn.hidden = !!qrCameraStream;
@@ -2804,6 +2891,78 @@ function applyRoomAuthorityFromMessage(msg) {
 
 let dashboardRequested = defaultDashboardView;
 
+// --- The landing page, fetched when it is first shown ---
+//
+// The landing page is a script of its own (landing-react/). A visit that starts on the
+// dashboard, a join link above all, never fetches it unless "About Ephera" is pressed. On a
+// visit that starts on the landing page, preloader-boot.js has already asked the browser
+// for the file, so the request made here picks that up: there is no second fetch.
+//
+// A module that could not be fetched stays failed under its address for as long as the
+// page lives, so every further attempt uses an address of its own.
+const LANDING_SCRIPT = 'landing-react/landing-react.js';
+const LANDING_MOUNT_WAIT_MS = 3000;
+const LANDING_RETRY_DELAY_MS = 1500;
+let landingLoad = null;
+let landingAttempts = 0;
+
+function landingMounted() {
+  return !!document.querySelector('#landing-react-root #hero');
+}
+
+// Resolves true once the landing page is in the document and false when it could not be
+// fetched. Never rejects. A failed fetch is not kept: asking again tries again.
+function ensureLandingLoaded() {
+  if (landingMounted()) return Promise.resolve(true);
+  if (landingLoad) return landingLoad;
+
+  landingLoad = new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.type = 'module';
+    script.src = landingAttempts === 0 ? LANDING_SCRIPT : `${LANDING_SCRIPT}?attempt=${landingAttempts}`;
+    landingAttempts += 1;
+    script.onerror = () => {
+      landingLoad = null;
+      try { script.remove(); } catch {}
+      resolve(false);
+    };
+    script.onload = () => {
+      // The script has run. What it draws arrives a moment later.
+      if (landingMounted()) {
+        resolve(true);
+        return;
+      }
+      const root = document.getElementById('landing-react-root');
+      if (!root) {
+        resolve(false);
+        return;
+      }
+      let timer = null;
+      const observer = new MutationObserver(() => {
+        if (!landingMounted()) return;
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(true);
+      });
+      timer = setTimeout(() => {
+        observer.disconnect();
+        resolve(landingMounted());
+      }, LANDING_MOUNT_WAIT_MS);
+      observer.observe(root, { childList: true, subtree: true });
+    };
+    document.head.appendChild(script);
+  });
+  return landingLoad;
+}
+
+// A visit that starts on the landing page: fetch it now, and once more if that fails. The
+// intro stays in front until it is there (preloader.js).
+if (!defaultDashboardView) {
+  ensureLandingLoaded().then((loaded) => {
+    if (!loaded) setTimeout(() => { ensureLandingLoaded(); }, LANDING_RETRY_DELAY_MS);
+  });
+}
+
 function scrollViewportToTop() {
   try {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2845,11 +3004,37 @@ function requestDashboardView() {
   scrollViewportToTop();
 }
 
-function requestLandingView() {
+// The landing page is not shown while there is a room: the dashboard is where that is.
+function landingViewBlocked() {
   const signalingOpen = !!(ws && ws.readyState === WebSocket.OPEN);
   const inRoom = !!activeRoomId;
   const channelLive = !!(inRoom && transportOpen);
-  if (inRoom || channelLive || signalingOpen) return;
+  return inRoom || channelLive || signalingOpen;
+}
+
+async function requestLandingView() {
+  if (landingViewBlocked()) return;
+
+  if (!landingMounted()) {
+    // This visit started on the dashboard, so the landing page has to be fetched first. The
+    // dashboard stays in place until it is there.
+    for (const el of returnLandingEls) {
+      el.disabled = true;
+      el.setAttribute('aria-busy', 'true');
+    }
+    const loaded = await ensureLandingLoaded();
+    for (const el of returnLandingEls) {
+      el.disabled = false;
+      el.removeAttribute('aria-busy');
+    }
+    if (!loaded) {
+      setStatus('Could not open the About page. Check the connection and try again.');
+      return;
+    }
+    // A room may have been created or joined while it was on its way.
+    if (landingViewBlocked()) return;
+  }
+
   dashboardRequested = false;
   renderProductMode(getSendGateState());
   scrollViewportToTop();
@@ -8150,6 +8335,9 @@ createRoomBtn.onclick = async () => {
       ? 'Waiting for peer (passphrase + room key generated; share link)'
       : 'Waiting for peer (signaling room created)');
     if (E2E_STATE) E2E_STATE.signaling = 'room-created';
+    // There is now an invite to show: fetch what draws its QR code, so that pressing
+    // "Show QR code" does not have to wait for it.
+    ensureQrGenerator().catch(() => {});
   } catch (err) {
     if (!(err && err.superseded)) handleRoomFailure(err, { creating: true });
   } finally {
@@ -8369,19 +8557,16 @@ if (applyJoinInvitePackageBtn) {
 }
 
 if (showInviteQrBtn) {
-  showInviteQrBtn.onclick = () => {
+  showInviteQrBtn.onclick = async () => {
     const payload = getInviteQrPayload();
     if (!payload) {
       setStatus('Create a room first to generate invite QR');
       setQrPairingState('Invite QR unavailable until room + key are set.', false);
       return;
     }
-    const ok = renderInviteQr(payload);
-    if (ok) {
-      setStatus('Invite QR ready');
-      return;
-    }
-    setStatus('Failed to render invite QR');
+    const ok = await renderInviteQr(payload);
+    if (ok === true) setStatus('Invite QR ready');
+    else if (ok === false) setStatus('Failed to render invite QR');
   };
 }
 
@@ -8399,10 +8584,7 @@ if (scanQrImageBtn) {
       setQrPairingState('QR image picker unavailable.', false);
       return;
     }
-    if (!QR_SCAN_SUPPORTED) {
-      setQrPairingState('QR image scan unavailable in this browser.', false);
-      return;
-    }
+    warmUpQrReader();
     try { scanQrImageInput.click(); } catch {}
   };
 }

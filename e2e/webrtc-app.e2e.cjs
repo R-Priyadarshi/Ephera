@@ -2155,11 +2155,18 @@ async function run() {
           { timeout: 20_000 }
         );
 
-        const qr = await sender.evaluate(() => {
+        await sender.evaluate(() => {
           const show = document.getElementById('show-invite-qr');
           if (!show) throw new Error('show-invite-qr button not found');
           show.click();
+        });
+        // What draws the code is fetched on first use, so the code is not there at once.
+        await sender.waitForFunction(() => {
+          const canvas = document.getElementById('invite-qr-canvas');
+          return !!(canvas && !canvas.hidden);
+        }, null, { timeout: 10_000 });
 
+        const qr = await sender.evaluate(() => {
           const e2e = window.__epheraE2E || {};
           const canvas = document.getElementById('invite-qr-canvas');
           const dataUrl = canvas && !canvas.hidden && typeof canvas.toDataURL === 'function'
@@ -2281,6 +2288,181 @@ async function run() {
       }
     }
 
+    // Neither QR library is part of the page. Each is fetched from the site the first time
+    // it is needed; a fetch that fails says so and leaves nothing half done, and asking
+    // again fetches again.
+    async function runQrOnDemandScenario() {
+      const label = 'qr-on-demand';
+      const senderCtx = await newContext();
+      const receiverCtx = await newContext();
+      const sender = await senderCtx.newPage();
+      const receiver = await receiverCtx.newPage();
+
+      try {
+        const fetched = { sender: [], receiver: [] };
+        for (const [name, page] of [['sender', sender], ['receiver', receiver]]) {
+          page.on('request', (request) => {
+            const pathname = new URL(request.url()).pathname;
+            if (pathname.includes('/vendor/')) fetched[name].push(pathname);
+          });
+        }
+        // The generator's fetch fails, is held back, or goes through; the reader's fails or goes through.
+        const blocked = { generator: 'fail', reader: true };
+        let letGeneratorThrough;
+        const generatorHeld = new Promise((resolve) => { letGeneratorThrough = resolve; });
+        await sender.route('**/vendor/qrcode-generator.js', async (route) => {
+          if (blocked.generator === 'fail') return route.abort();
+          if (blocked.generator === 'hold') await generatorHeld;
+          return route.continue();
+        });
+        await receiver.route('**/vendor/jsQR.js', (route) => (blocked.reader ? route.abort() : route.continue()));
+
+        console.log(`--- E2E (${label}): launching pages ---`);
+        await sender.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'load' });
+        await receiver.goto(`${appBaseUrl}/index.html?e2e=1&qrScanMode=jsqr`, { waitUntil: 'load' });
+
+        for (const [name, page] of [['sender', sender], ['receiver', receiver]]) {
+          const state = await page.evaluate(() => ({
+            generator: typeof window.qrcode,
+            reader: typeof window.jsQR,
+            tags: document.querySelectorAll('script[src*="vendor/"]').length,
+          }));
+          if (state.generator !== 'undefined' || state.reader !== 'undefined' || state.tags !== 0 || fetched[name].length !== 0) {
+            throw new Error(`${name}: a QR library was part of the page load: ${JSON.stringify({ state, fetched: fetched[name] })}`);
+          }
+        }
+
+        console.log(`--- E2E (${label}): the generator cannot be fetched ---`);
+        await sender.evaluate(() => document.getElementById('launchpad-host').click());
+        await sender.waitForFunction(
+          () => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created',
+          null,
+          { timeout: 20_000 }
+        );
+        await sender.evaluate(() => document.getElementById('show-invite-qr').click());
+        await sender.waitForFunction(
+          () => /Could not load the QR code generator/.test(document.getElementById('invite-qr-state').textContent || ''),
+          null,
+          { timeout: 10_000 }
+        );
+        const refused = await sender.evaluate(() => ({
+          canvasHidden: document.getElementById('invite-qr-canvas').hidden,
+          showHidden: document.getElementById('show-invite-qr').hidden,
+          showDisabled: document.getElementById('show-invite-qr').disabled,
+          payload: String((window.__epheraE2E || {}).qrPayload || ''),
+          generator: typeof window.qrcode,
+        }));
+        if (!refused.canvasHidden || refused.showHidden || refused.showDisabled || refused.payload || refused.generator !== 'undefined') {
+          throw new Error(`A code that could not be drawn left something behind: ${JSON.stringify(refused)}`);
+        }
+
+        console.log(`--- E2E (${label}): the room is left while the generator is on its way ---`);
+        blocked.generator = 'hold';
+        const failedFetches = fetched.sender.length;
+        await sender.evaluate(() => document.getElementById('show-invite-qr').click());
+        await sender.waitForFunction(
+          () => /Preparing the code/.test(document.getElementById('invite-qr-state').textContent || ''),
+          null,
+          { timeout: 10_000 }
+        );
+        await sender.evaluate(() => document.getElementById('disconnect').click());
+        await sender.waitForFunction(() => {
+          const host = document.getElementById('launchpad-host');
+          return !!(host && !host.disabled && document.getElementById('invite-card').hidden);
+        }, null, { timeout: 15_000 });
+        letGeneratorThrough();
+        await sender.waitForFunction(() => typeof window.qrcode === 'function', null, { timeout: 10_000 });
+        await sender.waitForTimeout(400);
+        const overtaken = await sender.evaluate(() => ({
+          canvasHidden: document.getElementById('invite-qr-canvas').hidden,
+          payload: String((window.__epheraE2E || {}).qrPayload || ''),
+          state: document.getElementById('invite-qr-state').textContent || '',
+        }));
+        if (!overtaken.canvasHidden || overtaken.payload || /Point the other device|Could not load/.test(overtaken.state)) {
+          throw new Error(`The invite code of a room that was left was drawn, or its fetch was reported: ${JSON.stringify(overtaken)}`);
+        }
+
+        console.log(`--- E2E (${label}): a new room shows its code from what is already there ---`);
+        await sender.evaluate(() => document.getElementById('launchpad-host').click());
+        await sender.waitForFunction(() => {
+          const link = document.getElementById('join-link');
+          const show = document.getElementById('show-invite-qr');
+          return !!(link && link.value.length > 20 && show && !show.disabled && !document.getElementById('invite-card').hidden);
+        }, null, { timeout: 20_000 });
+        await sender.evaluate(() => document.getElementById('show-invite-qr').click());
+        await sender.waitForFunction(() => {
+          const canvas = document.getElementById('invite-qr-canvas');
+          return !!(canvas && !canvas.hidden);
+        }, null, { timeout: 10_000 });
+        const qr = await sender.evaluate(() => ({
+          payload: String((window.__epheraE2E || {}).qrPayload || ''),
+          dataUrl: document.getElementById('invite-qr-canvas').toDataURL('image/png'),
+          state: document.getElementById('invite-qr-state').textContent || '',
+        }));
+        if (!qr.payload || /Could not load/.test(qr.state)) {
+          throw new Error(`Expected the invite code after the generator arrived, got ${JSON.stringify({ payload: qr.payload, state: qr.state })}`);
+        }
+        // Asked for again after the failure, fetched once more, and never after that.
+        if (failedFetches < 1 || fetched.sender.length !== failedFetches + 1) {
+          throw new Error(`Expected one more fetch of the generator after ${failedFetches} failed, got ${JSON.stringify(fetched.sender)}`);
+        }
+
+        // Hiding the code and showing it again draws from what is already there.
+        await sender.evaluate(() => document.getElementById('clear-invite-qr').click());
+        await sender.evaluate(() => document.getElementById('show-invite-qr').click());
+        await sender.waitForFunction(() => {
+          const canvas = document.getElementById('invite-qr-canvas');
+          return !!(canvas && !canvas.hidden);
+        }, null, { timeout: 10_000 });
+        if (fetched.sender.length !== failedFetches + 1 || fetched.sender.some((pathname) => !pathname.endsWith('/qrcode-generator.js'))) {
+          throw new Error(`The generator was fetched again, or something else was: ${JSON.stringify(fetched.sender)}`);
+        }
+
+        const match = String(qr.dataUrl || '').match(/^data:image\/png;base64,(.+)$/);
+        if (!match) throw new Error('Invite QR data URL is not PNG base64');
+        const qrPath = path.join(tmpDir, `${label}.png`);
+        fs.writeFileSync(qrPath, Buffer.from(match[1], 'base64'));
+
+        console.log(`--- E2E (${label}): the reader cannot be fetched ---`);
+        await receiver.setInputFiles('#scan-qr-image-input', [qrPath]);
+        await receiver.waitForFunction(
+          () => window.__epheraE2E && window.__epheraE2E.qrLastScanStatus === 'unavailable',
+          null,
+          { timeout: 10_000 }
+        );
+        const unread = await receiver.evaluate(() => ({
+          source: String(window.__epheraE2E.qrLastScanSource || ''),
+          signaling: String(window.__epheraE2E.signaling || ''),
+          state: document.getElementById('qr-pairing-state').textContent || '',
+          reader: typeof window.jsQR,
+        }));
+        if (unread.source !== 'image' || unread.signaling === 'room-joined' || !/Could not load the QR code reader/.test(unread.state) || unread.reader !== 'undefined') {
+          throw new Error(`Expected a scan that says the reader could not be loaded, got ${JSON.stringify(unread)}`);
+        }
+
+        console.log(`--- E2E (${label}): scanning again fetches the reader and joins ---`);
+        blocked.reader = false;
+        await receiver.setInputFiles('#scan-qr-image-input', [qrPath]);
+        await receiver.waitForFunction(() => {
+          const s = window.__epheraE2E;
+          return !!(s && s.qrLastScanStatus === 'ok' && s.qrScanEngine === 'jsqr');
+        }, null, { timeout: 10_000 });
+        await receiver.waitForFunction(
+          () => window.__epheraE2E && window.__epheraE2E.signaling === 'room-joined',
+          null,
+          { timeout: 20_000 }
+        );
+        if (fetched.receiver.length !== 2 || fetched.receiver.some((pathname) => !pathname.endsWith('/jsQR.js'))) {
+          throw new Error(`Expected the reader to be fetched once more after one failure and nothing else, got ${JSON.stringify(fetched.receiver)}`);
+        }
+
+        console.log(`--- E2E (${label}) PASS: QR libraries are fetched on first use, and a failed fetch is said and retried ---`);
+      } finally {
+        try { await senderCtx.close(); } catch {}
+        try { await receiverCtx.close(); } catch {}
+      }
+    }
+
     async function runInviteQrInvalidImageScenario({
       label = 'invite-qr-invalid-image',
       receiverExtraQuery = '',
@@ -2386,11 +2568,18 @@ async function run() {
           { timeout: 20_000 }
         );
 
-        const qr = await sender.evaluate(() => {
+        await sender.evaluate(() => {
           const show = document.getElementById('show-invite-qr');
           if (!show) throw new Error('show-invite-qr button not found');
           show.click();
+        });
+        // What draws the code is fetched on first use, so the code is not there at once.
+        await sender.waitForFunction(() => {
+          const canvas = document.getElementById('invite-qr-canvas');
+          return !!(canvas && !canvas.hidden);
+        }, null, { timeout: 10_000 });
 
+        const qr = await sender.evaluate(() => {
           const e2e = window.__epheraE2E || {};
           const canvas = document.getElementById('invite-qr-canvas');
           const dataUrl = canvas && !canvas.hidden && typeof canvas.toDataURL === 'function'
@@ -5544,6 +5733,7 @@ async function run() {
       await runInviteQrCameraDeniedScenario({
         receiverExtraQuery: 'qrScanMode=jsqr',
       });
+      await runQrOnDemandScenario();
       await runInvitePackageInvalidScenario();
       await runFailedJoinRecoversScenario();
       await runHostKeepsRoomAfterEarlyLeaveScenario();
@@ -5866,6 +6056,7 @@ async function run() {
     await runInviteQrInvalidImageScenario({
       receiverExtraQuery: 'qrScanMode=jsqr',
     });
+    await runQrOnDemandScenario();
 	    await runInvitePackageInvalidScenario();
 	    await runOwnerAuthorityScenario();
 	    await runOwnerDisconnectTransferScenario();

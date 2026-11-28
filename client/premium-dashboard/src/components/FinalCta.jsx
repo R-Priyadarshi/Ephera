@@ -8,24 +8,22 @@ export default function FinalCta({ onLaunchDashboard, scrollToSection }) {
   return (
     <section className="landing-section pt-14">
       <div className="landing-container">
-        <div className="landing-panel-strong relative overflow-hidden px-6 py-16 sm:px-10 sm:py-20 lg:px-14">
+        <div className="landing-panel-strong relative overflow-hidden px-6 py-14 sm:px-10 sm:py-16 lg:px-14">
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,rgba(14,122,120,0.12),transparent_24%)]" />
           <div className="landing-grid-overlay absolute inset-0 opacity-[0.05]" />
 
-          <div className="relative mx-auto max-w-4xl text-center">
-            <p className="landing-kicker">Final call</p>
-            <h2 className="mt-5 text-[clamp(2.8rem,5vw,5rem)] font-semibold leading-[0.95] tracking-[-0.07em] text-white">
-              Start a secure transfer in seconds.
-            </h2>
-            <p className="landing-copy-soft mx-auto mt-6 max-w-2xl text-center">
-              Bring the room online, verify the direct path, and move data without leaving a replayable trail behind.
+          <div className="relative mx-auto max-w-3xl text-center">
+            <p className="landing-kicker">Ready when you are</p>
+            <h2 className="landing-title mt-5">Send your first file.</h2>
+            <p className="landing-copy-soft mx-auto mt-6 max-w-xl text-center">
+              Create a room, open the invite on the other device, and press Send. It takes about a minute.
             </p>
-            <div className="mt-10 flex flex-col items-center justify-center gap-4 sm:flex-row">
+            <div className="mt-9 flex flex-col items-center justify-center gap-4 sm:flex-row">
               <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-primary">
-                Launch Dashboard
+                Start a transfer
               </button>
-              <button type="button" onClick={() => scroll('preview')} className="landing-button landing-button-secondary">
-                Try Live Demo
+              <button type="button" onClick={() => scroll('how-to-use')} className="landing-button landing-button-secondary">
+                How it works
               </button>
             </div>
           </div>
