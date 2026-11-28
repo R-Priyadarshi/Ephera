@@ -12,7 +12,8 @@ landing page's labels and hero, and a fix for a resume defect together with the 
 between 900 and 1279 px. Stage 27 (one line for a whole batch of files) was that day's fourth
 deploy, and Stages 28 and 29 (what the page says while files move; the front door) its fifth.
 A sixth followed within the hour: a corrected comment in the code, which came with a fix to a
-test (see the `CI` row under "Gates").
+test (see the `CI` row under "Gates"). Stage 30 (what search engines can read) came that
+evening; every gate below was run on it before it was pushed.
 
 Everything below describes the code in this repository, and the public site serves it: after
 each of the six deploys of 2026-11-28 the client files it serves were compared with this
@@ -55,7 +56,14 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 an
   the landing page and the QR libraries are fetched by the visits that use them. The site
   serves its own two fonts, has a proper title, icons and a card for shared links, and says
   so when JavaScript is off (Stage 29).
-- Freeze notes exist through Stage 29.
+- Search engines can read the landing page without running it: it is part of the page's HTML,
+  which the landing page's script takes over in the browser. They are shown the landing page,
+  as a person is, where automated browsers used to be sent to the dashboard. The site has
+  `robots.txt`, `sitemap.xml`, its name as structured data, and an IndexNow key; join links ask
+  not to be kept in an index. On a join link the dashboard now shows at once, where an empty
+  area a screen tall used to stand above it until the app's script had run. One box on the
+  landing page says what it means: "Limits" (Stage 30).
+- Freeze notes exist through Stage 30.
 
 ## Review
 
@@ -167,20 +175,20 @@ before its first byte left an "aborted" row behind.
 ## Gates Run On 2026-11-28
 
 Linux, Chrome 149. Node 22.22 unless noted. Every row was run on the code of the day's last
-change (Stage 29, the front door), except the rows that say otherwise.
+change (Stage 30, what search engines can read), except the rows that say otherwise.
 
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
-| Full E2E | `npm run e2e` | pass, 59 scenario checks (9 of them Stage 26, 1 Stage 27 and 28, 1 Stage 29), 222 s. Every scenario that connects also checks the route the page reports |
-| Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
-| Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.4 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
+| Full E2E | `npm run e2e` | pass, 59 scenario checks (9 of them Stage 26, 1 Stage 27 and 28, 1 Stage 29), 213 s. Every scenario that connects also checks the route the page reports. Test pages ask for the dashboard with `?e2e=1` or `?dashboard=1` since Stage 30 |
+| Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
+| Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
-| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again), then all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 29 against a coturn 4.6.2 container on this machine, with a secret made for the run (59 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
-| Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 29 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
+| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 30 against a coturn 4.6.2 container on this machine, with a secret made for the run (59 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
 | Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel) |
 | GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path |
 
@@ -201,7 +209,23 @@ Also checked, outside the gates:
   five loads): the largest part of the page painted at 1.9 s (2.7 s before), the page
   blocked for 26 ms (329 ms before), layout shift 0.025 (0.026 before). The landing page is
   in view after 2.5 s without a click; before, it waited for one.
-- The checked-in landing bundle is the build of its source in this repository.
+- The checked-in landing bundle is the build of its source in this repository, and the
+  landing page's HTML in `index.html` is what that source draws (`npm run check:prerender`);
+  built twice, both are the same byte for byte.
+- Stage 30 on the same simulated slow phone, with the network slowed too (1.6 Mbit/s, 150 ms
+  round trips) and text compressed as the host sends it, median of nine loads: a first visit
+  downloads 257 KB (247 KB before), its intro appears at 0.91 s (0.81 s) and is gone at
+  3.17 s (3.39 s); on a join link the largest paint, the dashboard's first paragraph, comes at
+  0.66 s (1.64 s).
+- Each Stage 30 safeguard was removed in a scratch copy, one at a time, 17 in all (sending
+  automated browsers to the dashboard again, showing the landing page's HTML on a join link,
+  a join link without `noindex` or with its canonical address, drawing the landing page anew
+  instead of taking it over, a bundle built from changed words without the HTML, the intro or
+  "About Ephera" waiting for the HTML instead of `data-ready`, a style attribute in the HTML,
+  the search files not served, no structured data, a `robots.txt` that shuts everything out,
+  a wrong sitemap address, no `data-ready` mark, a year read from the clock, the guide drawn
+  only in the browser, and the motion setting read in the first drawing): a gate failed each
+  time, for that reason.
 - Relay settings in an invite link are read from the fragment, removed from the address bar, and
   never appear in a request (checked in Chrome).
 
@@ -240,6 +264,10 @@ Also checked, outside the gates:
   how WhatsApp, Telegram or Slack draw them was not seen.
 - **An outside audit of the page.** No third-party tool such as Lighthouse was run. The load
   figures come from the browser's own counters, on this machine.
+- **Search engines' own view.** What a search engine reads and is shown was checked from here,
+  with the HTML alone and with an automated browser. Google's and Bing's own tools (URL
+  inspection, the rich results test) need the owner's account and were not used, and whether
+  the site is in their indexes is up to them.
 
 ## Still To Do
 
@@ -256,6 +284,11 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
 2. In the same session: send a large file and switch the phone's network off for a few seconds
    mid-transfer (both pages should say "Reconnecting…" and the file should continue), and leave
    the phone untouched during a long transfer to see that its screen stays on.
+3. Tell Google about the site, which only its owner can do: in Google Search Console add a "URL
+   prefix" property for `https://ephera.onrender.com/` and verify it with the "HTML tag" method
+   (the tag goes into the head of `client/index.html`, then a deploy); then submit
+   `sitemap.xml` and ask for the home page to be indexed. Bing Webmaster Tools can then import
+   the site from Search Console, which covers Bing and the engines that use its index.
 
 ## Known Limits
 
@@ -303,7 +336,12 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
   `_` on every platform, and very long names are shortened.
 - **Free-tier hosting sleeps at night.** The `keep-awake` workflow keeps the site running from
   06:00 to 02:00 India time. Outside those hours, and when a scheduled run is late, the first
-  visitor waits about half a minute for the service to start.
+  visitor waits about half a minute for the service to start, and so does a search engine's
+  crawler.
+- **Being found is up to search engines.** The page gives them everything they read (Stage
+  30), but whether and where it appears is their decision, and the address is a subdomain of
+  the host's. Google hears of the site only through links to it until it is added to Search
+  Console ("Still To Do").
 
 See `THREAT_MODEL.md` for the full security picture.
 

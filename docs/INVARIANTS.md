@@ -255,8 +255,9 @@
     there, must never need a click, and must never stay for good; when the landing page
     cannot be fetched it must give way to the app
   - A visit that starts on the dashboard (a join link, a dashboard link) must not fetch the
-    landing page, and no page load may fetch a QR library: each is fetched when it is first
-    needed
+    landing page's script, and no page load may fetch a QR library: each is fetched when it is
+    first needed (since Stage 30 the landing page's HTML is part of `index.html`, out of sight
+    on such a visit)
   - Something that could not be fetched must be said, must leave nothing half done, and must
     be fetched again when it is asked for again
   - Every weight a stylesheet asks of a font the site serves must have a file
@@ -264,5 +265,24 @@
     one and use the dashboard's own words
   - With motion switched off the intro must not play and the example must not move
   - Fetching on demand must not touch browser storage: what is fetched lives in the page
+- Found on the Web (Stage 30):
+  - Everything the landing page says must be in `index.html` as HTML, the folded guide
+    included, so that it can be read without running anything
+  - That HTML must be what the current source draws: written by `npm run build:embed`, never
+    edited by hand, and committed with the bundle
+  - The browser's first drawing of the landing page must match that HTML exactly; the landing
+    page's script takes it over and must not draw it again. Nothing in that first drawing may
+    depend on the device, the clock or the window
+  - The intro and "About Ephera" must wait for the landing page's `data-ready` mark, never for
+    its HTML, which is there from the start
+  - How a browser is driven must not change what it is shown: search engines run pages in
+    automated browsers. Test pages ask for the dashboard with `?e2e=1` or `?dashboard=1`
+  - A visit that opens on the dashboard must not show the landing page's HTML, not even
+    before `app.js` has run
+  - A join link must ask search engines not to keep it (`noindex`, no canonical address)
+  - Nothing written into the HTML may need a style attribute: the Content Security Policy
+    refuses them
+  - `robots.txt` must not keep search engines out of the page or of anything it needs to be
+    drawn; the server serves it, `sitemap.xml` and `indexnow-key.txt` by name at the top only
 
 If a behavior is not listed here, it is forbidden.

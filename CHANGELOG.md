@@ -2,6 +2,32 @@
 
 ## 2026-11-28
 
+### Found on the web (Stage 30)
+
+- **The landing page is in the page's HTML.** A script drew it after the page had loaded, so
+  anything that reads a page without running it (most search engines on their first pass,
+  the crawlers behind AI answers, link previews) found the dashboard's buttons and a message
+  saying that Ephera needs JavaScript, and nothing about what Ephera is. The build now draws
+  the landing page into `index.html`, the folded guide included, and in the browser the
+  landing page's script takes that HTML over instead of drawing it again. Nothing looks
+  different.
+- **Search engines are shown the landing page.** The page sent every automated browser to the
+  dashboard, which the tests relied on, and search engines that run pages use automated
+  browsers. How a browser is driven now makes no difference; test pages ask for the
+  dashboard themselves.
+- **What search engines are told.** `robots.txt` (everything may be read) and `sitemap.xml`
+  (the one address); the site's name as structured data; search results may show the shared
+  picture large. A join link asks not to be kept in an index. An IndexNow key lets the site
+  tell Bing and the engines that share it when the page changes.
+- **A join link shows the dashboard at once.** An empty area a screen tall, where the landing
+  page would go, stood above the dashboard until the app's script had run. On a simulated
+  slow phone the dashboard's first paragraph now paints at 0.66 s instead of 1.64 s. A first
+  visit downloads 10 KB more, and is ready about a quarter of a second sooner.
+- **One box says what it means.** "What it does not do" listed limits, one of them something
+  Ephera does do. It is headed "Limits", says that an unfinished file whose tab was closed
+  "has to be sent again from the start", and that it is the receiving device that needs
+  Chrome or Edge on a computer for very large files.
+
 ### The front door (Stage 29)
 
 - **A landing page that says what this is.** It was about 31 screens long on a phone, was

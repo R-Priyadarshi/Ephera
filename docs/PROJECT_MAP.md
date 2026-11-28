@@ -58,9 +58,13 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/package.json`
   - Declares `"type": "module"` so Node can run `client/test/*.js` as ESM.
 - `client/index.html`
-  - One page with three surfaces: the intro, the public landing (mounted into `#landing-react-root`),
+  - One page with three surfaces: the intro, the public landing (in `#landing-react-root`),
     and the transfer dashboard. Its head carries what browsers, search engines and chat apps
-    read: title, description, canonical address, icons and the card for a shared link.
+    read: title, description, canonical address, what search results may show, the site's
+    name as structured data, icons and the card for a shared link.
+  - Stage 30: the landing page is in it as HTML, on the one line of `#landing-react-root`,
+    written by `npm run build:embed` (`premium-dashboard/scripts/prerender.mjs`). Do not edit
+    that line by hand.
   - Without JavaScript nothing here can work; a `<noscript>` block says so and covers the rest.
   - The dashboard is a guided flow: start or join, invite, passphrase, receive and send, transfers.
     Everything else (room controls, network, browser check, connection details, transfer log, activity)
@@ -69,25 +73,37 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
   - Styles for the app shell and the dashboard (no framework, no bundler). One column, one next action.
 - `client/preloader-boot.js`
   - Runs before the page is drawn and decides what the visit needs first (Stage 29). A join
-    link, a dashboard link or an automated browser goes straight to the dashboard: no intro,
-    and the landing page is not fetched. Any other visit gets the intro, and the landing
-    page's script and heading font are asked for at once.
+    link, a dashboard link or a test page (`?e2e=1`) goes straight to the dashboard: no intro,
+    the landing page's script is not fetched, and its HTML stays out of sight
+    (`ephera-opens-dashboard`). Any other visit gets the intro, and the landing page's script
+    and heading font are asked for at once. How the browser is driven makes no difference
+    (Stage 30): search engines run pages in automated browsers. A join link asks search
+    engines not to keep it.
 - `client/preloader.css`, `client/preloader.js`
-  - The intro, which is also the loading screen. It opens by itself once the landing page is
-    there and it has played (1.7 s); "Skip intro" or the logo opens it as soon as the page is
-    there. If the landing page never arrives it shows the app after 12 s.
+  - The intro, which is also the loading screen. It opens by itself once the landing page
+    works (its root is marked `data-ready`) and it has played (1.7 s); "Skip intro" or the
+    logo opens it as soon as the page works. If the landing page's script never arrives it
+    shows the app after 12 s.
 - `client/fonts.css`, `client/fonts/`
   - Stage 29: Sora (headings) and IBM Plex Mono (small labels and codes), served by the site.
     Everything else uses the fonts of the device.
 - `client/favicon.ico`, `client/favicon.svg`, `client/apple-touch-icon.png`, `client/social.jpg`
   - The site's icon in three forms, and the picture shown when the link is shared.
+- `client/robots.txt`, `client/sitemap.xml`, `client/indexnow-key.txt`
+  - Stage 30: for search engines. Everything may be read; the one address and when it last
+    changed (set by hand when the page changes); the key that lets the site tell Bing and
+    others that a page changed (IndexNow). Served by name at the top only (`server/static.js`).
 - `client/landing-react/`
   - Built output of `client/premium-dashboard/` (`npm run build:embed` there). Do not edit by hand.
-    Fetched only by a visit that shows the landing page (`ensureLandingLoaded` in `app.js`).
+    Fetched only by a visit that shows the landing page (`ensureLandingLoaded` in `app.js`). It
+    takes over the landing page's HTML in `index.html` (`hydrateRoot`) and marks the root
+    `data-ready`.
 - `client/premium-dashboard/`
   - React + Tailwind source of the public landing page (despite the folder name). Not served.
     `HeroScene` with `DeviceScene` (an example of the two real screens), `HowToUseSection`
     (three steps, and the full guide folded away), `PrivacySection`, `FinalCta`.
+    `src/prerender.jsx` and `scripts/prerender.mjs` draw it into `client/index.html` at build
+    time (Stage 30); `src/embed.jsx` takes that over in the browser.
 - `client/download-sink.js`
   - Stage 23 download mode: `DownloadBudget` and `MemoryDownloadSink`. The only place received bytes
     are held, and only when the receiver chose it. Bounded, RAM-only, released on teardown.
@@ -292,6 +308,8 @@ All tests here run against the real engine stack using loopback transports (fast
 - `server/static.js`
   - The one static-file resolver, shared by `server/serve.js`, `dev.js` and `dev-secure.js`.
     Never throws; serves only the shipped client (no tests, build sources, dotfiles or unknown types).
+    Stage 30: `robots.txt`, `sitemap.xml` and `indexnow-key.txt` by name at the top only
+    (`SEARCH_FILES`); other text and XML files stay unreachable.
 
 ### `server/test/` (Signaling Regression)
 
@@ -401,6 +419,10 @@ All tests here run against the real engine stack using loopback transports (fast
     arrives; a dashboard link that fetches nothing of the landing page until "About Ephera";
     fonts and their weights; nothing loaded from another site; the page without JavaScript; the
     page head and every file it names.
+  - Stage 30: what a search engine reads in the HTML alone, and what it is shown when it runs
+    the page in an automated browser (the landing page, its HTML taken over, not redrawn);
+    join links and dashboard links before `app.js` has run; `robots.txt`, `sitemap.xml`, the
+    IndexNow key and the structured data.
 - `e2e/cross-browser.e2e.cjs`
   - Cross-browser gate (`npm run e2e:cross-browser`): Chromium, Firefox and WebKit on opposite ends in
     every pairing. Drives the real UI (create, open the invite link, wait for "Verified", download
@@ -408,6 +430,7 @@ All tests here run against the real engine stack using loopback transports (fast
   - Stage 29: before the pairings each engine goes through the front door by itself: the
     intro that opens onto the landing page, the landing page fetched on demand and fetched
     again after a failure, and the invite QR code drawn by a library fetched on first use.
+    Stage 30: in each engine the landing page's HTML is taken over, not drawn again.
   - Uses the full `playwright` package; engines that are not installed are reported as skipped.
 - `e2e/staging-smoke.cjs`
   - Three-check smoke test against a deployed URL.

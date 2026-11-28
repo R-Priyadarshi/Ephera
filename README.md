@@ -26,7 +26,7 @@ The heading at the top of the dashboard always says what to do next, and the lin
 ## Repo Layout
 
 - `client/`: the browser app. Transfer engine (ES modules, no bundler), the dashboard (`index.html`, `app.js`, `app.css`), the built landing page (`landing-react/`), and the two fonts the site serves itself (`fonts/`)
-- `client/premium-dashboard/`: React + Tailwind source of the landing page (`npm run build:embed` inside it rebuilds `client/landing-react/`)
+- `client/premium-dashboard/`: React + Tailwind source of the landing page (`npm run build:embed` inside it rebuilds `client/landing-react/` and draws the landing page into `client/index.html` as HTML, so that it can be read without running anything)
 - `server/`: stateless signaling server (Node + `ws`) and the static app server
 - `docs/`: invariants, change gates, and one freeze note per build stage
 - `client/test/`, `server/test/`, `e2e/`: engine tests, server tests, and real two-browser WebRTC tests
