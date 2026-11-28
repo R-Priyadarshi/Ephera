@@ -7,3 +7,8 @@ artifacts
 .playwright-cli
 .playwright-mcp
 ephera-*.png
+
+# Screenshots from test runs and design reviews: kept on the machine that took them, not in
+# the repository, where they would show the app as it looked once.
+/output/
+/*.png
