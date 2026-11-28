@@ -12,11 +12,12 @@ landing page's labels and hero, and a fix for a resume defect together with the 
 between 900 and 1279 px. Stage 27 (one line for a whole batch of files) was that day's fourth
 deploy.
 
-Everything below describes the code in this repository, and the public site serves it: after
-each of the four deploys of 2026-11-28 the client files it serves were compared with this
-repository byte for byte, and the smoke test passed against it. The version replaced on
-2026-11-27 could be stopped by a single malformed request or WebSocket frame (see the first
-two items below).
+Everything below describes the code in this repository. The public site serves it up to and
+including Stage 27: after each of the four deploys of 2026-11-28 the client files it serves
+were compared with this repository byte for byte, and the smoke test passed against it.
+**Stage 28 (what the page says while files move) is in the repository and not yet on the
+public site**; see "Still To Do". The version replaced on 2026-11-27 could be stopped by a
+single malformed request or WebSocket frame (see the first two items below).
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -41,7 +42,13 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 an
 - The invite QR code is a plain link that any phone camera opens.
 - One line and one bar say how far a whole batch of files has got, on both devices
   (Stage 27). The sender's figure is what the receiver has confirmed.
-- Freeze notes exist through Stage 27.
+- That line is on the first screen, under the title, and there for a single file too. The
+  sending bar keeps moving until a file is confirmed. Rows use plain words. The encryption
+  card folds once it is verified (Stage 28).
+- Two things the page said that were not true are fixed (Stage 28): "Connected directly" for a
+  session that goes through the relay, and a title such as "Done" while a file that had been
+  handed over was still on its way. With the second, the screen wake lock was let go early.
+- Freeze notes exist through Stage 28.
 
 ## Review
 
@@ -97,6 +104,17 @@ a time on two CPUs, without a failure, and the line was looked at on a phone-siz
 desktop-sized screen. Looking at it is how the first version was found to be wrong: the
 sender counted what it had handed to the connection and read 96% while the receiver had 13%.
 
+Stage 28 was not reviewed independently either. Thirteen parts of it were removed one at a
+time in a copy of the client, and each removal makes a test fail. One did not at first: the
+counting of ACKs that arrive after a transfer's last chunk. The test compared against a
+figure the page had not repainted yet; it now waits for the repaint, and the removal fails
+it. For the route, the relay gate ran against a coturn container on this machine: the page
+said "Connected through a relay" in the relay-only scenario and "Connected directly" in the
+others. Two of the defects fixed in this stage were found by looking, not by a test: the
+stale title, while photographing a single file being sent, and the unconditional "Connected
+directly", by reading the code that paints it. The landing page still describes the app as it
+was before Stage 26 in a few sentences (no resume, no relay); that is not fixed in this stage.
+
 Tests, reading and screenshots found these defects before release, all fixed: the sending device
 did not request the wake lock; a signaling socket that closed during a reconnect ended the
 session; paused transfers were hidden while reconnecting; a paused transfer would have continued
@@ -108,22 +126,22 @@ before its first byte left an "aborted" row behind.
 ## Gates Run On 2026-11-28
 
 Linux, Chrome 149. Node 22.22 unless noted. Every row was run on the code of the day's last
-change (Stage 27, the line for a whole batch), except the rows that say otherwise.
+change (Stage 28, what the page says while files move), except the rows that say otherwise.
 
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
-| Full E2E | `npm run e2e` | pass, 58 scenario checks (9 of them Stage 26, 1 Stage 27), 225 s |
-| Layout gate | `npm run e2e:mobile` | pass: 5 widths up to 768 px with a two-device session, which now includes the overall line on both devices, and the landing page alone at 900, 1024, 1180, 1280 and 1440 px |
-| Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB |
+| Full E2E | `npm run e2e` | pass, 58 scenario checks (9 of them Stage 26, 1 Stage 27 and 28), 231 s. Every scenario that connects now also checks the route the page reports |
+| Layout gate | `npm run e2e:mobile` | pass: 5 widths up to 768 px with a two-device session, which now includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; and the landing page alone at 900, 1024, 1180, 1280 and 1440 px |
+| Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 2.9 MB |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0 in all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass in CI on Stage 27 (`relay-required` job, with a coturn service; 58 scenario checks, `overall-progress` among them). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 28 against a coturn 4.6.2 container on this machine, with a secret made for the run (59 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI the `relay-required` job last passed on Stage 27; not yet run on Stage 28 |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on 2026-11-27, before Stage 26 (3 checks) |
-| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the four deploys on 2026-11-28, the last of them Stage 27 (3 checks: create and join, small transfer, receiver cancel) |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the four deploys on 2026-11-28, the last of them Stage 27 (3 checks: create and join, small transfer, receiver cancel). Not yet run for Stage 28: see "Still To Do" |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. Not yet run on Stage 28 |
 
 Also checked, outside the gates:
 
@@ -148,8 +166,12 @@ Also checked, outside the gates:
   particular networks can reach each other directly depends on their NATs; see "Known Limits".
 - **The deployed site, beyond the smoke test.** The live site passed the three smoke checks. The
   hostile-input tests ran locally and in CI only; none of them was pointed at the live site.
-  The smoke test sends one file, and the Stage 27 line appears for two or more, so that line
-  has not been seen on the live site itself; the files the site serves are the ones tested.
+  The smoke test does not look at the line that says how far a transfer has got, so that
+  line has not been checked on the live site itself; the files the site serves are the ones
+  tested.
+- **A relayed session on the public site.** "Connected through a relay" was tested with a
+  coturn container on one machine. Whether a phone on mobile data shows it with the public
+  site's relay has not been seen.
 - **`TRUST_PROXY=1` on Render.** Set in `render.yaml` on reasoning, not on a measurement; see
   "Behind A Reverse Proxy" in `docs/DEPLOYMENT.md` for the reasoning and how to check it. The
   variable itself is set on the live service (checked on 2026-11-27).
@@ -177,6 +199,9 @@ Render, the files the site serves compared with this repository, the smoke test 
 the live site, and the `CI` workflow checked on the deployed code (for the third of these,
 see the `CI` row under "Gates").
 
+0. Deploy Stage 28 (what the page says while files move), then compare the files the site
+   serves with this repository, run the smoke test against the live site and check that `CI`
+   passes on it, the relay job included.
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.
@@ -190,7 +215,8 @@ see the `CI` row under "Gates").
   (500 MB of relayed data a month), set through `ICE_SERVERS_JSON` on Render. It was checked with
   relay-only connections: they work with its credentials and fail with wrong ones. Most connections
   go direct and use none of it. Once the month's quota is used up, two devices behind strict NATs
-  or firewalls cannot connect until it renews; the app says so and the room stays open.
+  or firewalls cannot connect until it renews; the app says so and the room stays open. A
+  session that does use it says "Connected through a relay" (Stage 28).
 - **A weak hand-typed passphrase can be guessed offline** by someone inside the channel who
   recorded a proof. Generated passphrases (the default) are out of reach. Closing this for typed
   ones needs a password-authenticated key exchange.
@@ -216,9 +242,13 @@ see the `CI` row under "Gates").
   seconds, and the app gives it 10 more to recover before it says the connection was lost. A
   goodbye relayed by the signaling server does not shorten this, because the server is not
   trusted to end a connection that is open between the two devices.
-- **The line for a whole batch counts what is confirmed.** On the sending device a batch of
-  files smaller than about 3 MiB each moves one file at a time, because each is confirmed in
-  full by its receipt. There is no estimate of the time remaining.
+- **The sending line counts what is confirmed.** It trails the receiving device by what is in
+  flight, and a file smaller than about 512 KiB is confirmed in one step, by its receipt.
+  There is no estimate of the time remaining.
+- **The route shown is what the browser reports.** The page says "Connected" without a route
+  when the statistics do not name the pair in use or one end is peer-reflexive, and a route
+  that changes shows up to 15 seconds later. The other device's candidate type is the one
+  announced during setup (`THREAT_MODEL.md`, 1.3).
 - **Plain mode trusts the signaling server.** Without a passphrase, a malicious server could place
   itself between the two devices. New rooms start with a passphrase for this reason.
 - **Received file names are made portable.** Characters Windows refuses (`< > : " | ? *`) become

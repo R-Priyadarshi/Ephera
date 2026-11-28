@@ -2,6 +2,42 @@
 
 ## 2026-11-28
 
+### The first screen says how it is going (Stage 28)
+
+- **Progress where it is seen.** The line and the bar for everything that is moving sat in
+  the Transfers card, below the passphrase, receive and send cards: about two screens down on
+  a phone. They are under the title now, on both devices, and there for a single file too:
+  "Sending 1 file · 40% · 2.0 MB of 5.0 MB". On a narrow screen the line breaks between two
+  figures and never leaves a dot at the end of a line.
+- **The sending bar keeps moving until the file is confirmed.** It counts what the receiver
+  has acknowledged, and it stopped counting when the last chunk had been handed over, so a
+  file under about 3 MiB went from nothing to done in one step. It now counts the
+  acknowledgements that arrive after that as well. For the line only: a file is "Delivered"
+  when its receipt arrives, as before.
+- **Fixed: a file was treated as finished once it had been handed over.** With one file the
+  sending page kept the title it had before Send was pressed, such as "Done. Send more, or
+  leave the room", for the whole transfer. The screen wake lock was let go with up to 3 MiB
+  still on its way, and closing the tab at that moment asked nothing. A file is now in
+  progress until the other device confirms it.
+- **Fixed: "Connected directly" was shown for every connection.** With a relay configured
+  that is false whenever the relay is what connects the two devices. The page now reads the
+  candidate pair in use from the connection's own statistics: "Connected through a relay",
+  "Connected directly", or just "Connected" when it cannot tell. Candidate types only, no
+  addresses. Where a relay is configured the footer says what it is.
+- **The encryption card folds** to one line once both devices are verified, with a "Details"
+  button. Until then, and whenever a passphrase is missing or does not match, it is open.
+- **Plain words in the rows.** "Receiving · 26%" for `decrypting + saving: photo.jpg (26%)`,
+  "Sent · waiting for the other device to confirm" for `sent (awaiting receipt)`, "Saved",
+  "Received", "Delivered", "Stopped by the other device". Only what a row shows changes.
+- **Also fixed.** "Choose at least one file to send" was in the warning colour although
+  nothing is wrong when nothing is chosen. The footer still said an interrupted file has to
+  be sent again.
+- Tests: `route.test.js`, more cases in `tally.test.js` and `flow-control.test.js`; every
+  browser scenario that connects checks the route the page reports; `overall-progress` sends
+  one file to a slow receiver; the layout gate checks the folded card, the place of the
+  line, the hint and the footer at five phone widths.
+- Details: `docs/ARCHITECTURE_FREEZE_STAGE_28.0.md`.
+
 ### One line for the whole batch (Stage 27)
 
 - **What it is.** Above the transfer rows, one line and one bar per direction for everything

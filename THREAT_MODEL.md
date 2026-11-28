@@ -83,6 +83,9 @@
 - If the server is malicious and performs an active MITM (terminating WebRTC as an endpoint for both
   sides), **plain mode** content is at risk. This is the reason passphrase mode exists and is the
   default for a new room
+- A server that alters the candidates it passes on can make a relay used by one device invisible
+  on the other, which would then say "Connected directly" (Stage 28, see 1.5). The device that
+  uses the relay still says so, and what is sent is no less protected
 
 **Blast radius limitation:**
 - Server holds no file data — compromise yields zero payload recovery
@@ -124,7 +127,8 @@
 
 ### 1.5 TURN Relay Operator (only if a relay is configured)
 
-TURN is optional and off by default. The public deployment has none.
+TURN is optional and off by default. The public deployment has had one since 2026-11-27 (see
+`RELEASE_READINESS.md`).
 
 **What they can observe:**
 - Both peers' IP addresses, and traffic volume and timing
@@ -135,6 +139,13 @@ TURN is optional and off by default. The public deployment has none.
 
 **Note:** routing through a relay is a deliberate operator choice. It trades the "bytes go only
 between the two devices" property for reachability on networks that block direct connections.
+
+**What the page says (Stage 28):** "Connected through a relay" when the candidate pair in use
+has a relay candidate at either end, "Connected directly" when both ends are the devices' own
+addresses, and only "Connected" when it cannot tell. It reads this from the connection's own
+statistics, candidate types only. The type of a device's own candidate is set by its browser, so
+a device that uses a relay always knows. The type of the other end is the one that device
+announced during setup, which passes through the signaling server (see 1.3).
 
 ---
 

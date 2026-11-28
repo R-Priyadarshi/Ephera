@@ -236,5 +236,17 @@
     the connection
   - On the receiving side a file must count once per run, however many attempts it took
   - The tallies may hold counters and file ids only, and must be cleared by `cleanup()`
+- What The Page Says While Files Move (Stage 28):
+  - The page may say "directly" or "through a relay" only when the connection's own
+    statistics show it; a peer-reflexive candidate must never be called direct, and no message
+    from signaling or from the peer may set it
+  - Reading the route may look at candidate types only: no address, port or server name
+  - ACKs that arrive after a transfer's last chunk may be counted for the overall line only:
+    they must open no window, change no resume offset and never count more than was sent;
+    "Delivered" still takes the receipt
+  - A file that was sent and is not confirmed is in progress: the title, the screen wake lock
+    and the question before the tab closes must treat it so
+  - The overall line must stay outside live regions
+  - What a transfer row says is wording: no decision may read it
 
 If a behavior is not listed here, it is forbidden.

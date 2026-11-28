@@ -27,6 +27,7 @@
   - Pass Stage 25 signaling-robustness regressions (`server/test/signaling.test.js`: refused/kicked sockets, fair message share, forged `X-Forwarded-For`, cooldown across reconnects; `server/test/serve.test.js`: refused WebSocket cannot stop the app server)
   - Pass Stage 26 resume and wake-lock regressions (`client/test/resume.test.js`, `client/test/wake-lock.test.js` + WebRTC `resume-after-drop`, `resume-after-network-loss`, `resume-many-files`, `resume-download-mode`, `resume-refused`, `resume-imposter`, `resume-other-device`, `wake-lock`)
   - Pass Stage 27 overall-progress regressions (`client/test/tally.test.js`, `client/test/metadata.test.js` + WebRTC `overall-progress`; the layout gate checks the line at five phone widths)
+  - Pass Stage 28 first-screen regressions (`client/test/route.test.js`, `client/test/tally.test.js`, `client/test/flow-control.test.js` + WebRTC `overall-progress` and the route check in every scenario that connects; the layout gate checks the folded encryption card, where the line sits, the send hint and the footer at five phone widths; `relay-runtime-config` in the relay gate requires "Connected through a relay")
   - Pass the zero-memory scan: `npm run scan`
   - Pass WebRTC E2E: `npm run e2e`
   - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
@@ -92,5 +93,7 @@ NOTE:
 - Logical version name (Stage 24): v0.24.0-session-recovery-frozen
 - Logical version name (Stage 25): v0.25.0-connection-binding-frozen
 - Logical version name (Stage 26): v0.26.0-resume-frozen
+- Logical version name (Stage 27): v0.27.0-batch-progress-frozen
+- Logical version name (Stage 28): v0.28.0-first-screen-frozen
 - This is a conceptual freeze marker, not a git tag yet
 - Git tagging will occur only when the full app is production-ready

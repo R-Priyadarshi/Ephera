@@ -82,8 +82,11 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/wake-lock.js`
   - Stage 26: `TransferWakeLock`, which keeps the screen on while a transfer runs.
 - `client/tally.js`
-  - Stage 27: `RunTally` and the text of the one line that says how far a whole batch of files
-    has got. Counters and file ids only.
+  - Stage 27: `RunTally` and the text of the one line that says how far everything that is
+    moving has got, from the first file on (Stage 28). Counters and file ids only.
+- `client/route.js`
+  - Stage 28: whether a connection is direct or goes through a relay, from the candidate pair
+    in use in the connection's own statistics. Candidate types only.
 - `client/vendor/`
   - `qrcode-generator.js` and `jsQR.js`, vendored so QR works offline and under the CSP.
 - `client/app.js`
@@ -220,7 +223,11 @@ All tests here run against the real engine stack using loopback transports (fast
     visible again, and its absence or refusal changes nothing.
 - `client/test/tally.test.js`
   - Stage 27: the totals a file's metadata may state, how files that finish, fail, pause and are
-    sent again move the count, when a run is over on the receiving side, and the line's text.
+    sent again move the count, when a run is over on the receiving side, and the line's text,
+    for one file too (Stage 28).
+- `client/test/route.test.js`
+  - Stage 28: direct, relay or not known for every combination of candidate types, and the
+    pair in use found in each of the ways browsers mark it.
 
 ## `server/` (Stateless Signaling)
 
