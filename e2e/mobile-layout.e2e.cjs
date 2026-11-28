@@ -168,6 +168,12 @@ async function readLayout(page, mode) {
           clipped.push(`${selector} (${element.clientWidth}/${element.scrollWidth})`);
         }
       }
+      // The overall line clips what does not fit beside its label: nothing may be cut off.
+      for (const element of document.querySelectorAll('.overall-text')) {
+        if (visible(element) && element.scrollWidth > element.clientWidth + tolerance) {
+          clipped.push(`overall line cut off (${element.clientWidth}/${element.scrollWidth}): ${(element.textContent || '').trim().slice(0, 40)}`);
+        }
+      }
       // Text squeezed into a sliver reads one letter per line: that is a
       // layout failure even though nothing technically overflows.
       for (const element of document.querySelectorAll(
@@ -501,6 +507,23 @@ async function runViewport(browser, baseUrl, width) {
         page.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Verified'), null, { timeout: 20_000 }),
       ]);
 
+      // Verified: nothing is left to do in the encryption card, so it folds to one line on
+      // both devices, and opens again when asked.
+      for (const [who, device] of [['host', page], ['peer', peer]]) {
+        await device.waitForFunction(() => document.querySelector('#security-card').dataset.compact === 'true', null, { timeout: 10_000 });
+        await assertVisible(device, ['#security-card', '#security-chip', '#security-toggle'], `${who} verified ${width}px`);
+        await assertHidden(device, ['#passphrase', '#security-copy', '#security-more'], `${who} verified ${width}px`);
+        assert.strictEqual(await device.locator('#security-toggle').textContent(), 'Details', `${who} verified ${width}px: fold button`);
+        assert.strictEqual(await device.locator('#security-toggle').getAttribute('aria-expanded'), 'false', `${who} verified ${width}px: fold state`);
+      }
+      await peer.locator('#security-toggle').click();
+      await assertVisible(peer, ['#passphrase', '#copy-passphrase', '#security-copy'], `peer opened the encryption card ${width}px`);
+      assert.strictEqual(await peer.locator('#security-toggle').textContent(), 'Hide', `peer opened the encryption card ${width}px: button`);
+      assert.strictEqual(await peer.locator('#security-toggle').getAttribute('aria-expanded'), 'true', `peer opened the encryption card ${width}px: state`);
+      assertLayout(await readLayout(peer, 'dashboard'), `peer encryption card open ${width}px`);
+      await peer.locator('#security-toggle').click();
+      await assertHidden(peer, ['#passphrase'], `peer closed the encryption card ${width}px`);
+
       // 4. Receive as a browser download (the mode every browser has), send two files.
       await peer.locator('#ready-download').click();
       await page.locator('#file-input').setInputFiles([
@@ -514,7 +537,7 @@ async function runViewport(browser, baseUrl, width) {
       peer.on('download', (download) => downloads.push(download.suggestedFilename()));
       await page.locator('#send-file').click();
       await page.waitForFunction(
-        () => (document.querySelector('#transfers').textContent.match(/delivered \(downloaded\)/g) || []).length === 2,
+        () => (document.querySelector('#transfers').textContent.match(/offered it as a download/g) || []).length === 2,
         null,
         { timeout: 30_000 },
       );
@@ -528,19 +551,83 @@ async function runViewport(browser, baseUrl, width) {
 
       // Two files make a batch: the line that speaks for all of it is on both screens,
       // and the checks below cover it at this width.
-      assert.match(
-        await page.locator('#overall-out').innerText(),
-        /^Sent\s+2 of 2 files · [\d.]+ KB$/,
-        `host overall line ${width}px`,
-      );
+      const lineText = async (device, id) => (await device.locator(id).textContent()).replace(/\s+/g, ' ').trim();
+      assert.match(await lineText(page, '#overall-out'), /^Sent 2 of 2 files · [\d.]+ KB$/, `host overall line ${width}px`);
       await peer.waitForFunction(() => document.querySelector('#overall-in-label').textContent === 'Received', null, { timeout: 10_000 });
-      assert.match(
-        await peer.locator('#overall-in').innerText(),
-        /^Received\s+2 of 2 files · [\d.]+ KB$/,
-        `peer overall line ${width}px`,
-      );
+      assert.match(await lineText(peer, '#overall-in'), /^Received 2 of 2 files · [\d.]+ KB$/, `peer overall line ${width}px`);
       await assertVisible(page, ['#transfers-overall', '#overall-out-bar'], `host overall line ${width}px`);
       await assertVisible(peer, ['#transfers-overall', '#overall-in-bar'], `peer overall line ${width}px`);
+
+      // The line is what the first screen is for: under the title, above every card.
+      for (const [who, device] of [['host', page], ['peer', peer]]) {
+        const where = await device.evaluate(() => {
+          const top = (el) => Math.round(el.getBoundingClientRect().top + window.scrollY);
+          const box = document.querySelector('#transfers-overall');
+          return {
+            inGuide: !!box.closest('#guide'),
+            bottom: Math.round(box.getBoundingClientRect().bottom + window.scrollY),
+            title: top(document.querySelector('#guide-title')),
+            firstCard: top(document.querySelector('#security-card')),
+            screen: window.innerHeight,
+          };
+        });
+        assert(where.inGuide && where.bottom <= where.screen && where.title < where.bottom && where.bottom <= where.firstCard,
+          `${who} ${width}px: the overall line is not on the first screen under the title: ${JSON.stringify(where)}`);
+      }
+
+      // The longest line the app writes, at this width: it may wrap, it may not be cut
+      // off, and no line may begin with the dot that separates two figures.
+      const longLine = await peer.evaluate(() => {
+        const text = document.querySelector('#overall-in-text');
+        const list = text.querySelector('.overall-parts');
+        const kept = Array.from(list.childNodes);
+        list.textContent = '';
+        ['999 of 999 files', '100%', '999.9 MB of 999.9 MB', '99 not received'].forEach((figure, i) => {
+          const part = document.createElement('span');
+          part.className = 'overall-part';
+          if (i > 0) {
+            const dot = document.createElement('span');
+            dot.className = 'overall-sep';
+            dot.textContent = ' · ';
+            part.appendChild(dot);
+          }
+          part.appendChild(document.createTextNode(figure));
+          list.appendChild(part);
+        });
+        const box = text.getBoundingClientRect();
+        const parts = Array.from(list.children);
+        const lines = new Set(parts.map((part) => Math.round(part.getBoundingClientRect().top))).size;
+        // A dot is clipped when its figure starts a line; one that is seen follows a figure
+        // on the same line.
+        const strayDots = parts.filter((part, i) => {
+          if (i === 0) return false;
+          const dot = part.firstElementChild.getBoundingClientRect();
+          const before = parts[i - 1].getBoundingClientRect();
+          const seen = dot.right > box.left + 0.5;
+          return seen && Math.round(before.top) !== Math.round(part.getBoundingClientRect().top);
+        }).length;
+        const out = { cutOff: text.scrollWidth > text.clientWidth + 1, strayDots, lines };
+        list.textContent = '';
+        kept.forEach((node) => list.appendChild(node));
+        return out;
+      });
+      assert(!longLine.cutOff && longLine.strayDots === 0, `peer ${width}px: a long overall line is cut off or begins a line with a dot: ${JSON.stringify(longLine)}`);
+      if (width <= 430) assert(longLine.lines >= 2, `peer ${width}px: a long overall line was expected to wrap: ${JSON.stringify(longLine)}`);
+
+      // Nothing is wrong when no file is chosen, so that line is not in the warning colour.
+      // A reason that does block sending keeps it.
+      const hint = (device) => device.evaluate(() => {
+        const el = document.querySelector('#send-gate-reason');
+        return { text: el.textContent, warn: el.classList.contains('send-gate-reason-warn') };
+      });
+      assert.deepStrictEqual(await hint(page), { text: 'Choose at least one file to send', warn: false }, `host send hint ${width}px`);
+      const blocked = await hint(peer);
+      assert(blocked.warn && /Waiting for the other device/.test(blocked.text), `peer send hint ${width}px: ${JSON.stringify(blocked)}`);
+
+      // The footer says what resume does, not what was true before it.
+      const footer = (await page.locator('.footer').textContent()).replace(/\s+/g, ' ');
+      assert(/continues from where it stopped/.test(footer) && !/if a transfer is interrupted, send the file again/.test(footer),
+        `footer ${width}px still predates resume: ${footer}`);
       assertLayout(await readLayout(page, 'dashboard'), `host after delivery ${width}px`);
       assertLayout(await readLayout(peer, 'dashboard'), `peer after download ${width}px`);
       if (SCREENSHOTS) {

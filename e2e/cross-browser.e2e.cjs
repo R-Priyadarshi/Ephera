@@ -217,7 +217,7 @@ async function snapshot(page) {
 }
 
 async function countDelivered(page) {
-  return page.evaluate(() => (document.querySelector('#transfers').textContent.match(/delivered \(downloaded\)/g) || []).length);
+  return page.evaluate(() => (document.querySelector('#transfers').textContent.match(/offered it as a download/g) || []).length);
 }
 
 /**
@@ -239,7 +239,7 @@ async function sendAndVerify({ label, from, to, files }) {
   try {
     await from.locator('#send-file').click();
     await from.waitForFunction(
-      (expected) => (document.querySelector('#transfers').textContent.match(/delivered \(downloaded\)/g) || []).length >= expected,
+      (expected) => (document.querySelector('#transfers').textContent.match(/offered it as a download/g) || []).length >= expected,
       deliveredBefore + files.length,
       { timeout: TRANSFER_TIMEOUT_MS },
     );

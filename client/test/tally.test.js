@@ -277,11 +277,31 @@ function testReceivingRun() {
 }
 
 function testDescribeEdges() {
+  // One file has the line too: it sits at the top of the page, away from the rows.
   const tally = new RunTally({ classify });
   tally.reset(RUN_A);
   const only = file(100, 'sending');
   tally.join(only);
-  eq(describeRun(tally.snapshot(), { formatBytes: fmt }).visible, false, 'one file gets no line of its own');
+  only.bytes = 40;
+  tally.touch(only);
+  let one = describeRun(tally.snapshot(), { formatBytes: fmt });
+  eq(one.visible, true, 'one file has the line');
+  eq(`${one.label} ${one.text}`, 'Sending 1 file · 40% · 40B of 100B', 'one file on its way');
+  one = describeRun(tally.snapshot(), { direction: 'in', linkDown: true, formatBytes: fmt });
+  eq(`${one.label} ${one.text}`, 'Paused 1 file · 40% · 40B of 100B', 'one file while the link is down');
+  only.state = 'done';
+  tally.touch(only);
+  one = describeRun(tally.snapshot(), { settled: true, formatBytes: fmt });
+  eq(`${one.label} ${one.text}`, 'Sent 1 file · 100B', 'one file delivered');
+  eq(one.tone, 'done', 'tone of one delivered file');
+  only.state = 'failed';
+  tally.touch(only);
+  one = describeRun(tally.snapshot(), { settled: true, formatBytes: fmt });
+  eq(`${one.label} ${one.text}`, 'Not delivered 1 file', 'one file that did not arrive is not called sent');
+  eq(one.tone, 'attention', 'tone of one file that did not arrive');
+  one = describeRun(tally.snapshot(), { direction: 'in', settled: true, formatBytes: fmt });
+  eq(`${one.label} ${one.text}`, 'Not received 1 file', 'the same on the receiving side');
+  eq(describeRun(new RunTally({ classify }).snapshot(), { formatBytes: fmt }).visible, false, 'no file, no line');
   eq(describeRun(null).visible, false, 'nor does nothing');
 
   // Empty files: counted by file, there are no bytes to count.

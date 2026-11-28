@@ -152,7 +152,7 @@ async function runTransfer({ totalBytes, flowWindowChunks, ackEvery, consumeDela
   a.destroy();
   b.destroy();
 
-  return { ...stats, sendError };
+  return { ...stats, sendError, ackedBytes: sender.ackedBytes, ackTail: sender.ackTail };
 }
 
 async function testSlowConsumerIsPacedNotAborted() {
@@ -177,6 +177,40 @@ async function testSlowConsumerIsPacedNotAborted() {
   if (out.maxQueuedBytes >= 4 * 1024 * 1024) {
     throw new Error(`FAIL: receiver queue reached its overflow bound (${out.maxQueuedBytes} bytes)`);
   }
+}
+
+// Stage 28: once everything has gone out, the sizes of the chunks the receiver had not
+// acknowledged yet stay readable, so a caller can keep counting ACKs until the receipt.
+async function testUnackedTailIsKept() {
+  // Smaller than one window: all of it is handed over before most ACKs come back.
+  const totalBytes = 30 * CHUNK_BYTES + 100;
+  const out = await runTransfer({
+    totalBytes,
+    flowWindowChunks: 48,
+    ackEvery: 8,
+    consumeDelayMs: 2,
+  });
+
+  if (out.error || out.sendError) throw new Error(`FAIL: small windowed transfer failed (${out.error || out.sendError})`);
+  const tail = out.ackTail;
+  if (!tail || !Array.isArray(tail.sizes)) throw new Error('FAIL: no tail after a transfer that went out completely');
+  if (!Number.isInteger(tail.ackedChunks) || tail.ackedChunks < 0) throw new Error('FAIL: tail does not say how many chunks were acknowledged');
+  if (tail.sizes.length === 0) throw new Error('FAIL: the last chunks of the file were never acknowledged, yet none is pending');
+  if (!tail.sizes.every((n) => Number.isInteger(n) && n > 0)) throw new Error('FAIL: tail holds something other than chunk sizes');
+  const pending = tail.sizes.reduce((sum, n) => sum + n, 0);
+  if (out.ackedBytes + pending !== totalBytes) {
+    throw new Error(`FAIL: acknowledged ${out.ackedBytes} + pending ${pending} is not the ${totalBytes} bytes sent`);
+  }
+
+  // Without a window nothing is tracked, so nothing is pending.
+  const plain = await runTransfer({
+    totalBytes: 4 * CHUNK_BYTES,
+    flowWindowChunks: 0,
+    ackEvery: 0,
+    consumeDelayMs: 0,
+  });
+  if (plain.error || plain.sendError) throw new Error(`FAIL: small transfer without a window failed (${plain.error || plain.sendError})`);
+  if (!plain.ackTail || plain.ackTail.sizes.length !== 0) throw new Error('FAIL: a transfer without a window reported pending chunks');
 }
 
 async function testWithoutWindowStillFailsClosed() {
@@ -313,6 +347,7 @@ export async function runFlowControlTest() {
   await testAckInputIsNotTrusted();
   await testSlowConsumerIsPacedNotAborted();
   await testWithoutWindowStillFailsClosed();
+  await testUnackedTailIsKept();
 
   console.log('--- FLOW CONTROL TEST (STAGE 22) PASSED ---');
 }

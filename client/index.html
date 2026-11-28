@@ -137,9 +137,35 @@
             <li class="step" id="step-verify"><span class="step-index" aria-hidden="true">3</span><span class="step-name">Verify</span></li>
             <li class="step" id="step-transfer"><span class="step-index" aria-hidden="true">4</span><span class="step-name">Transfer</span></li>
           </ol>
-          <div class="guide-body" aria-live="polite">
-            <h1 class="guide-title" id="guide-title">Send files straight to another device</h1>
-            <p class="guide-detail" id="guide-detail">Create a room on one device and open the invite on the other. Files travel directly between the two browsers and are never stored on a server.</p>
+          <div class="guide-body">
+            <div aria-live="polite">
+              <h1 class="guide-title" id="guide-title">Send files straight to another device</h1>
+            </div>
+            <!-- How far everything has got, where it is seen without scrolling. Outside the
+                 live regions: a bar that moves many times a second is not announced. -->
+            <div class="overall" id="transfers-overall" hidden>
+              <div class="overall-row" id="overall-out" data-tone="live" hidden>
+                <p class="overall-line">
+                  <strong class="overall-label" id="overall-out-label"></strong>
+                  <span class="overall-text" id="overall-out-text"></span>
+                </p>
+                <div class="overall-bar" id="overall-out-bar" role="progressbar" aria-label="All files being sent" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div class="overall-fill" id="overall-out-fill"></div>
+                </div>
+              </div>
+              <div class="overall-row" id="overall-in" data-tone="live" hidden>
+                <p class="overall-line">
+                  <strong class="overall-label" id="overall-in-label"></strong>
+                  <span class="overall-text" id="overall-in-text"></span>
+                </p>
+                <div class="overall-bar" id="overall-in-bar" role="progressbar" aria-label="All files being received" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div class="overall-fill" id="overall-in-fill"></div>
+                </div>
+              </div>
+            </div>
+            <div aria-live="polite">
+              <p class="guide-detail" id="guide-detail">Create a room on one device and open the invite on the other. Files travel directly between the two browsers and are never stored on a server.</p>
+            </div>
           </div>
           <p class="status-line" id="status" role="status"></p>
         </section>
@@ -229,24 +255,29 @@
               <p class="eyebrow">Encryption</p>
               <h2 class="card-title">Passphrase</h2>
             </div>
-            <span class="chip" id="security-chip">Off</span>
-          </div>
-          <p class="card-copy" id="security-copy">Files are encrypted on this device with this passphrase before they leave it. Both devices need the same one.</p>
-          <label class="field-label" for="passphrase">Passphrase</label>
-          <div class="field-row">
-            <input type="password" id="passphrase" placeholder="Enter the passphrase" autocomplete="off" autocapitalize="off" spellcheck="false">
-            <button class="btn" id="toggle-passphrase" type="button" aria-pressed="false">Show</button>
-            <button class="btn" id="copy-passphrase" type="button">Copy</button>
-            <button class="btn" id="share-passphrase" type="button" hidden>Share</button>
-          </div>
-          <details class="disclosure" id="security-more">
-            <summary>More passphrase options</summary>
-            <div class="actions">
-              <button class="btn" id="generate-passphrase" type="button">Make a new passphrase</button>
-              <button class="btn btn-quiet" id="clear-passphrase" type="button">Remove passphrase</button>
+            <div class="card-head-side">
+              <span class="chip" id="security-chip">Off</span>
+              <button class="btn btn-quiet" id="security-toggle" type="button" aria-expanded="true" aria-controls="security-body" hidden>Hide</button>
             </div>
-            <p class="fine">Changing or removing it here must be matched on the other device. With no passphrase, files still travel over WebRTC's built-in encryption, but nothing protects them if the connection setup itself is tampered with.</p>
-          </details>
+          </div>
+          <div class="security-body" id="security-body">
+            <p class="card-copy" id="security-copy">Files are encrypted on this device with this passphrase before they leave it. Both devices need the same one.</p>
+            <label class="field-label" for="passphrase">Passphrase</label>
+            <div class="field-row">
+              <input type="password" id="passphrase" placeholder="Enter the passphrase" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <button class="btn" id="toggle-passphrase" type="button" aria-pressed="false">Show</button>
+              <button class="btn" id="copy-passphrase" type="button">Copy</button>
+              <button class="btn" id="share-passphrase" type="button" hidden>Share</button>
+            </div>
+            <details class="disclosure" id="security-more">
+              <summary>More passphrase options</summary>
+              <div class="actions">
+                <button class="btn" id="generate-passphrase" type="button">Make a new passphrase</button>
+                <button class="btn btn-quiet" id="clear-passphrase" type="button">Remove passphrase</button>
+              </div>
+              <p class="fine">Changing or removing it here must be matched on the other device. With no passphrase, files still travel over WebRTC's built-in encryption, but nothing protects them if the connection setup itself is tampered with.</p>
+            </details>
+          </div>
         </section>
 
         <!-- Step 3: transfer -->
@@ -314,26 +345,6 @@
               <div>
                 <p class="eyebrow">This session</p>
                 <h2 class="card-title">Transfers</h2>
-              </div>
-            </div>
-            <div class="overall" id="transfers-overall" hidden>
-              <div class="overall-row" id="overall-out" data-tone="live" hidden>
-                <p class="overall-line">
-                  <strong class="overall-label" id="overall-out-label"></strong>
-                  <span class="overall-text" id="overall-out-text"></span>
-                </p>
-                <div class="overall-bar" id="overall-out-bar" role="progressbar" aria-label="All files being sent" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                  <div class="overall-fill" id="overall-out-fill"></div>
-                </div>
-              </div>
-              <div class="overall-row" id="overall-in" data-tone="live" hidden>
-                <p class="overall-line">
-                  <strong class="overall-label" id="overall-in-label"></strong>
-                  <span class="overall-text" id="overall-in-text"></span>
-                </p>
-                <div class="overall-bar" id="overall-in-bar" role="progressbar" aria-label="All files being received" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                  <div class="overall-fill" id="overall-in-fill"></div>
-                </div>
               </div>
             </div>
             <div id="transfers" class="transfers"></div>
@@ -491,7 +502,8 @@
 
         <footer class="footer">
           <p>Files go directly from one browser to the other. Ephera's server only introduces the two devices and never receives your files.</p>
-          <p>Nothing is stored and nothing can be recovered: if a transfer is interrupted, send the file again.</p>
+          <p>Nothing is stored. If the connection drops, a file continues from where it stopped as long as both tabs stay open. Once a tab is closed, an unfinished file has to be sent again.</p>
+          <p id="footer-relay" hidden>When two networks block a direct connection, the files pass through a relay. The relay forwards them encrypted and cannot read them.</p>
         </footer>
       </div>
     </section>

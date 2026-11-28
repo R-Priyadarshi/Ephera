@@ -612,6 +612,29 @@ async function run() {
       };
     }
 
+    // The pill may say "directly" or "through a relay" only when the connection's own
+    // statistics show it. `exact`: a page whose session is verified has to say which.
+    async function assertConnectionRoute(label, pages, want, { exact = false } = {}) {
+      const wanted = want === 'relay' ? 'Connected through a relay' : 'Connected directly';
+      for (const [who, page] of pages) {
+        try {
+          await page.waitForFunction(({ route, text, strict }) => {
+            const st = window.__epheraE2E;
+            const pill = document.getElementById('product-signal-label').textContent;
+            if (!st || st.route !== route) return false;
+            const verified = (st.securityState === 'verified' || st.securityState === 'plain') && st.capabilitiesCompatible === true;
+            return strict && verified ? pill === text : (pill === text || !/directly|relay/i.test(pill));
+          }, { route: want, text: wanted, strict: exact }, { timeout: 15_000 });
+        } catch {
+          const seen = await page.evaluate(() => ({
+            route: (window.__epheraE2E || {}).route,
+            pill: document.getElementById('product-signal-label').textContent,
+          }));
+          throw new Error(`${label}: ${who} should be connected ${want === 'relay' ? 'through a relay' : 'directly'}, but knows "${seen.route}" and says "${seen.pill}"`);
+        }
+      }
+    }
+
     // Snapshot of what a page believes is going on: session flags plus the
     // tail of its in-memory activity log. Used only to explain a failed wait.
     async function describePageState(page) {
@@ -864,6 +887,7 @@ async function run() {
             `receiver: ${JSON.stringify(receiverView)}`,
           ].join('\n'));
         }
+        await assertConnectionRoute(label, [['sender', sender], ['receiver', receiver]], expectRelayPolicy ? 'relay' : 'direct');
         console.log(`--- E2E (${label}): checking preflight contract ---`);
         await Promise.all([
           sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.preflightWebRTC === true, null, { timeout: shortWaitMs }),
@@ -1378,6 +1402,8 @@ async function run() {
             { timeout: receiptWaitMs }
           );
 
+          await assertConnectionRoute(label, [['sender', sender], ['receiver', receiver]], expectRelayPolicy ? 'relay' : 'direct', { exact: true });
+
           const s = await sender.evaluate(() => window.__epheraE2E);
           if (!s) throw new Error('Missing sender __epheraE2E state');
           if (s.deliveredCount !== expectedCount) {
@@ -1566,7 +1592,7 @@ async function run() {
           if (seen.notice !== 'Connection lost. Reconnecting…') {
             throw new Error(`Expected the receiver to say it is reconnecting, got "${seen.notice}"`);
           }
-          if (seen.rows.length !== 1 || !/paused at \d+% \(connection lost\)/.test(seen.rows[0]) || !/Discard/.test(seen.rows[0])) {
+          if (seen.rows.length !== 1 || !/Paused at \d+% · connection lost/.test(seen.rows[0]) || !/Discard/.test(seen.rows[0])) {
             throw new Error(`Expected one paused file with a Discard button, got ${JSON.stringify(seen.rows)}`);
           }
           await receiver.evaluate(() => window.__epheraE2E.disconnect());
@@ -1941,14 +1967,14 @@ async function run() {
         await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 20_000 });
         await sender.evaluate(() => document.getElementById('send-file').click());
 
-        // Receiver discards, so we expect "received" and sender to eventually show delivered/discarded.
+        // Receiver is in test mode, so its row ends on "Checked" and the sender's on "Delivered".
         await receiver.waitForFunction(
-          () => (document.getElementById('transfers') || {}).textContent.includes('received'),
+          () => (document.getElementById('transfers') || {}).textContent.includes('Checked · test mode'),
           null,
           { timeout: 60_000 }
         );
         await sender.waitForFunction(
-          () => (document.getElementById('transfers') || {}).textContent.includes('delivered'),
+          () => (document.getElementById('transfers') || {}).textContent.includes('Delivered'),
           null,
           { timeout: 60_000 }
         );
@@ -3830,7 +3856,7 @@ async function run() {
         }
         await sender.waitForFunction(() => window.__epheraE2E.deliveredDownloadCount === 1, null, { timeout: 15_000 });
         const senderRow = await sender.evaluate(() => document.getElementById('transfers').textContent);
-        if (!senderRow.includes('delivered (downloaded)')) throw new Error(`Sender row did not report a download delivery: ${senderRow}`);
+        if (!senderRow.includes('Delivered') || !senderRow.includes('offered it as a download')) throw new Error(`Sender row did not report a download delivery: ${senderRow}`);
 
         console.log(`--- E2E (${label}): the held file counts against the limit until it is removed ---`);
         const heldActions = await receiver.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-action')).map((b) => b.textContent));
@@ -3845,7 +3871,7 @@ async function run() {
         }]);
         await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
         await sender.evaluate(() => document.getElementById('send-file').click());
-        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('refused by receiver (too large)'), null, { timeout: 20_000 });
+        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('Refused · too large for the other device'), null, { timeout: 20_000 });
         await receiver.waitForFunction(() => {
           const notice = document.getElementById('notice');
           return !notice.hidden && document.getElementById('notice-title').textContent.includes('too large for download mode');
@@ -3873,7 +3899,7 @@ async function run() {
           .map((row) => row.textContent).find((text) => text.includes('small-over-limit.bin')) || '');
         try {
           await sender.waitForFunction(() => Array.from(document.querySelectorAll('#transfers .transfer-out'))
-            .some((row) => row.textContent.includes('small-over-limit.bin') && row.textContent.includes('refused by receiver (too large)')), null, { timeout: 15_000 });
+            .some((row) => row.textContent.includes('small-over-limit.bin') && row.textContent.includes('Refused · too large for the other device')), null, { timeout: 15_000 });
         } catch {
           throw new Error(`The sender did not say why the small file was refused: ${(await smallRow()).slice(0, 140)}`);
         }
@@ -4055,7 +4081,7 @@ async function run() {
         });
         await sendOneFile(sender, 'cut-short.bin', crypto.randomBytes(1024 * 1024));
         await receiver.waitForFunction(() => (window.__epheraE2E.recvAbortCount || 0) >= 1, null, { timeout: 20_000 });
-        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('aborted by peer'), null, { timeout: 20_000 });
+        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('Stopped by the other device'), null, { timeout: 20_000 });
         const afterCut = {
           receiver: await receiver.evaluate(() => ({ done: window.__epheraE2E.recvDoneCount || 0, rows: document.getElementById('transfers').textContent })),
           sender: await sender.evaluate(() => ({ delivered: window.__epheraE2E.deliveredCount || 0 })),
@@ -4075,7 +4101,7 @@ async function run() {
         });
         const vanishedBytes = 64 * 1024;
         await sendOneFile(sender, 'vanished.bin', crypto.randomBytes(vanishedBytes));
-        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('sent (awaiting receipt)'), null, { timeout: 20_000 });
+        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('waiting for the other device to confirm'), null, { timeout: 20_000 });
         const droppedId = await sender.evaluate(() => window.__e2eDroppedId);
         if (!Array.isArray(droppedId) || droppedId.length !== 8) throw new Error('Could not capture the transfer id');
         await receiver.evaluate(({ id, bytes }) => {
@@ -4094,7 +4120,7 @@ async function run() {
           delivered: window.__epheraE2E.deliveredCount || 0,
           rows: document.getElementById('transfers').textContent,
         }));
-        if (afterForgery.delivered !== 0 || afterForgery.rows.includes('delivered (saved)')) {
+        if (afterForgery.delivered !== 0 || afterForgery.rows.includes('Delivered')) {
           throw new Error('A forged plaintext receipt was accepted as proof of delivery');
         }
 
@@ -4448,7 +4474,7 @@ async function run() {
         await sendOneFile(sender, name, body);
         await waitStored(5 * MIB);
         await sender.evaluate(() => window.__epheraE2E.dropLink());
-        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+        await Promise.all([waitRowText(sender, 'out', 'Paused at'), waitRowText(receiver, 'in', 'Paused at')]);
 
         const pausedSender = await resumeState(sender);
         const pausedReceiver = await resumeState(receiver);
@@ -4484,7 +4510,7 @@ async function run() {
         console.log(`--- E2E (${label}): it drops again, this time from the other device ---`);
         await waitStored(11 * MIB);
         await receiver.evaluate(() => window.__epheraE2E.dropLink());
-        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+        await Promise.all([waitRowText(sender, 'out', 'Paused at'), waitRowText(receiver, 'in', 'Paused at')]);
         await waitLinkVerified(sender, receiver);
         await sender.waitForFunction(() => (window.__epheraE2E.resumedOutboundCount || 0) === 2, null, { timeout: 20_000 });
         await receiver.waitForFunction(() => (window.__epheraE2E.resumedInboundCount || 0) === 2, null, { timeout: 20_000 });
@@ -4510,10 +4536,10 @@ async function run() {
         if (saved.seeks !== 2) throw new Error(`Expected the file to be repositioned twice, got ${saved.seeks}`);
 
         const done = { sender: await resumeState(sender), receiver: await resumeState(receiver) };
-        if (done.sender.outRows.length !== 1 || !done.sender.outRows[0].includes('delivered (saved)')) {
+        if (done.sender.outRows.length !== 1 || !done.sender.outRows[0].includes('saved it to its folder')) {
           throw new Error(`Sender rows after the resume: ${JSON.stringify(done.sender.outRows)}`);
         }
-        if (done.receiver.inRows.length !== 1 || !done.receiver.inRows[0].includes('received')) {
+        if (done.receiver.inRows.length !== 1 || !done.receiver.inRows[0].includes('Saved to')) {
           throw new Error(`Receiver rows after the resume: ${JSON.stringify(done.receiver.inRows)}`);
         }
         if (done.sender.error || done.receiver.error) throw new Error(`Unexpected error state: ${done.sender.error || done.receiver.error}`);
@@ -4560,14 +4586,14 @@ async function run() {
         await sendOneFile(sender, name, body);
         await waitStored(4 * MIB);
         await loseNetwork(sender);
-        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+        await Promise.all([waitRowText(sender, 'out', 'Paused at'), waitRowText(receiver, 'in', 'Paused at')]);
         await waitLinkVerified(sender, receiver);
         await receiver.waitForFunction(() => (window.__epheraE2E.resumedInboundCount || 0) === 1, null, { timeout: 30_000 });
 
         console.log(`--- E2E (${label}): then the device that joined loses its network ---`);
         await waitStored(9 * MIB);
         await loseNetwork(receiver);
-        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+        await Promise.all([waitRowText(sender, 'out', 'Paused at'), waitRowText(receiver, 'in', 'Paused at')]);
         await waitLinkVerified(sender, receiver);
         await receiver.waitForFunction(() => (window.__epheraE2E.resumedInboundCount || 0) === 2, null, { timeout: 30_000 });
 
@@ -4640,10 +4666,10 @@ async function run() {
         const s = await resumeState(sender);
         const r = await resumeState(receiver);
         if (s.error || r.error) throw new Error(`Unexpected error state: ${s.error || r.error}`);
-        if (s.outRows.length !== files.length || !s.outRows.every((t) => t.includes('delivered (saved)'))) {
+        if (s.outRows.length !== files.length || !s.outRows.every((t) => t.includes('saved it to its folder'))) {
           throw new Error(`Sender rows: ${JSON.stringify(s.outRows.map((t) => t.slice(0, 60)))}`);
         }
-        if (r.inRows.length !== files.length || !r.inRows.every((t) => t.includes('received'))) {
+        if (r.inRows.length !== files.length || !r.inRows.every((t) => t.includes('Saved to'))) {
           throw new Error(`Receiver rows: ${JSON.stringify(r.inRows.map((t) => t.slice(0, 60)))}`);
         }
         const delivered = await sender.evaluate(() => window.__epheraE2E.deliveredCount || 0);
@@ -4682,7 +4708,7 @@ async function run() {
         await sender.evaluate(() => document.getElementById('send-file').click());
         await sender.waitForFunction(() => {
           const rows = Array.from(document.querySelectorAll('#transfers .transfer-out'));
-          return rows.length === 2 && rows.every((r) => r.textContent.includes('sent (awaiting receipt)'));
+          return rows.length === 2 && rows.every((r) => r.textContent.includes('waiting for the other device to confirm'));
         }, null, { timeout: 40_000 });
         const before = await receiver.evaluate(() => ({
           done: window.__epheraE2E.recvDoneCount || 0,
@@ -4712,10 +4738,10 @@ async function run() {
         if (s.error || r.error) throw new Error(`Unexpected error state: ${s.error || r.error}`);
         if (r.refused !== 0) throw new Error('A continuation was refused although the first attempt completed the file');
         if (s.resumedOut !== 2) throw new Error(`Expected both files to be continued, got ${s.resumedOut}`);
-        if (s.outRows.length !== 2 || !s.outRows.every((t) => t.includes('delivered (saved)'))) {
+        if (s.outRows.length !== 2 || !s.outRows.every((t) => t.includes('saved it to its folder'))) {
           throw new Error(`Sender rows: ${JSON.stringify(s.outRows.map((t) => t.slice(0, 70)))}`);
         }
-        if (r.inRows.length !== 2 || !r.inRows.every((t) => t.includes('received'))) {
+        if (r.inRows.length !== 2 || !r.inRows.every((t) => t.includes('Saved to'))) {
           throw new Error(`Receiver rows: ${JSON.stringify(r.inRows.map((t) => t.slice(0, 70)))}`);
         }
         const counts = await Promise.all([
@@ -4763,10 +4789,10 @@ async function run() {
 
     async function runOverallProgressScenario() {
       const label = 'overall-progress';
-      // One line for the whole batch on both devices. It counts up while twelve files go
-      // across, says "Paused" while the connection is being restored, ends on the number
-      // of files that arrived, and names the ones that did not. One file alone gets no
-      // such line: its own row says it all.
+      // One line for everything that is moving, at the top of the page on both devices. It
+      // is there for a single file, counts up while twelve files go across, says "Paused"
+      // while the connection is being restored, ends on the number of files that arrived,
+      // and names the ones that did not.
       const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&recvDelayMs=60' });
       const files = [];
       for (let i = 0; i < 12; i++) {
@@ -4784,19 +4810,95 @@ async function run() {
         await receiver.evaluate(() => document.getElementById('pick-receive-folder').click());
         await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
 
-        console.log(`--- E2E (${label}): one file gets no line of its own ---`);
-        await sendOneFile(sender, 'alone.bin', crypto.randomBytes(200 * 1024));
+        console.log(`--- E2E (${label}): one file has the line too, on the first screen ---`);
+        // Two flow windows, to a receiver this slow: for some seconds it is still being
+        // handed over, then for some more it has all gone out and is not confirmed yet.
+        const ALONE = /^1 file · (\d+)% · (.+) of (.+)$/;
+        await sender.setInputFiles('#file-input', [
+          { name: 'alone.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(6 * MIB) },
+        ]);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        await waitRowText(sender, 'out', 'alone.bin');
+        const flying = await sender.evaluate(() => ({
+          title: window.__epheraE2E.guideTitle,
+          handedOver: window.__epheraE2E.sentDoneCount || 0,
+          delivered: window.__epheraE2E.deliveredSavedCount || 0,
+        }));
+        if (flying.handedOver !== 0 || flying.delivered !== 0) throw new Error('The single file had gone out before it could be watched');
+        // The sending page used to keep the title it had before Send was pressed.
+        if (flying.title !== 'Transferring…') {
+          throw new Error(`While its only file was being sent, the sending page said "${flying.title}"`);
+        }
+        let s = await overallState(sender);
+        if (!s.out.shown || s.out.label !== 'Sending' || !ALONE.test(s.out.text) || s.in.shown) {
+          throw new Error(`Sender line for a single file: ${describe(s)}`);
+        }
+        await receiver.waitForFunction(() => {
+          const o = window.__epheraE2E.overallIn;
+          return !!o && o.visible && o.label === 'Receiving' && /^1 file · /.test(o.text);
+        }, null, { timeout: 10_000 });
+        for (const [who, page] of [['sender', sender], ['receiver', receiver]]) {
+          const where = await page.evaluate(() => {
+            const box = document.getElementById('transfers-overall');
+            const rect = box.getBoundingClientRect();
+            return {
+              inGuide: !!box.closest('#guide'),
+              bottom: Math.round(rect.bottom + window.scrollY),
+              screen: window.innerHeight,
+            };
+          });
+          if (!where.inGuide || where.bottom > where.screen) {
+            throw new Error(`${who}: the line is not on the first screen: ${JSON.stringify(where)}`);
+          }
+        }
+        // All of the file went out at once, and the receipt comes when the receiver has
+        // stored it. In between the sender's figure moves: it keeps counting what the
+        // receiver acknowledges.
+        await sender.waitForFunction(() => (window.__epheraE2E.sentDoneCount || 0) >= 1, null, { timeout: 10_000 });
+        // The line is repainted at most every 100 ms: let what was acknowledged while the
+        // file was still going out reach the page before taking the figure to beat.
+        await sender.waitForTimeout(400);
+        const handedOver = await sender.evaluate(() => ({
+          percent: window.__epheraE2E.overallOut.percent,
+          delivered: window.__epheraE2E.deliveredSavedCount || 0,
+          title: window.__epheraE2E.guideTitle,
+          screenLock: window.__epheraE2E.wakeLockWanted,
+          row: Array.from(document.querySelectorAll('#transfers .transfer-out')).map((el) => el.textContent).join(' | '),
+        }));
+        if (handedOver.delivered !== 0) throw new Error('The single file was confirmed before it could be watched');
+        // Handed over is not delivered: the page still says so, and keeps the screen on.
+        if (!handedOver.row.includes('waiting for the other device to confirm')) {
+          throw new Error(`Row of a file that has gone out and is not confirmed: ${handedOver.row}`);
+        }
+        if (handedOver.title !== 'Transferring…') {
+          throw new Error(`With its only file sent and not confirmed, the sending page said "${handedOver.title}"`);
+        }
+        if (handedOver.screenLock !== true) throw new Error('The screen lock was let go before the file was confirmed');
+        await sender.waitForFunction((before) => {
+          const st = window.__epheraE2E;
+          return (st.deliveredSavedCount || 0) === 0 && st.overallOut.percent > before;
+        }, handedOver.percent, { timeout: 15_000 });
+
         await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 1, null, { timeout: 20_000 });
-        for (const page of [sender, receiver]) {
-          const state = await overallState(page);
-          if (state.out.shown || state.in.shown) throw new Error(`A single file got an overall line: ${describe(state)}`);
+        await receiver.waitForFunction(() => {
+          const o = window.__epheraE2E.overallIn;
+          return !!o && o.label === 'Received';
+        }, null, { timeout: 10_000 });
+        s = await overallState(sender);
+        let r = await overallState(receiver);
+        if (s.out.label !== 'Sent' || !/^1 file · [\d.]+ MB$/.test(s.out.text) || s.out.tone !== 'done' || s.out.now !== 100) {
+          throw new Error(`Sender line when its only file was delivered: ${JSON.stringify(s.out)}`);
+        }
+        if (r.in.label !== 'Received' || r.in.text !== s.out.text || r.in.tone !== 'done') {
+          throw new Error(`Receiver line when its only file arrived: ${JSON.stringify(r.in)} (sender: ${s.out.text})`);
         }
 
         console.log(`--- E2E (${label}): twelve files: the sender knows the total at once, the receiver is told ---`);
         await sender.setInputFiles('#file-input', files);
         await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
         await sender.evaluate(() => document.getElementById('send-file').click());
-        let s = await overallState(sender);
+        s = await overallState(sender);
         let m = LIVE.exec(s.out.text);
         if (!s.out.shown || s.out.label !== 'Sending' || !m || m[1] !== '0' || m[2] !== '12') {
           throw new Error(`Sender line right after Send: ${describe(s)}`);
@@ -4817,7 +4919,7 @@ async function run() {
         console.log(`--- E2E (${label}): both lines count up ---`);
         await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) >= 3, null, { timeout: 40_000 });
         s = await overallState(sender);
-        let r = await overallState(receiver);
+        r = await overallState(receiver);
         const midway = {};
         for (const [who, side, word] of [['sender', s.out, 'Sending'], ['receiver', r.in, 'Receiving']]) {
           m = LIVE.exec(side.text);
@@ -4941,7 +5043,7 @@ async function run() {
         try { await hostCtx.close(); } catch {}
         try { await guestCtx.close(); } catch {}
       }
-      console.log(`--- E2E (${label}) PASS: one line spoke for the whole batch on both devices, through a drop, a stopped file and files going both ways ---`);
+      console.log(`--- E2E (${label}) PASS: one line at the top spoke for one file and for a batch on both devices, through a drop, a stopped file and files going both ways ---`);
     }
 
     async function runResumeDownloadModeScenario() {
@@ -4968,7 +5070,7 @@ async function run() {
         await sendOneFile(sender, name, body);
         await receiver.waitForFunction((t) => (window.__epheraE2E.recvBytes || 0) >= t, 4 * MIB, { timeout: 40_000 });
         await receiver.evaluate(() => window.__epheraE2E.dropLink());
-        await Promise.all([waitRowText(sender, 'out', 'paused at'), waitRowText(receiver, 'in', 'paused at')]);
+        await Promise.all([waitRowText(sender, 'out', 'Paused at'), waitRowText(receiver, 'in', 'Paused at')]);
         if (downloads.length !== 0) throw new Error('A download was offered for an unfinished file');
 
         console.log(`--- E2E (${label}): it continues and the download is byte-identical ---`);
@@ -5044,7 +5146,7 @@ async function run() {
         console.log(`--- E2E (${label}): the sender is told it cannot continue, and nothing partial is kept ---`);
         await waitLinkVerified(sender, receiver);
         await receiver.waitForFunction(() => (window.__epheraE2E.resumeRefusedCount || 0) === 1, null, { timeout: 20_000 });
-        await waitRowText(sender, 'out', 'could not continue', 10_000);
+        await waitRowText(sender, 'out', 'Could not continue', 10_000);
         const refused = { sender: await resumeState(sender), receiver: await resumeState(receiver) };
         if (refused.sender.outOffset < 1 * MIB) throw new Error(`The sender did not try to continue (offset ${refused.sender.outOffset})`);
         if (!refused.sender.outRows.some((t) => t.includes('Send the file again'))) throw new Error('The sender was not told to send the file again');
@@ -5123,7 +5225,7 @@ async function run() {
 
         console.log(`--- E2E (${label}): the receiving device vanishes without a word ---`);
         await vanish(receiver, guestCtx);
-        await waitRowText(sender, 'out', 'paused at');
+        await waitRowText(sender, 'out', 'Paused at');
 
         console.log(`--- E2E (${label}): a device with the room link but the wrong passphrase joins ---`);
         await imposter.goto(
@@ -5144,7 +5246,7 @@ async function run() {
           verified: !!window.__epheraE2E.passphraseVerified,
         }));
         if (host.resumedOut !== 0) throw new Error('A paused transfer was continued to a device that did not prove the passphrase');
-        if (!host.outRows.some((t) => t.includes('paused at'))) throw new Error(`The paused transfer did not stay paused: ${JSON.stringify(host.outRows)}`);
+        if (!host.outRows.some((t) => t.includes('Paused at'))) throw new Error(`The paused transfer did not stay paused: ${JSON.stringify(host.outRows)}`);
         if (other.verified || other.recvTotalBytes !== 0 || other.rows !== 0) throw new Error(`The other device received something: ${JSON.stringify(other)}`);
       } finally {
         try { await hostCtx.close(); } catch {}
@@ -5183,7 +5285,7 @@ async function run() {
 
         console.log(`--- E2E (${label}): the receiving device vanishes and a different one opens the link ---`);
         await vanish(receiver, guestCtx);
-        await waitRowText(sender, 'out', 'paused at');
+        await waitRowText(sender, 'out', 'Paused at');
         await other.goto(joinUrl(''), { waitUntil: 'domcontentloaded' });
         await linkUp(sender, other);
 
@@ -5197,7 +5299,7 @@ async function run() {
         }));
         if (host.resumedOut !== 0) throw new Error('A paused transfer was continued to a different device');
         if (got.recvTotalBytes !== 0 || got.rows !== 0) throw new Error(`The other device was sent something: ${JSON.stringify(got)}`);
-        if (host.outRows.length !== 1 || !host.outRows[0].includes('not sent')) throw new Error(`Unexpected sender rows: ${JSON.stringify(host.outRows)}`);
+        if (host.outRows.length !== 1 || !host.outRows[0].includes('Not sent')) throw new Error(`Unexpected sender rows: ${JSON.stringify(host.outRows)}`);
         const noticeTitle = await sender.evaluate(() => (document.getElementById('notice').hidden ? '' : document.getElementById('notice-title').textContent));
         if (!noticeTitle.includes('different device')) throw new Error(`The sender was not told a different device connected (notice: "${noticeTitle}")`);
         if (host.wakeLockWanted) throw new Error('The screen lock was kept for a transfer that will not continue');

@@ -231,6 +231,10 @@ class EpheraSender {
     // sizes of chunks still waiting for an ACK are held (at most one flow window).
     this._unackedChunkBytes = [];
     this.ackedBytes = 0;
+    // Stage 28: after a transfer that went out completely, the sizes of the chunks the
+    // receiver had not acknowledged yet, and how many it had. A caller that keeps
+    // counting ACKs until the receipt arrives takes them from here. Numbers only.
+    this.ackTail = null;
     // Set when the transport closed under this transfer (not a cancel or a refusal).
     this.linkLost = false;
 
@@ -276,6 +280,7 @@ class EpheraSender {
     this._ackedChunks = 0;
     this._unackedChunkBytes = [];
     this.ackedBytes = 0;
+    this.ackTail = null;
     this.completed = false;
 
     // Serialize metadata once per transfer (small, bounded).
@@ -417,7 +422,13 @@ class EpheraSender {
     this.stream = null;
     this._inputReader = null;
 
-    // Clear protocol state (ackedBytes and linkLost stay readable: see the constructor)
+    // Everything went out: keep what was still unacknowledged (see the constructor).
+    this.ackTail = this.completed
+      ? { ackedChunks: this._ackedChunks, sizes: this._unackedChunkBytes }
+      : null;
+
+    // Clear protocol state (ackedBytes, ackTail and linkLost stay readable: see the
+    // constructor)
     this.transferId = null;
     this.chunkIndex = 0;
     this._ackedChunks = 0;

@@ -665,9 +665,15 @@ body.body-shell-dashboard {
   letter-spacing: -0.025em;
 }
 
+.guide-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
 .guide-detail {
   max-width: 68ch;
-  margin: 8px 0 0;
+  margin: 0;
   color: var(--text-soft);
   font-size: 1.02rem;
 }
@@ -700,6 +706,39 @@ body.body-shell-dashboard {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 14px;
+}
+
+.card-head-side {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Encryption card: once both devices are verified there is nothing left to do in it,
+   and it folds to one line */
+
+.security-body {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+#security-card[data-compact="true"] {
+  padding-block: 12px;
+}
+
+#security-card[data-compact="true"] .security-body,
+#security-card[data-compact="true"] .eyebrow {
+  display: none;
+}
+
+#security-card[data-compact="true"] .card-head {
+  align-items: center;
+}
+
+#security-card[data-compact="true"] .card-title {
+  font-size: 1rem;
 }
 
 .chip {
@@ -997,14 +1036,15 @@ details[open] > summary::before {
   color: var(--warn);
 }
 
-/* The whole batch: one line and one bar per direction, above the rows */
+/* Everything that is moving: one line and one bar per direction, under the title,
+   where it is seen without scrolling */
 
 .overall {
   display: grid;
   gap: 12px;
-  margin-bottom: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--line-strong);
+  margin: 4px 0;
+  padding: 14px 16px;
+  border: 1px solid rgba(98, 217, 255, 0.35);
   border-radius: var(--radius-md);
   background: var(--surface-top);
 }
@@ -1015,28 +1055,55 @@ details[open] > summary::before {
   min-width: 0;
 }
 
+/* A narrow screen breaks the line between two figures, never inside one. The dot
+   between them belongs to the figure after it and is clipped when that figure starts a
+   line, so no line ends or begins with a dot. */
+
 .overall-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
   margin: 0;
-  font-size: 0.9rem;
+  font-size: 1rem;
   color: var(--text-soft);
-  overflow-wrap: anywhere;
 }
 
 .overall-label {
-  margin-right: 6px;
   color: var(--text);
 }
 
 .overall-text {
+  display: block;
+  flex: 1 1 22ch;
+  min-width: 0;
+  overflow: hidden;
   font-variant-numeric: tabular-nums;
+}
+
+.overall-parts {
+  display: flex;
+  flex-wrap: wrap;
+  margin-left: -2ch;
 }
 
 .overall-part {
   white-space: nowrap;
 }
 
+.overall-part:first-child {
+  padding-left: 2ch;
+}
+
+.overall-sep {
+  display: inline-block;
+  width: 2ch;
+  text-align: center;
+  white-space: pre;
+}
+
 .overall-bar {
-  height: 8px;
+  height: 10px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   overflow: hidden;

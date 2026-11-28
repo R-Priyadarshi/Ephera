@@ -233,7 +233,8 @@ function inboundRunState(snapshot, { linkDown = false } = {}) {
 }
 
 /**
- * The one line shown for a run. Hidden for a single file: its own row says it all.
+ * The one line shown for a run, from its first file on. It sits at the top of the page,
+ * away from the rows, so a single file has it too.
  *
  * `settled`: nothing is moving and nothing more is expected.
  * `linkDown`: the connection is being restored.
@@ -248,13 +249,26 @@ function describeRun(snapshot, {
   formatBytes = (n) => `${n} B`,
 } = {}) {
   const out = direction !== 'in';
-  if (!snapshot || snapshot.files < 2) {
+  if (!snapshot || snapshot.files < 1) {
     return { visible: false, label: '', parts: [], text: '', percent: 0, tone: 'live' };
   }
 
+  const one = snapshot.files === 1;
   const missing = Math.max(0, snapshot.files - snapshot.ok);
   const missingText = out ? 'not delivered' : 'not received';
-  const parts = [`${snapshot.ok} of ${snapshot.files} files`];
+  const parts = [one ? '1 file' : `${snapshot.ok} of ${snapshot.files} files`];
+
+  // One file that did not arrive: "Sent 1 file" would say the opposite.
+  if (settled && one && missing > 0) {
+    return {
+      visible: true,
+      label: out ? 'Not delivered' : 'Not received',
+      parts,
+      text: parts.join(' · '),
+      percent: snapshot.percent,
+      tone: 'attention',
+    };
+  }
 
   if (settled) {
     if (snapshot.okBytes > 0) parts.push(formatBytes(snapshot.okBytes));
@@ -274,7 +288,7 @@ function describeRun(snapshot, {
   if (snapshot.totalBytes > 0) {
     parts.push(`${formatBytes(snapshot.movedBytes)} of ${formatBytes(snapshot.totalBytes)}`);
   }
-  if (snapshot.failed > 0) parts.push(`${snapshot.failed} ${missingText}`);
+  if (snapshot.failed > 0 && !one) parts.push(`${snapshot.failed} ${missingText}`);
   return {
     visible: true,
     label: paused ? 'Paused' : (out ? 'Sending' : 'Receiving'),

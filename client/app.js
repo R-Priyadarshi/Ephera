@@ -56,6 +56,7 @@ import {
 } from './resume.js';
 import { TransferWakeLock } from './wake-lock.js';
 import { RunTally, readRunFields, inboundRunState, describeRun } from './tally.js';
+import { findSelectedCandidatePair, readConnectionRoute } from './route.js';
 import { sanitizeRoomJoinKey, parseInvitePackageText } from './invite-package.js';
 import { buildInviteQrPayload } from './invite-qr.js';
 import {
@@ -590,6 +591,8 @@ const invitePassphraseNoteEl = document.getElementById('invite-passphrase-note')
 const securityCardEl = document.getElementById('security-card');
 const securityChipEl = document.getElementById('security-chip');
 const securityCopyEl = document.getElementById('security-copy');
+const securityToggleEl = document.getElementById('security-toggle');
+const footerRelayEl = document.getElementById('footer-relay');
 const togglePassphraseBtn = document.getElementById('toggle-passphrase');
 const readyDownloadBtn = document.getElementById('ready-download');
 const readyDownloadCopyEl = document.getElementById('ready-download-copy');
@@ -642,6 +645,14 @@ let cryptoCheckTimer = null;
 let sessionFinishedTransfers = 0;
 let liveTransferCount = 0;
 let securityPromptShown = false;
+// The encryption card folds to one line once both devices are verified; true while the
+// person has opened it again.
+let securityExpanded = false;
+// How the two devices reach each other: 'direct', 'relay' (through a TURN server) or ''
+// while it is not known. Read from the connection's own statistics (client/route.js).
+let connectionRoute = '';
+let routeProbeTimer = null;
+let routeProbeToken = 0;
 
 let iceServersOverride = null;
 let runtimeIceServers = null;
@@ -731,7 +742,7 @@ let inboundRunGraceTimer = null;
 let inboundRunGraceOver = false;
 
 function syncTransferWakeLock() {
-  const busy = liveTransferCount > 0 || outboundResumables.size > 0 || inboundPartials.size > 0;
+  const busy = hasLiveTransfers() || outboundResumables.size > 0 || inboundPartials.size > 0;
   transferWakeLock.setActive(busy);
   if (E2E_STATE) {
     E2E_STATE.wakeLockWanted = busy;
@@ -1328,13 +1339,22 @@ function paintOverallRow(els, view) {
   if (els.text && els.text.dataset.shown !== view.text) {
     els.text.dataset.shown = view.text;
     els.text.textContent = '';
+    // The dot between two figures is part of the figure after it (see app.css).
+    const list = document.createElement('span');
+    list.className = 'overall-parts';
     view.parts.forEach((part, i) => {
-      if (i > 0) els.text.appendChild(document.createTextNode(' · '));
       const piece = document.createElement('span');
       piece.className = 'overall-part';
-      piece.textContent = part;
-      els.text.appendChild(piece);
+      if (i > 0) {
+        const dot = document.createElement('span');
+        dot.className = 'overall-sep';
+        dot.textContent = ' · ';
+        piece.appendChild(dot);
+      }
+      piece.appendChild(document.createTextNode(part));
+      list.appendChild(piece);
     });
+    els.text.appendChild(list);
   }
   if (els.bar) {
     els.bar.setAttribute('aria-valuenow', String(view.percent));
@@ -2203,6 +2223,7 @@ async function collectDiagnosticsSnapshot(forTransport) {
       iceRelayOnly: !!iceRelayOnly,
       iceServersCount: Array.isArray(getIceServers()) ? getIceServers().length : 0,
       turnRelayConfigured: hasTurnIceServer(getIceServers()),
+      route: connectionRoute || 'unknown',
     },
   };
 
@@ -2248,33 +2269,7 @@ async function collectDiagnosticsSnapshot(forTransport) {
 
   let selectedPair = null;
   try {
-    for (const v of byId.values()) {
-      if (v && v.type === 'transport' && v.selectedCandidatePairId) {
-        const pair = byId.get(v.selectedCandidatePairId);
-        if (pair && pair.type === 'candidate-pair') {
-          selectedPair = pair;
-          break;
-        }
-      }
-    }
-
-    if (!selectedPair) {
-      for (const v of byId.values()) {
-        if (v && v.type === 'candidate-pair' && v.selected === true) {
-          selectedPair = v;
-          break;
-        }
-      }
-    }
-
-    if (!selectedPair) {
-      for (const v of byId.values()) {
-        if (v && v.type === 'candidate-pair' && v.nominated === true && v.state === 'succeeded') {
-          selectedPair = v;
-          break;
-        }
-      }
-    }
+    selectedPair = findSelectedCandidatePair(byId);
   } catch {}
 
   if (selectedPair) {
@@ -2441,7 +2436,8 @@ function getSendGateState({ ignoreFiles = false } = {}) {
     return { enabled: false, reason: 'Checking that both devices have the same passphrase', localMode, modeOk, passOk, fileCount };
   }
   if (!ignoreFiles && fileCount < 1) {
-    return { enabled: false, reason: 'Choose at least one file to send', localMode, modeOk, passOk, fileCount };
+    // Nothing is in the way: there is simply nothing chosen yet.
+    return { enabled: false, idle: true, reason: 'Choose at least one file to send', localMode, modeOk, passOk, fileCount };
   }
 
   return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
@@ -2453,7 +2449,8 @@ function setSendGateReason(gate) {
   const text = gate && gate.reason ? gate.reason : '';
   sendGateReasonEl.textContent = enabled ? 'Ready to send' : text;
   sendGateReasonEl.classList.toggle('send-gate-reason-ok', enabled);
-  sendGateReasonEl.classList.toggle('send-gate-reason-warn', !enabled);
+  // The warning colour is for something that blocks sending, not for an empty selection.
+  sendGateReasonEl.classList.toggle('send-gate-reason-warn', !enabled && !(gate && gate.idle));
 }
 
 function setStateChip(el, text, ok) {
@@ -2962,8 +2959,77 @@ function describeRoomFailure(message, { creating = false } = {}) {
   };
 }
 
+// A file that has gone out is still on its way until the other device has confirmed it
+// (or the wait for its confirmation is over).
+function hasUnconfirmedOutbound() {
+  for (const entry of outboundTransfers.values()) {
+    if (entry && !entry.delivered) return true;
+  }
+  return false;
+}
+
 function hasLiveTransfers() {
-  return liveTransferCount > 0;
+  return liveTransferCount > 0 || hasUnconfirmedOutbound();
+}
+
+/* ---------- Direct or through a relay (client/route.js) ---------- */
+
+// The pair ICE settles on can change in the first seconds, and later when a network does:
+// read when the connection opens, 1.5 and 5 seconds after that, then every 15 seconds.
+const ROUTE_PROBE_DELAYS_MS = [1500, 3500];
+const ROUTE_RECHECK_MS = 15000;
+
+async function probeConnectionRoute() {
+  const probed = transport;
+  const token = routeProbeToken;
+  const pc = probed && probed.pc ? probed.pc : null;
+  if (!pc || typeof pc.getStats !== 'function') return;
+
+  let route = '';
+  try {
+    const report = await pc.getStats();
+    const byId = new Map();
+    report.forEach((v) => {
+      if (v && typeof v.id === 'string') byId.set(v.id, v);
+    });
+    route = readConnectionRoute(byId);
+  } catch {
+    return;
+  }
+
+  // The connection this was read from is gone.
+  if (token !== routeProbeToken || probed !== transport || !transportOpen) return;
+  if (route === connectionRoute) return;
+  connectionRoute = route;
+  if (E2E_STATE) E2E_STATE.route = route;
+  if (route) addActivity('conn', route === 'relay' ? 'Route: through a relay' : 'Route: direct');
+  renderExperience();
+}
+
+function startRouteProbe() {
+  stopRouteProbe();
+  const token = routeProbeToken;
+  let step = 0;
+  const tick = () => {
+    routeProbeTimer = null;
+    if (token !== routeProbeToken || !transportOpen) return;
+    probeConnectionRoute().catch(() => {});
+    const delay = step < ROUTE_PROBE_DELAYS_MS.length ? ROUTE_PROBE_DELAYS_MS[step] : ROUTE_RECHECK_MS;
+    step += 1;
+    routeProbeTimer = setTimeout(tick, delay);
+  };
+  tick();
+}
+
+// The connection is gone, and what was known about its route with it.
+function stopRouteProbe() {
+  routeProbeToken += 1;
+  if (routeProbeTimer) {
+    clearTimeout(routeProbeTimer);
+    routeProbeTimer = null;
+  }
+  connectionRoute = '';
+  if (E2E_STATE) E2E_STATE.route = '';
 }
 
 function peerUsesPassphrase() {
@@ -3139,6 +3205,8 @@ function renderExperience(gate) {
   // Guide
   if (guideTitleEl && guideTitleEl.textContent !== guide.title) guideTitleEl.textContent = guide.title;
   if (guideDetailEl && guideDetailEl.textContent !== guide.detail) guideDetailEl.textContent = guide.detail;
+  // What a relay is gets a sentence only where one can be used.
+  if (footerRelayEl) footerRelayEl.hidden = !hasTurnIceServer(getIceServers());
 
   // Stepper
   const steps = [
@@ -3171,7 +3239,10 @@ function renderExperience(gate) {
     pillMeta = security.key === 'needed' ? 'Passphrase needed' : 'Checking security…';
   } else if (transportOpen) {
     pillState = security.key === 'verified' ? 'secure' : 'open';
-    pillLabel = 'Connected directly';
+    // Said only when it is known: a relayed session is not a direct one.
+    pillLabel = connectionRoute === 'relay'
+      ? 'Connected through a relay'
+      : (connectionRoute === 'direct' ? 'Connected directly' : 'Connected');
     pillMeta = security.key === 'verified' ? 'Encrypted with your passphrase' : 'No passphrase set';
   }
   if (connPillEl) connPillEl.dataset.state = pillState;
@@ -3210,6 +3281,19 @@ function renderExperience(gate) {
       } catch {}
     }
     if (security.key !== 'needed') securityPromptShown = false;
+
+    // Verified: nothing is left to do in this card, so it folds to one line until the
+    // person opens it. In every other state it is open.
+    const foldable = security.key === 'verified';
+    if (!foldable) securityExpanded = false;
+    const folded = foldable && !securityExpanded;
+    if (folded) securityCardEl.dataset.compact = 'true';
+    else delete securityCardEl.dataset.compact;
+    if (securityToggleEl) {
+      securityToggleEl.hidden = !foldable;
+      securityToggleEl.textContent = folded ? 'Details' : 'Hide';
+      securityToggleEl.setAttribute('aria-expanded', String(!folded));
+    }
   }
   if (securityCopyEl) {
     let copy = 'Files are encrypted on this device with this passphrase before they leave it. Both devices need the same one.';
@@ -3251,6 +3335,13 @@ function renderExperience(gate) {
     E2E_STATE.guideTitle = guide.title;
     E2E_STATE.securityState = security.key;
   }
+}
+
+if (securityToggleEl) {
+  securityToggleEl.addEventListener('click', () => {
+    securityExpanded = !securityExpanded;
+    renderExperience();
+  });
 }
 
 function resetRoomAuthority() {
@@ -3401,6 +3492,17 @@ function buildReceiveDestinationPath(fileName = '') {
   }
   if (!safeFileName) return 'discard mode';
   return `discarded (${safeFileName})`;
+}
+
+const RECEIVE_DOWNLOAD_TEXT = 'Held in this tab’s memory until complete, then offered as a download.';
+const RECEIVE_TEST_TEXT = 'Test mode: the file is checked and not kept.';
+
+// Where an arriving file is going, as a sentence for its row, before its name is known.
+function describeReceiveDestination() {
+  const state = getReceiveDestinationState();
+  if (state.mode === 'saved') return `Saving to ${buildReceiveDestinationPath()}`;
+  if (state.mode === 'download') return RECEIVE_DOWNLOAD_TEXT;
+  return RECEIVE_TEST_TEXT;
 }
 
 function syncReceiveDestinationUI() {
@@ -3575,7 +3677,7 @@ function addTransferRow({ direction, title }) {
 
   const status = document.createElement('span');
   status.className = 'transfer-status';
-  status.textContent = 'pending';
+  status.textContent = 'Waiting';
 
   const bytes = document.createElement('span');
   bytes.className = 'transfer-bytes';
@@ -5205,6 +5307,23 @@ function onTransportControlFrame(data) {
           confirmedBytes: flowEntry.resumeInfo.resumeFrom + (Number(flowEntry.sender.ackedBytes) || 0),
         });
       }
+    } else if (flowEntry && flowEntry.ackTail && flowEntry.ledgerTransfer && flowEntry.resumeInfo) {
+      // Everything has been handed over and the receipt is still to come. An ACK now
+      // opens no window; it says how much more of the file the receiver has. Counted
+      // for the overall line only, and never beyond what was sent.
+      const tail = flowEntry.ackTail;
+      const acked = decodeAckedChunks(frame);
+      let moved = 0;
+      while (Number.isInteger(acked) && tail.ackedChunks < acked && tail.sizes.length > 0) {
+        moved += Number(tail.sizes.shift()) || 0;
+        tail.ackedChunks += 1;
+      }
+      if (moved > 0) {
+        tail.ackedBytes += moved;
+        updateTransferLedgerTransfer(flowEntry.ledgerTransfer, {
+          confirmedBytes: flowEntry.resumeInfo.resumeFrom + tail.ackedBytes,
+        });
+      }
     }
     return;
   }
@@ -5238,7 +5357,7 @@ async function handleOutboundControlFrame(frame, type) {
       entry.receiptTimer = null;
     }
 
-    try { if (entry.row) entry.row.setStatus('aborted by peer'); } catch {}
+    try { if (entry.row) entry.row.setStatus('Stopped by the other device'); } catch {}
     try {
       if (entry.sender) {
         entry.sender.cancel('Receiver cancelled transfer', { notifyPeer: false });
@@ -5257,6 +5376,7 @@ async function handleOutboundControlFrame(frame, type) {
     addActivity('warn', `Outbound ${key.slice(0, 8)} aborted by peer`);
 
     outboundTransfers.delete(key);
+    renderStateStrip();
     return;
   }
 
@@ -5322,7 +5442,7 @@ async function handleOutboundControlFrame(frame, type) {
   if (status === 'ok' && sentTotal !== null && confirmedBytes !== sentTotal) {
     try {
       if (entry.row) {
-        entry.row.setStatus('not confirmed (size differs)');
+        entry.row.setStatus('Not confirmed · sizes differ');
         entry.row.setProgress(-1);
         entry.row.setOutcome(
           `The other device reported ${formatBytes(Math.max(0, confirmedBytes))}, but ${formatBytes(sentTotal)} was sent. Treat this file as not delivered and send it again.`,
@@ -5339,25 +5459,18 @@ async function handleOutboundControlFrame(frame, type) {
     addActivity('warn', `Receipt size mismatch for ${key.slice(0, 8)}: sent ${sentTotal}, confirmed ${confirmedBytes}`);
     if (IS_E2E && E2E_STATE) E2E_STATE.receiptMismatchCount = (E2E_STATE.receiptMismatchCount || 0) + 1;
     outboundTransfers.delete(key);
+    renderStateStrip();
     return;
   }
 
   if (status === 'ok') {
-    const deliveredLabel = sink === 'saved'
-      ? 'delivered (saved)'
-      : (sink === 'download' ? 'delivered (downloaded)' : 'delivered (discarded)');
     const deliveredDetail = sink === 'saved'
       ? 'Delivered and saved by peer'
       : (sink === 'download' ? 'Delivered and handed to the peer’s browser as a download' : 'Delivered and discarded by peer');
     try {
       if (entry.row) {
-        entry.row.setStatus(deliveredLabel);
-        entry.row.setOutcome(
-          sink === 'discarded'
-            ? 'The other device received it in test mode and kept nothing.'
-            : 'The other device confirmed it has the complete file.',
-          { ok: sink !== 'discarded', warn: sink === 'discarded' }
-        );
+        entry.row.setStatus('Delivered');
+        entry.row.setOutcome(DELIVERED_TEXT[sink] || DELIVERED_TEXT.saved, { ok: sink !== 'discarded', warn: sink === 'discarded' });
       }
     } catch {}
     if (entry.ledgerTransfer) {
@@ -5382,7 +5495,7 @@ async function handleOutboundControlFrame(frame, type) {
     const refusal = reason ? describeReceiverRefusal(reason) : null;
     try {
       if (entry.row) {
-        entry.row.setStatus(refusal ? refusal.status : 'receiver aborted');
+        entry.row.setStatus(refusal ? refusal.status : 'Stopped by the other device');
         if (refusal) {
           entry.row.setProgress(-1);
           entry.row.setOutcome(refusal.outcome, { warn: true });
@@ -5399,6 +5512,7 @@ async function handleOutboundControlFrame(frame, type) {
   }
 
   outboundTransfers.delete(key);
+  renderStateStrip();
 }
 
 // How long a connection attempt may stay without an open channel. Network failures are
@@ -5439,6 +5553,7 @@ function createTransport() {
     renderPeerState();
     updateSendButton();
     if (E2E_STATE) E2E_STATE.transportOpen = true;
+    startRouteProbe();
     // First frame on the channel: the passphrase proof below is bound to both nonces.
     sendLinkHello();
     maybeSendPassphraseHandshake('transport open').catch(() => {});
@@ -5608,6 +5723,7 @@ function beginLinkRecovery({ wasOpen = false } = {}) {
 
   resetPeerLink();
   transportOpen = false;
+  stopRouteProbe();
   if (E2E_STATE) {
     E2E_STATE.transportOpen = false;
     if (wasOpen) E2E_STATE.linkRecoveries = (E2E_STATE.linkRecoveries || 0) + 1;
@@ -5929,21 +6045,29 @@ async function triggerIceRestart(reason) {
 
 // What a transfer looks like on the sending device once the receiver has refused or
 // stopped it, by the reason the receiver gave.
+// What the sending device says once the receipt is in, by what the receiver did with the
+// file.
+const DELIVERED_TEXT = {
+  saved: 'The other device confirmed it has the complete file and saved it to its folder.',
+  download: 'The other device confirmed it has the complete file and offered it as a download in its browser.',
+  discarded: 'The other device received it in test mode and kept nothing.',
+};
+
 function describeReceiverRefusal(reason) {
   if (reason === 'too_large') {
     return {
-      status: 'refused by receiver (too large)',
+      status: 'Refused · too large for the other device',
       outcome: 'The other device receives in download mode, which holds files in memory and has a size limit. Ask them to choose “Save to a folder” (Chrome or Edge on a computer) for a file this large.',
     };
   }
   if (reason === 'cannot_resume') {
     return {
-      status: 'could not continue',
+      status: 'Could not continue',
       outcome: 'The other device no longer has the first part of this file, so it could not continue. Send the file again.',
     };
   }
   return {
-    status: 'cancelled by receiver',
+    status: 'Stopped by the other device',
     outcome: 'The other device stopped this transfer. Nothing was kept on their side.',
   };
 }
@@ -5970,6 +6094,8 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
 
   liveTransferCount += 1;
   syncTransferWakeLock();
+  // The title says "Transferring…" from here on, as it does when a file comes in.
+  renderStateStrip();
   addActivity('transfer', resume
     ? `Outbound resume: ${displayName} from ${formatBytes(resumeFrom)} of ${formatBytes(totalBytes)}`
     : `Outbound start: ${displayName} (${formatBytes(file.size || 0)})`);
@@ -6043,7 +6169,7 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
         row.setProgress(pct);
         if (pct !== lastPct) {
           lastPct = pct;
-          row.setStatus(resume ? `sending, resumed (${pct}%)` : `sending (${pct}%)`);
+          row.setStatus(resume ? `Continuing · ${pct}%` : `Sending · ${pct}%`);
         }
       }
 
@@ -6090,10 +6216,10 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
   });
   activeSenders.add(localSender);
 
-  row.setStatus(resume ? 'resuming' : 'sending');
+  row.setStatus(resume ? 'Continuing' : 'Sending');
   row.setCancel(() => {
     cancelled = true;
-    row.setStatus('cancelling');
+    row.setStatus('Stopping');
     addActivity('warn', `Outbound cancel requested: ${displayName}`);
     if (ledgerTransfer) {
       updateTransferLedgerTransfer(ledgerTransfer, {
@@ -6131,6 +6257,7 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
       // Stage 26: enough to continue this file if the link drops before the receipt.
       resumeInfo: { fileId, entry, totalBytes, weight, resumeFrom, peerToken },
       ackedBytesAtFinish: 0,
+      ackTail: null,
     });
     addActivity('transfer', `Outbound transfer id=${transferKey.slice(0, 8)} weight=${Math.max(1, Number(weight) || 1)}`);
   }
@@ -6148,7 +6275,7 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
     row.setSpeed('');
 
     if (cancelled) {
-      row.setStatus('cancelled');
+      row.setStatus('Cancelled');
       addActivity('warn', `Outbound cancelled: ${displayName}`);
       if (ledgerTransfer) {
         updateTransferLedgerTransfer(ledgerTransfer, {
@@ -6168,6 +6295,16 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
       if (entry) {
         // Release sender reference after successful send; keep row only until receipt or timeout.
         entry.ackedBytesAtFinish = Number(localSender.ackedBytes) || 0;
+        // What the receiver had not acknowledged yet, so the overall line keeps moving
+        // until the receipt arrives (sizes only; see the ACK branch).
+        const tail = localSender.ackTail;
+        entry.ackTail = tail && Array.isArray(tail.sizes)
+          ? {
+            ackedChunks: Math.max(0, Math.floor(Number(tail.ackedChunks) || 0)),
+            sizes: tail.sizes.slice(),
+            ackedBytes: entry.ackedBytesAtFinish,
+          }
+          : null;
         entry.sender = null;
         awaitingReceipt = true;
 
@@ -6175,7 +6312,7 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
           const cur = outboundTransfers.get(transferKey);
           if (!cur) return;
           if (!cur.delivered) {
-            try { if (cur.row) cur.row.setStatus('sent (no receipt)'); } catch {}
+            try { if (cur.row) cur.row.setStatus('Sent · the other device did not confirm'); } catch {}
             if (cur.ledgerTransfer) {
               updateTransferLedgerTransfer(cur.ledgerTransfer, {
                 state: 'receipt-timeout',
@@ -6185,11 +6322,12 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
             addActivity('warn', `Receipt timeout for ${transferKey.slice(0, 8)}`);
           }
           outboundTransfers.delete(transferKey);
+          renderStateStrip();
         }, RECEIPT_TIMEOUT_MS);
       }
     }
 
-    row.setStatus(awaitingReceipt ? 'sent (awaiting receipt)' : 'sent');
+    row.setStatus(awaitingReceipt ? 'Sent · waiting for the other device to confirm' : 'Sent');
     if (ledgerTransfer) {
       updateTransferLedgerTransfer(ledgerTransfer, {
         bytes: totalBytes || sentBytes,
@@ -6231,7 +6369,7 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
     if (cancelled || cancellationReason) {
       const state = receiverCancelled ? 'receiver-cancelled' : 'cancelled';
       const refusal = receiverCancelled ? describeReceiverRefusal(localSender.peerAbortReason) : null;
-      const status = refusal ? refusal.status : 'cancelled';
+      const status = refusal ? refusal.status : 'Cancelled';
       row.setStatus(status);
       row.setProgress(-1);
       row.setSpeed('');
@@ -6255,7 +6393,7 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
       return false;
     }
 
-    row.setStatus('aborted');
+    row.setStatus('Failed');
     addActivity('warn', `Outbound aborted: ${displayName} (${err && err.message ? err.message : 'send failed'})`);
     if (ledgerTransfer) {
       updateTransferLedgerTransfer(ledgerTransfer, {
@@ -6311,7 +6449,7 @@ function registerOutboundResumable({ fileId, entry, totalBytes, weight, row = nu
 
   const pct = total > 0 ? Math.floor((rec.offset / total) * 100) : 0;
   if (row) {
-    row.setStatus(`paused at ${pct}% (connection lost)`);
+    row.setStatus(`Paused at ${pct}% · connection lost`);
     row.setBytes(rec.offset);
     if (total > 0) row.setProgress(pct);
     row.setSpeed('');
@@ -6349,7 +6487,7 @@ function settleDroppedResumable(rec, why) {
     if (rec.row) {
       rec.row.setCancel(null);
       rec.row.setProgress(-1);
-      rec.row.setStatus(why === 'cancelled' ? 'cancelled' : 'not sent');
+      rec.row.setStatus(why === 'cancelled' ? 'Cancelled' : 'Not sent');
       rec.row.setOutcome(text, { warn: true });
     }
   } catch {}
@@ -6441,7 +6579,7 @@ function resumeInterruptedNow() {
     }
     if (rec.row) {
       rec.row.setCancel(null);
-      rec.row.setStatus('waiting to continue');
+      rec.row.setStatus('Waiting to continue');
     }
     setTimeout(async () => {
       const slot = await acquireOutboundSlot();
@@ -6517,7 +6655,7 @@ async function sendSelectedFile() {
   }
 
   const files = all;
-  setStatus(`Sending ${files.length} transfer(s)`);
+  setStatus(files.length === 1 ? 'Sending 1 file' : `Sending ${files.length} files`);
 
   const weight = Number(sendWeightInput?.value || 1) || 1;
   const passphrase = getLocalPassphrase();
@@ -6711,7 +6849,7 @@ function keepInboundPartial(partial) {
 
   const pct = partial.totalBytes > 0 ? Math.floor((partial.writtenBytes / partial.totalBytes) * 100) : 0;
   const row = partial.row;
-  row.setStatus(`paused at ${pct}% (connection lost)`);
+  row.setStatus(`Paused at ${pct}% · connection lost`);
   row.setSpeed('');
   row.setOutcome('Kept open in this tab until the other device is back, then it continues from here.', {});
   row.setCancel(() => discardInboundPartial(partial, 'cancelled'), { label: 'Discard' });
@@ -6760,7 +6898,7 @@ async function discardInboundPartial(partial, why) {
   try {
     partial.row.setCancel(null);
     partial.row.setProgress(-1);
-    partial.row.setStatus(why === 'cancelled' ? 'discarded' : 'stopped');
+    partial.row.setStatus(why === 'cancelled' ? 'Discarded' : 'Stopped');
     partial.row.setOutcome(text, { warn: true });
   } catch {}
   updateTransferLedgerTransfer(partial.ledgerTransfer, { state: 'aborted', detail: text });
@@ -6873,8 +7011,8 @@ async function handleIncomingSession(session) {
     totalBytes: 0,
     state: 'receiving',
   });
-  row.setStatus('receiving');
-  row.setOutcome(`destination: ${buildReceiveDestinationPath()}`, {
+  row.setStatus('Receiving');
+  row.setOutcome(describeReceiveDestination(), {
     warn: getReceiveDestinationState().mode === 'discard',
     ok: getReceiveDestinationState().mode === 'saved',
   });
@@ -6882,7 +7020,7 @@ async function handleIncomingSession(session) {
 
   if (!capabilitiesCompatible) {
     const reason = compatibilityReason || 'Protocol incompatible with peer';
-    row.setStatus('aborted (protocol incompatible)');
+    row.setStatus('Failed · the two devices run different versions');
     updateTransferLedgerTransfer(ledgerTransfer, {
       state: 'blocked',
       detail: `Blocked ${id.slice(0, 8)}: ${reason}`,
@@ -6896,7 +7034,7 @@ async function handleIncomingSession(session) {
 
   const stream = session.getStream();
   if (!stream) {
-    row.setStatus('aborted');
+    row.setStatus('Failed');
     updateTransferLedgerTransfer(ledgerTransfer, {
       state: 'aborted',
       detail: `Inbound stream unavailable for ${id.slice(0, 8)}`,
@@ -7066,7 +7204,7 @@ async function handleIncomingSession(session) {
 
   const onInboundCancel = () => {
     cancelled = true;
-    row.setStatus('cancelling');
+    row.setStatus('Stopping');
     addActivity('warn', `Inbound cancel requested: ${id.slice(0, 8)}`);
     updateTransferLedgerTransfer(ledgerTransfer, {
       state: 'cancelling',
@@ -7089,7 +7227,7 @@ async function handleIncomingSession(session) {
   try {
     const passphrase = getLocalPassphrase();
     if (passphrase) {
-      row.setStatus('deriving key');
+      row.setStatus('Preparing');
       aesKey = await deriveInboundKey(passphrase, session.transferId);
     }
 
@@ -7161,7 +7299,7 @@ async function handleIncomingSession(session) {
       if (memorySink) memorySink.truncate(baseOffset);
       targetReady = true;
       const pct = totalExpected > 0 ? Math.floor((baseOffset / totalExpected) * 100) : 0;
-      row.setStatus(`resuming at ${pct}%`);
+      row.setStatus(`Continuing from ${pct}%`);
       row.setOutcome('Continuing after the connection came back.', {});
       updateTransferLedgerTransfer(ledgerTransfer, {
         state: 'receiving',
@@ -7189,8 +7327,8 @@ async function handleIncomingSession(session) {
         const fileHandle = target.fileHandle;
         writable = await fileHandle.createWritable();
         row.setTitle(outputRelativePath);
-        row.setStatus(aesKey ? `decrypting + saving: ${outputRelativePath}` : `saving: ${outputRelativePath}`);
-        row.setOutcome(`destination: ${buildReceiveDestinationPath(outputRelativePath)}`, { ok: true });
+        row.setStatus('Receiving');
+        row.setOutcome(`Saving to ${buildReceiveDestinationPath(outputRelativePath)}`, { ok: true });
         updateTransferLedgerTransfer(ledgerTransfer, {
           title: outputRelativePath,
           state: 'receiving',
@@ -7205,8 +7343,8 @@ async function handleIncomingSession(session) {
         }
         memorySink = new MemoryDownloadSink(downloadBudget);
         row.setTitle(outputRelativePath || outputName);
-        row.setStatus(aesKey ? 'decrypting + receiving' : 'receiving');
-        row.setOutcome('Held in this tab’s memory until complete, then offered as a download.', {});
+        row.setStatus('Receiving');
+        row.setOutcome(RECEIVE_DOWNLOAD_TEXT, {});
         updateTransferLedgerTransfer(ledgerTransfer, {
           title: outputRelativePath || outputName,
           state: 'receiving',
@@ -7216,8 +7354,8 @@ async function handleIncomingSession(session) {
         discard = true;
         sinkMode = 'discard';
         row.setTitle(outputRelativePath || outputName);
-        row.setStatus(aesKey ? `decrypting + discarding: ${outputRelativePath}` : `discarding: ${outputRelativePath}`);
-        row.setOutcome(`destination: ${buildReceiveDestinationPath(outputRelativePath || outputName)}`, { warn: true });
+        row.setStatus('Receiving · test mode');
+        row.setOutcome(RECEIVE_TEST_TEXT, { warn: true });
         updateTransferLedgerTransfer(ledgerTransfer, {
           title: outputRelativePath || outputName,
           state: 'receiving',
@@ -7227,11 +7365,7 @@ async function handleIncomingSession(session) {
       targetReady = true;
     }
 
-    const modeLabel = sinkMode === 'download'
-      ? (aesKey ? 'decrypting + receiving' : 'receiving')
-      : (discard
-        ? (aesKey ? 'decrypting + discarding (no receive folder)' : 'discarding (no receive folder)')
-        : (aesKey ? `decrypting + saving: ${outputRelativePath}` : `saving: ${outputRelativePath}`));
+    const modeNote = sinkMode !== 'download' && discard ? ' · test mode' : '';
 
     while (true) {
       const { done, value } = next;
@@ -7276,7 +7410,7 @@ async function handleIncomingSession(session) {
         row.setProgress(pct);
         if (pct !== lastPct) {
           lastPct = pct;
-          row.setStatus(`${modeLabel} (${pct}%)`);
+          row.setStatus(`Receiving · ${pct}%${modeNote}`);
         }
       }
 
@@ -7319,10 +7453,10 @@ async function handleIncomingSession(session) {
       }
       await removeUnfinishedReceiveFile(createdTarget);
       createdTarget = null;
-      row.setStatus('cancelled');
+      row.setStatus('Stopped');
       row.setProgress(-1);
       row.setSpeed('');
-      row.setOutcome('inbound cancelled before completion', { warn: true });
+      row.setOutcome('Stopped before the file was complete. Nothing partial was kept.', { warn: true });
       addActivity('warn', `Inbound cancelled: ${id.slice(0, 8)}`);
       updateTransferLedgerTransfer(ledgerTransfer, {
         bytes: baseOffset + bytes,
@@ -7351,15 +7485,14 @@ async function handleIncomingSession(session) {
       const offered = offerHeldDownload(row, held, downloadName);
       if (!offered) throw new Error('Could not hand the file to the browser');
       outcomeText = `downloaded -> ${downloadName}`;
-      row.setStatus(aesKey ? 'received (decrypted, download started)' : 'received (download started)');
+      // Received in full; whether the browser has saved it is for the line below to say.
+      row.setStatus('Received');
       row.setOutcome(
         'The download has started. If your browser asked for permission or blocked it, press Save again. The file stays in this tab’s memory until you press Remove or leave the room.',
         { ok: true }
       );
-    } else if (aesKey) {
-      row.setStatus(discard ? 'received (decrypted, discarded)' : 'received (decrypted, saved)');
     } else {
-      row.setStatus(discard ? 'received (discarded)' : 'received (saved)');
+      row.setStatus(discard ? 'Checked · test mode' : 'Saved');
     }
     updateTransferLedgerTransfer(ledgerTransfer, {
       bytes: baseOffset + bytes,
@@ -7368,7 +7501,14 @@ async function handleIncomingSession(session) {
       detail: outcomeText,
       outcome: outcomeText,
     });
-    if (sinkMode !== 'download') row.setOutcome(outcomeText, { ok: !discard, warn: discard });
+    if (sinkMode !== 'download') {
+      row.setOutcome(
+        discard
+          ? 'Checked and not kept: this device receives in test mode.'
+          : `Saved to ${buildReceiveDestinationPath(finalLabel)}`,
+        { ok: !discard, warn: discard }
+      );
+    }
     addActivity('transfer', `Inbound complete: ${finalLabel} (${formatBytes(baseOffset + bytes)}) [${outcomeText}]`);
     if (totalExpected && totalExpected > 0) row.setProgress(100);
     row.setSpeed('');
@@ -7438,7 +7578,7 @@ async function handleIncomingSession(session) {
     row.setSpeed('');
     if (overLimit) {
       const limitText = formatBytes(downloadBudget.limitBytes);
-      row.setStatus('too large for download mode');
+      row.setStatus('Too large for download mode');
       row.setOutcome(
         `Download mode can hold ${limitText} at a time in this tab’s memory, and this file does not fit. Choose “Save to a folder” (Chrome or Edge on a computer), or remove finished downloads, then ask for the file again.`,
         { warn: true }
@@ -7455,15 +7595,18 @@ async function handleIncomingSession(session) {
         await sendReceiptOnce({ status: 'abort', reason: 'too_large' });
       } catch {}
     } else if (refused) {
-      row.setStatus('could not continue');
+      row.setStatus('Could not continue');
       row.setOutcome('The other device tried to continue a file this device does not have the first part of. Ask them to send it again.', { warn: true });
       // Queued before the abort below, so the sender learns why.
       try {
         await sendReceiptOnce({ status: 'abort', reason: 'cannot_resume' });
       } catch {}
     } else {
-      row.setStatus(cancelled ? 'cancelled' : 'aborted');
-      row.setOutcome(cancelled ? 'inbound cancelled' : 'inbound aborted', { warn: true });
+      row.setStatus(cancelled ? 'Stopped' : 'Failed');
+      row.setOutcome(
+        cancelled ? 'Stopped before the file was complete.' : 'The transfer failed before the file was complete.',
+        { warn: true }
+      );
     }
     try {
       if (writable) await writable.abort();
@@ -7509,6 +7652,7 @@ function cleanup() {
   resetOutboundQueue();
   if (E2E_STATE) E2E_STATE.linkBound = false;
   transportOpen = false;
+  stopRouteProbe();
   peerReady = false;
   peerCapabilities = null;
   capabilitiesCompatible = false;

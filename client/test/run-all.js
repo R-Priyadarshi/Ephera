@@ -20,6 +20,7 @@ import { runLinkBindingTest } from './link-binding.test.js';
 import { runResumeTest } from './resume.test.js';
 import { runWakeLockTest } from './wake-lock.test.js';
 import { runTallyTest } from './tally.test.js';
+import { runRouteTest } from './route.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -46,6 +47,7 @@ async function main() {
   await runResumeTest();
   await runWakeLockTest();
   await runTallyTest();
+  await runRouteTest();
 }
 
 main().catch((err) => {
