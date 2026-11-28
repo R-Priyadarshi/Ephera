@@ -96,8 +96,31 @@ it "has to be sent again from the start". The line on very large files says that
 receiving device that needs Chrome or Edge on a computer, and that the in-memory limit is
 shown when you choose how to receive.
 
+### How it compares
+
+Added after the first deploy of this stage, the same evening. A part between "Privacy" and
+"Send your first file" compares Ephera with Bluetooth, with AirDrop and Quick Share, and with
+upload links, on seven questions answered Yes, No or Partly: any distance, phones and
+computers of any brand, fast for big files, no account, no copy on a server, without
+internet, and whether the other person can download later. Ephera answers No to the last two.
+A note under the table explains each Partly, and a box after it says when something else is
+the better choice: no internet, a file to fetch later, two Apple devices side by side.
+
+- Every cell is a fact about the other products that anyone can check. Browser tools like
+  Ephera were left out: they differ too much from one to the next to be described fairly in
+  one column.
+- It is a table, named by its heading. On a phone each question takes a line of its own above
+  its four answers, so that the four columns fit down to 320 px; the column names wrap between
+  words, never inside one. The table keeps its roles for screen readers that drop table
+  semantics when the layout changes.
+- The landing page is 4,973 px tall on a laptop and 8,296 px on a phone (3,940 and 6,810
+  before it). It adds 0.6 KB to the compressed page and 0.6 KB to the compressed stylesheet;
+  the figures in the table above were measured before it was added.
+
 ## Canonical Components
 
+- `client/premium-dashboard/src/components/CompareSection.jsx` and the `.compare-*` rules in
+  `src/index.css`
 - `client/premium-dashboard/scripts/prerender.mjs`, `src/prerender.jsx`; `src/embed.jsx`
   (`Ready`, `hydrateRoot`); `src/components/DeviceScene.jsx` (`useEffectBeforePaint`,
   `usePrefersReducedMotion`, `Progress`); `src/components/FinalCta.jsx` (`FIRST_PUBLISHED`)
@@ -111,7 +134,8 @@ shown when you choose how to receive.
   (`SEARCH_FILES`)
 - `server/test/static.test.js`: `testServesSearchFilesByNameOnly`
 - `e2e/mobile-layout.e2e.cjs`: `runSearchEngineView` (the HTML alone; an automated browser
-  dated five years on, shown the landing page, its HTML taken over), `runDashboardVisitsBeforeTheApp`,
+  dated five years on, shown the landing page, its HTML taken over, the comparison's four
+  columns and seven rows), `runDashboardVisitsBeforeTheApp`,
   and `runPageHead` (robots, structured data, `robots.txt`, `sitemap.xml`, the key)
 - `e2e/cross-browser.e2e.cjs`: in each engine the landing page's HTML is taken over, not redrawn
 
@@ -133,6 +157,8 @@ Nothing is kept in the browser.
 - A visit that opens on the dashboard never shows the landing page's HTML.
 - A join link asks search engines not to keep it.
 - Nothing written into the HTML needs a style attribute.
+- The comparison says only what anyone can check about the other products, and says when
+  something else is the better choice.
 - `robots.txt` keeps search engines out of nothing the page needs.
 
 ## Known Limits Left Open
@@ -142,7 +168,7 @@ Nothing is kept in the browser.
   (`RELEASE_READINESS.md`, "Still To Do"); Bing and the engines that share IndexNow were told.
 - The address is a subdomain of the host's, `ephera.onrender.com`.
 - Every visit carries the landing page's HTML, a join link included, where it stays out of
-  sight: `index.html` is 65 KB, 13 KB compressed, where it was 30 KB and 5 KB.
+  sight: `index.html` is 71 KB, 14 KB compressed, where it was 30 KB and 5 KB.
 - The landing page's stylesheet is still part of every visit.
 - The service sleeps when nobody has used it for a while, outside the hours the keep-awake
   ping covers (06:00 to 02:00 IST). A crawler that comes then waits for it to wake.

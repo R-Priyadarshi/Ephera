@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import CompareSection from './components/CompareSection';
 import FinalCta from './components/FinalCta';
 import HeroScene from './components/HeroScene';
 import HowToUseSection from './components/HowToUseSection';
@@ -27,6 +28,7 @@ export default function App({ onLaunchDashboard, scrollToSection }) {
         <HeroScene onLaunchDashboard={launchDashboard} scrollToSection={scroll} />
         <HowToUseSection onLaunchDashboard={launchDashboard} />
         <PrivacySection />
+        <CompareSection />
         <FinalCta onLaunchDashboard={launchDashboard} scrollToSection={scroll} />
       </main>
     </div>

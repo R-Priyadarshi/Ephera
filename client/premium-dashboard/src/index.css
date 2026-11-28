@@ -1056,6 +1056,169 @@ button:disabled:where(.ephera-premium-landing *) {
     border-radius: 999px;
     background: var(--landing-warm);
   }
+
+  /* How it compares (CompareSection): a table from 768px, one card per row below that. */
+  .compare-panel {
+    padding: clamp(1rem, 2.5vw, 1.75rem);
+  }
+  .compare-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    color: var(--landing-copy);
+    font-size: 0.95rem;
+    line-height: 1.45;
+  }
+  .compare-table th,
+  .compare-table td {
+    padding: 0.8rem 0.75rem;
+    text-align: left;
+    vertical-align: middle;
+    border-bottom: 1px solid var(--landing-line);
+  }
+  .compare-table thead th {
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: 0.72rem;
+    font-weight: 400;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: rgba(184, 197, 214, 0.75);
+    vertical-align: bottom;
+  }
+  .compare-table tbody th {
+    width: 34%;
+    color: #fff;
+    font-weight: 600;
+  }
+  .compare-table tbody tr:last-child th,
+  .compare-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .compare-table [data-ephera] {
+    background: rgba(103, 232, 249, 0.06);
+  }
+  .compare-table thead th[data-ephera] {
+    border-radius: 14px 14px 0 0;
+    color: var(--landing-cyan);
+  }
+  .compare-table tbody tr:last-child td[data-ephera] {
+    border-radius: 0 0 14px 14px;
+  }
+  .compare-answer {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    white-space: nowrap;
+  }
+  .compare-answer i {
+    flex: none;
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 999px;
+  }
+  .compare-table [data-answer="yes"] .compare-answer {
+    color: #ecfeff;
+  }
+  .compare-table [data-answer="yes"] .compare-answer i {
+    background: var(--landing-mint);
+  }
+  .compare-table [data-answer="partly"] .compare-answer i {
+    background: var(--landing-warm);
+  }
+  .compare-table [data-answer="no"] .compare-answer {
+    color: var(--landing-copy-soft);
+  }
+  .compare-table [data-answer="no"] .compare-answer i {
+    border: 1.5px solid rgba(148, 163, 184, 0.6);
+  }
+  .compare-note {
+    margin: 1rem 0 0;
+    padding: 0 0.75rem;
+    color: var(--landing-copy-soft);
+    font-size: 0.85rem;
+    line-height: 1.65;
+  }
+  @media (max-width: 767px) {
+    .compare-table,
+    .compare-table thead,
+    .compare-table tbody {
+      display: block;
+    }
+    .compare-table tr {
+      display: grid;
+      grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr);
+      column-gap: 0.35rem;
+    }
+    .compare-table .compare-corner {
+      display: none;
+    }
+    .compare-table thead th {
+      align-self: end;
+      padding: 0.45rem 0.25rem 0.55rem;
+      font-size: 0.6rem;
+      letter-spacing: 0.06em;
+      line-height: 1.35;
+      /* A column name wraps between words, never inside one. */
+      overflow-wrap: normal;
+    }
+    .compare-table thead th[data-ephera] {
+      border-radius: 10px 10px 0 0;
+    }
+    .compare-table tbody tr {
+      row-gap: 0.35rem;
+      padding: 0.8rem 0;
+      border-bottom: 1px solid var(--landing-line);
+    }
+    .compare-table tbody tr:last-child {
+      padding-bottom: 0.2rem;
+      border-bottom: 0;
+    }
+    .compare-table tbody th {
+      grid-column: 1 / -1;
+      width: auto;
+      padding: 0 0.1rem;
+      border: 0;
+      font-size: 0.92rem;
+    }
+    .compare-table tbody td,
+    .compare-table tbody tr:last-child td {
+      padding: 0.3rem 0.35rem;
+      border: 0;
+      border-radius: 10px;
+    }
+    .compare-answer {
+      gap: 0.35rem;
+      font-size: 0.88rem;
+    }
+    .compare-note {
+      padding: 0;
+    }
+  }
+  @media (max-width: 359px) {
+    .compare-panel {
+      padding-left: 0.75rem;
+      padding-right: 0.75rem;
+    }
+    .compare-table tr {
+      column-gap: 0.25rem;
+    }
+    .compare-table thead th {
+      font-size: 0.56rem;
+    }
+    .compare-table tbody td,
+    .compare-table tbody tr:last-child td {
+      padding-left: 0.25rem;
+      padding-right: 0.25rem;
+    }
+    .compare-answer {
+      gap: 0.28rem;
+      font-size: 0.82rem;
+    }
+    .compare-answer i {
+      width: 0.45rem;
+      height: 0.45rem;
+    }
+  }
   @media (min-width: 700px) {
     .how-know-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));

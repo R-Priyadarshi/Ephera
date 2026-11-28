@@ -101,7 +101,8 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/premium-dashboard/`
   - React + Tailwind source of the public landing page (despite the folder name). Not served.
     `HeroScene` with `DeviceScene` (an example of the two real screens), `HowToUseSection`
-    (three steps, and the full guide folded away), `PrivacySection`, `FinalCta`.
+    (three steps, and the full guide folded away), `PrivacySection`, `CompareSection` (a
+    table of Ephera, Bluetooth, AirDrop and Quick Share, and upload links), `FinalCta`.
     `src/prerender.jsx` and `scripts/prerender.mjs` draw it into `client/index.html` at build
     time (Stage 30); `src/embed.jsx` takes that over in the browser.
 - `client/download-sink.js`

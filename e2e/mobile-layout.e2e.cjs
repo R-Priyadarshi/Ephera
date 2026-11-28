@@ -395,7 +395,7 @@ async function readLandingText(page) {
   });
 }
 
-const LANDING_SECTIONS = ['#hero', '#how-to-use', '#trust', '.landing-footer'];
+const LANDING_SECTIONS = ['#hero', '#how-to-use', '#trust', '#compare', '.landing-footer'];
 
 async function runLandingOnly(browser, baseUrl, width) {
   const context = await browser.newContext({ viewport: { width, height: 900 } });
@@ -1236,6 +1236,8 @@ async function runSearchEngineView(browser, baseUrl) {
     '>Limits</p>',
     'If a tab is closed, an unfinished file has to be sent again from the start.',
     'The complete feature manual.',
+    'How it compares.</h2>',
+    'The other person can download it later',
     'Send your first file.',
   ]) {
     assert(landing.includes(words), `search engines: "${words}" is not in the HTML`);
@@ -1272,6 +1274,18 @@ async function runSearchEngineView(browser, baseUrl) {
       kept: true,
       heading: 'Send files straight from one device to another.',
     }, 'search engines: what a rendering crawler is shown');
+    // The comparison: four columns, seven questions, and every answer a plain word.
+    const compare = await page.evaluate(() => ({
+      columns: [...document.querySelectorAll('#compare thead th')].map((th) => th.textContent.trim()),
+      rows: [...document.querySelectorAll('#compare tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent.trim())),
+      name: document.querySelector('#compare table').getAttribute('aria-labelledby'),
+    }));
+    assert.deepStrictEqual(compare.columns, ['Ephera', 'Bluetooth', 'AirDrop, Quick Share', 'Upload links'], 'comparison: columns');
+    assert.strictEqual(compare.name, 'compare-title', 'comparison: the table has no name');
+    assert(
+      compare.rows.length === 7 && compare.rows.every((row) => row.length === 4 && row.every((answer) => /^(Yes|No|Partly)$/.test(answer))),
+      `comparison: answers ${JSON.stringify(compare.rows)}`,
+    );
     // The page works: the full guide opens.
     await page.locator('#how-to-use').getByRole('button', { name: 'Read the full guide' }).click();
     await page.waitForFunction(() => document.getElementById('how-full-guide').open === true);

@@ -27,6 +27,10 @@
   Ephera does do. It is headed "Limits", says that an unfinished file whose tab was closed
   "has to be sent again from the start", and that it is the receiving device that needs
   Chrome or Edge on a computer for very large files.
+- **How it compares.** A new part of the landing page puts Ephera next to Bluetooth, AirDrop
+  and Quick Share, and upload links: seven questions, answered Yes, No or Partly, including
+  the two where Ephera says No (without internet, and fetching a file later). A box after it
+  says when something else is the better choice.
 
 ### The front door (Stage 29)
 

@@ -282,6 +282,9 @@
   - A join link must ask search engines not to keep it (`noindex`, no canonical address)
   - Nothing written into the HTML may need a style attribute: the Content Security Policy
     refuses them
+  - The comparison may say only what anyone can check about the other products, must keep
+    the questions on which Ephera answers No, and must say when something else is the
+    better choice. It stays a table named by its heading, readable down to 320 px
   - `robots.txt` must not keep search engines out of the page or of anything it needs to be
     drawn; the server serves it, `sitemap.xml` and `indexnow-key.txt` by name at the top only
 

@@ -62,7 +62,8 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 an
   `robots.txt`, `sitemap.xml`, its name as structured data, and an IndexNow key; join links ask
   not to be kept in an index. On a join link the dashboard now shows at once, where an empty
   area a screen tall used to stand above it until the app's script had run. One box on the
-  landing page says what it means: "Limits" (Stage 30).
+  landing page says what it means: "Limits". A second deploy that evening added a table that
+  compares Ephera with Bluetooth, AirDrop and Quick Share, and upload links (Stage 30).
 - Freeze notes exist through Stage 30.
 
 ## Review
@@ -183,7 +184,7 @@ change (Stage 30, what search engines can read), except the rows that say otherw
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
 | Full E2E | `npm run e2e` | pass, 59 scenario checks (9 of them Stage 26, 1 Stage 27 and 28, 1 Stage 29), 213 s. Every scenario that connects also checks the route the page reports. Test pages ask for the dashboard with `?e2e=1` or `?dashboard=1` since Stage 30 |
-| Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
+| Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data, and the comparison's four columns and seven rows. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified |
@@ -216,7 +217,8 @@ Also checked, outside the gates:
   round trips) and text compressed as the host sends it, median of nine loads: a first visit
   downloads 257 KB (247 KB before), its intro appears at 0.91 s (0.81 s) and is gone at
   3.17 s (3.39 s); on a join link the largest paint, the dashboard's first paragraph, comes at
-  0.66 s (1.64 s).
+  0.66 s (1.64 s). Measured before the comparison was added, which adds about 1 KB
+  compressed.
 - Each Stage 30 safeguard was removed in a scratch copy, one at a time, 17 in all (sending
   automated browsers to the dashboard again, showing the landing page's HTML on a join link,
   a join link without `noindex` or with its canonical address, drawing the landing page anew
