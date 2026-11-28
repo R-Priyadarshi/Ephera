@@ -577,12 +577,37 @@ async function run() {
       ? { ignoreHTTPSErrors: true }
       : {};
 
+    // Test-only. The app catches a connection step that fails and ends that attempt
+    // cleanly, so what the browser said is lost. Keep it, for the printout below.
+    function recordConnectionErrors() {
+      const errors = [];
+      Object.defineProperty(window, '__epheraRtcErrors', { value: errors });
+      const proto = window.RTCPeerConnection && window.RTCPeerConnection.prototype;
+      if (!proto) return;
+      for (const method of ['createOffer', 'createAnswer', 'setLocalDescription', 'setRemoteDescription']) {
+        const original = proto[method];
+        if (typeof original !== 'function') continue;
+        proto[method] = function recorded(...args) {
+          const result = original.apply(this, args);
+          if (result && typeof result.catch === 'function') {
+            const state = this.signalingState;
+            result.catch((err) => {
+              if (errors.length >= 20) return;
+              errors.push(`${Math.round(performance.now())} ${method} in ${state}: ${err && err.name}: ${String(err && err.message).slice(0, 240)}`);
+            });
+          }
+          return result;
+        };
+      }
+    }
+
     async function newContext(extraOptions = null) {
       const merged = {
         ...defaultContextOptions,
         ...(extraOptions && typeof extraOptions === 'object' ? extraOptions : {}),
       };
       const context = await browser.newContext(merged);
+      await context.addInitScript(recordConnectionErrors);
       context.on('page', watchPage);
       return context;
     }
@@ -655,6 +680,7 @@ async function run() {
             guide: s.guideTitle || null,
             status: (document.getElementById('status') || {}).textContent || '',
             log,
+            connectionErrors: Array.from(window.__epheraRtcErrors || []),
           };
         });
       } catch (err) {
@@ -4873,6 +4899,25 @@ async function run() {
 
     async function runResumeSlowReceiverScenario() {
       const label = 'resume-slow-receiver';
+      // The drop has to land while the receiver is still writing what it has received. On
+      // a busy machine the receiving page can take seconds to act on it, and then the run
+      // tests an ordinary resume instead: the receiver continues each file from what it has.
+      // Every check below still applies to such a run; it is then run again, up to three
+      // times, until one has tested the wait.
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const waited = await runResumeSlowReceiverAttempt(label);
+        if (waited) {
+          console.log(`--- E2E (${label}) PASS: files the receiver was still writing were confirmed once, not refused and not saved twice ---`);
+          return;
+        }
+        console.log(`--- E2E (${label}): attempt ${attempt} did not test the wait (the drop landed late); running it again ---`);
+      }
+      throw new Error('No continuation had to wait for a first attempt in three runs');
+    }
+
+    // One run. True when a continuation had to wait for the first attempt.
+    async function runResumeSlowReceiverAttempt(label) {
       // A slow receiver is still writing a file after the sender has handed all of it over.
       // The link drops then and is back before the receiver has finished. The first attempt
       // completes the file by itself, so its continuation must neither be refused nor be
@@ -4940,12 +4985,11 @@ async function run() {
         if (counts[0] !== 2) throw new Error(`Sender counted ${counts[0]} deliveries for 2 files`);
         // The link has to have come back while the first attempt was still writing, or
         // this run did not test the wait.
-        if (counts[1] < 1) throw new Error('No continuation had to wait for a first attempt');
+        return counts[1] >= 1;
       } finally {
         try { await hostCtx.close(); } catch {}
         try { await guestCtx.close(); } catch {}
       }
-      console.log(`--- E2E (${label}) PASS: files the receiver was still writing were confirmed once, not refused and not saved twice ---`);
     }
 
     // The line above the transfer rows that speaks for the whole batch, as a person reads it.

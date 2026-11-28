@@ -102,6 +102,26 @@ one machine, with and without load, did not reproduce it, and the suite now prin
 open page believed when a wait times out, so the next occurrence can be read. The app was not
 changed for either.
 
+After the release of Stages 28 and 29, `full-e2e` failed twice on a commit that changed only
+this file, once in each of two attempts, in two different places.
+
+- `signaling-restart` did not connect. The printout showed what the earlier failure could not:
+  the joining page logged "Could not apply the other device's connection description" 38 ms
+  after it joined, and ended the attempt. The browser's own error was not kept. It is not
+  explained, and 120 connections made three at a time on two CPUs did not reproduce it. The
+  suite now keeps the browser's error for every failed connection step and prints it with the
+  page state, so the next occurrence names it.
+- `resume-slow-receiver` found that no continuation had waited for a first attempt, the check
+  that the run tested what it is for. Every other check in it passed: each file confirmed once
+  and saved once. Reproduced here with three runs at once on two CPUs, in 2 of 9 runs: the
+  page that drops the link was busy and acted on it two to three seconds late, and the run
+  became an ordinary resume: the receiver continued each file from what it had, instead of
+  waiting for a first attempt. Stage 27 misses it the same way under that load, less often: 1
+  of 19 runs, against 5 of 13 for Stage 28; why Stage 28 makes it likelier was not
+  established. The scenario now runs again when that happens, up to three times, and every run
+  must pass every check. Under the same load it passed 9 of 9, one of them on its second run,
+  and with the Stage 26 fix it guards removed it still fails.
+
 Stage 27 was not reviewed independently either. Nine parts of it were removed one at a time
 in a copy of the client. Seven removals make a test fail. Two do not: the "Paused" label for
 a connection that is being restored while some file is not itself paused, and forgetting a
