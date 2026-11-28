@@ -15,8 +15,9 @@ deploy.
 Everything below describes the code in this repository. The public site serves it up to and
 including Stage 27: after each of the four deploys of 2026-11-28 the client files it serves
 were compared with this repository byte for byte, and the smoke test passed against it.
-**Stage 28 (what the page says while files move) is in the repository and not yet on the
-public site**; see "Still To Do". The version replaced on 2026-11-27 could be stopped by a
+**Stage 28 (what the page says while files move) and Stage 29 (the front door: landing
+page, intro, what each visit downloads) are in the repository and not yet on the public
+site**; see "Still To Do". The version replaced on 2026-11-27 could be stopped by a
 single malformed request or WebSocket frame (see the first two items below).
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
@@ -48,7 +49,13 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 an
 - Two things the page said that were not true are fixed (Stage 28): "Connected directly" for a
   session that goes through the relay, and a title such as "Done" while a file that had been
   handed over was still on its way. With the second, the screen wake lock was let go early.
-- Freeze notes exist through Stage 28.
+- The landing page says what the app is and does, in about a quarter of its former length, and
+  no longer says that an interrupted file has to be sent again or that there is no relay. The
+  intro opens by itself once the page is there. A join link downloads 145 KB instead of 278 KB;
+  the landing page and the QR libraries are fetched by the visits that use them. The site
+  serves its own two fonts, has a proper title, icons and a card for shared links, and says
+  so when JavaScript is off (Stage 29).
+- Freeze notes exist through Stage 29.
 
 ## Review
 
@@ -112,8 +119,19 @@ it. For the route, the relay gate ran against a coturn container on this machine
 said "Connected through a relay" in the relay-only scenario and "Connected directly" in the
 others. Two of the defects fixed in this stage were found by looking, not by a test: the
 stale title, while photographing a single file being sent, and the unconditional "Connected
-directly", by reading the code that paints it. The landing page still describes the app as it
-was before Stage 26 in a few sentences (no resume, no relay); that is not fixed in this stage.
+directly", by reading the code that paints it. The landing page still described the app as it
+was before Stage 26 in a few sentences (no resume, no relay); Stage 29 rewrote it.
+
+Stage 29 was not reviewed independently either. Twenty-three parts of it were removed one at
+a time in a copy of the client, from the retry after a failed fetch to the semi-bold font
+file and the message shown without JavaScript, and each removal makes a test fail. One
+seemed not to at first; it had been run while another experiment was changing the same
+copy, and run again on its own it fails as it should. Looking found two defects the tests
+had not: the small labels of the intro were drawn in a bold the browser faked, because only
+the regular weight of their font was there, and a web address in the folded guide ran 7 px
+out of its card on a 320 px screen. Both are fixed and both are now tested. The landing page
+was compared with the proposal shown before it was built, every computed style of every
+element at 390 and 1440 px: the differences are the ones made since, and nothing else.
 
 Tests, reading and screenshots found these defects before release, all fixed: the sending device
 did not request the wake lock; a signaling socket that closed during a reconnect ended the
@@ -126,35 +144,41 @@ before its first byte left an "aborted" row behind.
 ## Gates Run On 2026-11-28
 
 Linux, Chrome 149. Node 22.22 unless noted. Every row was run on the code of the day's last
-change (Stage 28, what the page says while files move), except the rows that say otherwise.
+change (Stage 29, the front door), except the rows that say otherwise.
 
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
-| Full E2E | `npm run e2e` | pass, 58 scenario checks (9 of them Stage 26, 1 Stage 27 and 28), 231 s. Every scenario that connects now also checks the route the page reports |
-| Layout gate | `npm run e2e:mobile` | pass: 5 widths up to 768 px with a two-device session, which now includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; and the landing page alone at 900, 1024, 1180, 1280 and 1440 px |
-| Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 2.9 MB |
+| Full E2E | `npm run e2e` | pass, 59 scenario checks (9 of them Stage 26, 1 Stage 27 and 28, 1 Stage 29), 222 s. Every scenario that connects also checks the route the page reports |
+| Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
+| Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.4 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
-| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0 in all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 28 against a coturn 4.6.2 container on this machine, with a secret made for the run (59 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI the `relay-required` job last passed on Stage 27; not yet run on Stage 28 |
-| Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on 2026-11-27, before Stage 26 (3 checks) |
-| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the four deploys on 2026-11-28, the last of them Stage 27 (3 checks: create and join, small transfer, receiver cancel). Not yet run for Stage 28: see "Still To Do" |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. Not yet run on Stage 28 |
+| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again), then all 6 pairings, both directions, SHA-256 verified |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 29 against a coturn 4.6.2 container on this machine, with a secret made for the run (59 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI the `relay-required` job last passed on Stage 27; not yet run on Stages 28 and 29 |
+| Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 29 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the four deploys on 2026-11-28, the last of them Stage 27 (3 checks: create and join, small transfer, receiver cancel). Not yet run for Stages 28 and 29: see "Still To Do" |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. Not yet run on Stages 28 and 29 |
 
 Also checked, outside the gates:
 
 - Accessibility pass over nine dashboard states at 1280 px and 390 px (before Stage 25, which did
   not change the layout): every control has an accessible name and a visible focus ring, no text
   below WCAG AA contrast, touch targets of at least 24 px. A scripted check, not a formal audit.
-- The intro is visually unchanged. The landing page changed on 2026-11-28 in two ways: two
-  labels that predated the relay, and its layout between 900 and 1279 px, where cards were
-  squeezed until text overlapped and left them (see `CHANGELOG.md`). Outside that range it is
-  as it was: at eight widths from 360 to 1920 px the position and size of every element in the
-  page flow were compared with the previous version, and none differs. The layout gate now
-  covers the range. The checked-in landing bundle is byte-identical to a fresh build of its
-  source.
+- The landing page and the intro were rewritten in Stage 29. An accessibility pass over the
+  landing page at 390 and 1440 px, with its guide folded and open: every control has a name
+  and a visible focus ring, one `h1`, no skipped heading level, no text below WCAG AA
+  contrast in 315 text elements, every target at least 44 px tall, and with motion switched
+  off nothing moves. A scripted check, not a formal audit.
+- What each visit downloads, compressed as a compressing server sends it: a first visit
+  247 KB (278 KB before), a join link 145 KB (278 KB before). Script to run: 604 KB and
+  429 KB (1,027 KB before, for both).
+- A first visit on a simulated slow phone (Chrome with its CPU slowed four times, median of
+  five loads): the largest part of the page painted at 1.9 s (2.7 s before), the page
+  blocked for 26 ms (329 ms before), layout shift 0.025 (0.026 before). The landing page is
+  in view after 2.5 s without a click; before, it waited for one.
+- The checked-in landing bundle is the build of its source in this repository.
 - Relay settings in an invite link are read from the fragment, removed from the address bar, and
   never appear in a request (checked in Chrome).
 
@@ -189,6 +213,10 @@ Also checked, outside the gates:
   ran the ordinary transfers of the cross-browser gate on this code, not a dropped connection.
 - **Why one connection did not open in CI.** `connect-disconnect-cycles` failed once on
   GitHub's runner and never on this machine; see "Review".
+- **The card for a shared link in real chat apps.** The tags and the picture were checked;
+  how WhatsApp, Telegram or Slack draw them was not seen.
+- **An outside audit of the page.** No third-party tool such as Lighthouse was run. The load
+  figures come from the browser's own counters, on this machine.
 
 ## Still To Do
 
@@ -199,9 +227,9 @@ Render, the files the site serves compared with this repository, the smoke test 
 the live site, and the `CI` workflow checked on the deployed code (for the third of these,
 see the `CI` row under "Gates").
 
-0. Deploy Stage 28 (what the page says while files move), then compare the files the site
-   serves with this repository, run the smoke test against the live site and check that `CI`
-   passes on it, the relay job included.
+0. Deploy Stages 28 and 29 (what the page says while files move; the front door), then
+   compare the files the site serves with this repository, run the smoke test against the
+   live site and check that `CI` passes on it, the relay job included.
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.

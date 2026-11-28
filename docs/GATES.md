@@ -28,12 +28,16 @@
   - Pass Stage 26 resume and wake-lock regressions (`client/test/resume.test.js`, `client/test/wake-lock.test.js` + WebRTC `resume-after-drop`, `resume-after-network-loss`, `resume-many-files`, `resume-download-mode`, `resume-refused`, `resume-imposter`, `resume-other-device`, `wake-lock`)
   - Pass Stage 27 overall-progress regressions (`client/test/tally.test.js`, `client/test/metadata.test.js` + WebRTC `overall-progress`; the layout gate checks the line at five phone widths)
   - Pass Stage 28 first-screen regressions (`client/test/route.test.js`, `client/test/tally.test.js`, `client/test/flow-control.test.js` + WebRTC `overall-progress` and the route check in every scenario that connects; the layout gate checks the folded encryption card, where the line sits, the send hint and the footer at five phone widths; `relay-runtime-config` in the relay gate requires "Connected through a relay")
+  - Pass Stage 29 front-door regressions (WebRTC `qr-on-demand`; the layout gate's intro, landing, dashboard-link, About, no-JavaScript and page-head checks; the front-door walk of each engine in the cross-browser gate)
   - Pass the zero-memory scan: `npm run scan`
   - Pass WebRTC E2E: `npm run e2e`
   - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
   - Pass the cross-browser gate when the change touches the wire protocol, crypto, flow control,
-    receipts or a receive sink: `npm run e2e:cross-browser` (Chromium, Firefox and WebKit in every
+    receipts or a receive sink, or how the page loads its scripts and fonts:
+    `npm run e2e:cross-browser` (Chromium, Firefox and WebKit: the front door in each, then every
     pairing, both directions, downloaded bytes compared by SHA-256)
+  - Rebuild `client/landing-react/` (`npm run build:embed` in `client/premium-dashboard/`) and
+    commit it together with any change to the landing page's source
   - Re-run manual memory heap snapshot
   - Explicitly list affected invariants (or state 'none')
 
@@ -95,5 +99,6 @@ NOTE:
 - Logical version name (Stage 26): v0.26.0-resume-frozen
 - Logical version name (Stage 27): v0.27.0-batch-progress-frozen
 - Logical version name (Stage 28): v0.28.0-first-screen-frozen
+- Logical version name (Stage 29): v0.29.0-front-door-frozen
 - This is a conceptual freeze marker, not a git tag yet
 - Git tagging will occur only when the full app is production-ready

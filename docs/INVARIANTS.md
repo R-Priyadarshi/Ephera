@@ -248,5 +248,21 @@
     and the question before the tab closes must treat it so
   - The overall line must stay outside live regions
   - What a transfer row says is wording: no decision may read it
+- The Front Door (Stage 29):
+  - The page must load nothing from another site: fonts, scripts, styles and pictures are
+    served by it
+  - The intro is the loading screen: it must never open onto a landing page that is not
+    there, must never need a click, and must never stay for good; when the landing page
+    cannot be fetched it must give way to the app
+  - A visit that starts on the dashboard (a join link, a dashboard link) must not fetch the
+    landing page, and no page load may fetch a QR library: each is fetched when it is first
+    needed
+  - Something that could not be fetched must be said, must leave nothing half done, and must
+    be fetched again when it is asked for again
+  - Every weight a stylesheet asks of a font the site serves must have a file
+  - The landing page must say nothing the app does not do; its example must be labelled as
+    one and use the dashboard's own words
+  - With motion switched off the intro must not play and the example must not move
+  - Fetching on demand must not touch browser storage: what is fetched lives in the page
 
 If a behavior is not listed here, it is forbidden.

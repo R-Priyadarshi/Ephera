@@ -59,18 +59,35 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
   - Declares `"type": "module"` so Node can run `client/test/*.js` as ESM.
 - `client/index.html`
   - One page with three surfaces: the intro, the public landing (mounted into `#landing-react-root`),
-    and the transfer dashboard.
+    and the transfer dashboard. Its head carries what browsers, search engines and chat apps
+    read: title, description, canonical address, icons and the card for a shared link.
+  - Without JavaScript nothing here can work; a `<noscript>` block says so and covers the rest.
   - The dashboard is a guided flow: start or join, invite, passphrase, receive and send, transfers.
     Everything else (room controls, network, browser check, connection details, transfer log, activity)
     sits under "Advanced settings and diagnostics".
 - `client/app.css`
   - Styles for the app shell and the dashboard (no framework, no bundler). One column, one next action.
-- `client/preloader.css`, `client/preloader.js`, `client/preloader-boot.js`
-  - The intro sequence. Skipped for deep links (`?dashboard=1`, join links) and automation.
+- `client/preloader-boot.js`
+  - Runs before the page is drawn and decides what the visit needs first (Stage 29). A join
+    link, a dashboard link or an automated browser goes straight to the dashboard: no intro,
+    and the landing page is not fetched. Any other visit gets the intro, and the landing
+    page's script and heading font are asked for at once.
+- `client/preloader.css`, `client/preloader.js`
+  - The intro, which is also the loading screen. It opens by itself once the landing page is
+    there and it has played (1.7 s); "Skip intro" or the logo opens it as soon as the page is
+    there. If the landing page never arrives it shows the app after 12 s.
+- `client/fonts.css`, `client/fonts/`
+  - Stage 29: Sora (headings) and IBM Plex Mono (small labels and codes), served by the site.
+    Everything else uses the fonts of the device.
+- `client/favicon.ico`, `client/favicon.svg`, `client/apple-touch-icon.png`, `client/social.jpg`
+  - The site's icon in three forms, and the picture shown when the link is shared.
 - `client/landing-react/`
   - Built output of `client/premium-dashboard/` (`npm run build:embed` there). Do not edit by hand.
+    Fetched only by a visit that shows the landing page (`ensureLandingLoaded` in `app.js`).
 - `client/premium-dashboard/`
   - React + Tailwind source of the public landing page (despite the folder name). Not served.
+    `HeroScene` with `DeviceScene` (an example of the two real screens), `HowToUseSection`
+    (three steps, and the full guide folded away), `PrivacySection`, `FinalCta`.
 - `client/download-sink.js`
   - Stage 23 download mode: `DownloadBudget` and `MemoryDownloadSink`. The only place received bytes
     are held, and only when the receiver chose it. Bounded, RAM-only, released on teardown.
@@ -88,7 +105,9 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
   - Stage 28: whether a connection is direct or goes through a relay, from the candidate pair
     in use in the connection's own statistics. Candidate types only.
 - `client/vendor/`
-  - `qrcode-generator.js` and `jsQR.js`, vendored so QR works offline and under the CSP.
+  - `qrcode-generator.js` and `jsQR.js`, kept in the repository so that QR codes need no other
+    site and fit the CSP. Neither is part of the page (Stage 29): `app.js` fetches the first
+    when a room is created and the second when someone scans (`loadVendorScript`).
 - `client/app.js`
   - Wiring between the engine, signaling and the page:
     - `getGuide()` / `renderExperience()`: the single "what to do next" line, the four steps, and
@@ -376,10 +395,19 @@ All tests here run against the real engine stack using loopback transports (fast
     content, touch targets of at least 44 px, no text squeezed into a sliver.
   - Covers the intro, the landing, and a complete two-device session (typed passphrase, download
     mode, delivery, the Advanced panel, and the notice shown when the other device leaves).
+  - Stage 29: the landing page with its guide folded and open; the intro held back until the
+    landing page is let through, then opening by itself, at a click on the logo and at
+    "Skip intro"; a landing page that arrives at the second attempt and one that never
+    arrives; a dashboard link that fetches nothing of the landing page until "About Ephera";
+    fonts and their weights; nothing loaded from another site; the page without JavaScript; the
+    page head and every file it names.
 - `e2e/cross-browser.e2e.cjs`
   - Cross-browser gate (`npm run e2e:cross-browser`): Chromium, Firefox and WebKit on opposite ends in
     every pairing. Drives the real UI (create, open the invite link, wait for "Verified", download
     mode), sends files in both directions and compares the SHA-256 of what was downloaded.
+  - Stage 29: before the pairings each engine goes through the front door by itself: the
+    intro that opens onto the landing page, the landing page fetched on demand and fetched
+    again after a failure, and the invite QR code drawn by a library fetched on first use.
   - Uses the full `playwright` package; engines that are not installed are reported as skipped.
 - `e2e/staging-smoke.cjs`
   - Three-check smoke test against a deployed URL.

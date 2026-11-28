@@ -25,7 +25,7 @@ The heading at the top of the dashboard always says what to do next, and the lin
 
 ## Repo Layout
 
-- `client/`: the browser app. Transfer engine (ES modules, no bundler), the dashboard (`index.html`, `app.js`, `app.css`), and the built landing page (`landing-react/`)
+- `client/`: the browser app. Transfer engine (ES modules, no bundler), the dashboard (`index.html`, `app.js`, `app.css`), the built landing page (`landing-react/`), and the two fonts the site serves itself (`fonts/`)
 - `client/premium-dashboard/`: React + Tailwind source of the landing page (`npm run build:embed` inside it rebuilds `client/landing-react/`)
 - `server/`: stateless signaling server (Node + `ws`) and the static app server
 - `docs/`: invariants, change gates, and one freeze note per build stage
@@ -57,7 +57,8 @@ Notes:
 - ICE/TURN config is excluded from invite links unless you tick **Include this network setup in the invite link**.
 - The room owner can change the join key and close the room under **Advanced → Room controls**; non-owners are refused.
 - Invite links include `autojoin=1`, so the second device joins immediately; receiving still requires an explicit choice.
-- QR pairing renders the code locally and scans with `BarcodeDetector` when available, with a bundled `jsQR` fallback.
+- QR pairing renders the code locally and scans with `BarcodeDetector` when available, with `jsQR` as the fallback. Both QR libraries come from this site and are fetched the first time they are needed, not with the page.
+- A join link goes straight to the dashboard and fetches neither the intro's extras nor the landing page. The page loads nothing from another site: fonts, scripts, styles and pictures are all served here. (Finding a route between two devices still asks the STUN server, and the relay when one is needed.)
 - If the other device drops out before connecting, or the link to the server blips, the host keeps its room and the invite keeps working.
 - If the connection drops in the middle of a transfer, both devices reconnect in the same room and the file continues from where it stopped. This lasts as long as both pages stay open; nothing is stored to make it work.
 - While a file is moving, the page asks the browser to keep the screen on, so a phone does not lock mid-transfer.
@@ -176,7 +177,7 @@ Run fast E2E smoke suite (for quick CI/local feedback):
 npm run e2e:fast
 ```
 
-Run the layout gate at 320, 360, 390, 430, and 768px. It checks the intro (mobile, desktop, reduced motion, deep-link bypass), the landing page, and a complete two-device session at every width: typed passphrase, download-mode transfer, the Advanced panel, and the notice shown when the other device leaves:
+Run the layout gate at 320, 360, 390, 430, and 768px. It checks the intro (it opens by itself, waits for a slow page, gives way when the page never comes; mobile, desktop, reduced motion, deep-link bypass), the landing page with its guide folded and open, the page without JavaScript, and a complete two-device session at every width: typed passphrase, download-mode transfer, the Advanced panel, and the notice shown when the other device leaves:
 
 ```bash
 npm run e2e:mobile

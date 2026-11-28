@@ -2,6 +2,45 @@
 
 ## 2026-11-28
 
+### The front door (Stage 29)
+
+- **A landing page that says what this is.** It was about 31 screens long on a phone, was
+  written in the words of its own engineering, showed a dashboard that does not exist, and
+  still said that an interrupted file has to be sent again and that there is no relay. It is
+  now what the app is, an example of the two screens during a transfer, three steps, and what
+  happens to your files, in about eight screens on a phone. The full guide is still there,
+  folded behind one button.
+- **The intro opens by itself.** It used to play for 2.35 s and then wait for a click on the
+  logo, under status lines that described nothing that was happening. It is the loading
+  screen now: it says "Loading", stays until the landing page is there, plays for 1.7 s and
+  opens. "Skip intro" skips. If the landing page never arrives it shows the app after 12 s.
+- **A join link downloads about half.** Every visit used to download the landing page, the
+  dashboard and both QR libraries, 278 KB compressed. A join link goes straight to the
+  dashboard and now downloads 145 KB, with 429 KB of script to run where it had 1,027 KB.
+  A first visit downloads 247 KB. The landing page is fetched by the visits that show it and
+  by "About Ephera"; what draws a QR code is fetched when a room is created, and what reads
+  one when someone scans. A fetch that fails is said and is made again when asked again.
+- **The landing page no longer carries an animation library.** Its few fades are CSS.
+- **Fonts served by the site.** Sora for headings and IBM Plex Mono for small labels and
+  codes, 62 KB together; everything else uses the font of the device. The page named up to
+  ten fonts per list in the hope that a device had one, which cost WebKit more than a second
+  before it drew anything. The page loads nothing from another site.
+- **What the page says about itself.** A title and description that say what it is, the
+  address search engines should keep, a card with a picture for when the link is shared, an
+  icon for browsers that do not draw the SVG one and one for a phone's home screen.
+- **Fixed: with JavaScript switched off the page showed a dashboard that could not work.** It
+  says that Ephera needs JavaScript.
+- **Fixed: the intro's small labels were drawn in a faked bold**, because only the regular
+  weight of their font was there.
+- **Fixed in the guide:** a web address that did not fit a 320 px screen, "Custom ICE
+  servers" for the field labelled "ICE servers (JSON)", and "delivered" for "Delivered".
+- Tests: `qr-on-demand` in the browser suite; in the layout gate the intro in every way it
+  can open or fail to, the landing page folded and open, a dashboard link, "About Ephera" with
+  and without a connection, fonts, the page without JavaScript, the page head and that
+  nothing is asked of another site; in the cross-browser gate the front door in Chromium,
+  Firefox and WebKit.
+- Details: `docs/ARCHITECTURE_FREEZE_STAGE_29.0.md`.
+
 ### The first screen says how it is going (Stage 28)
 
 - **Progress where it is seen.** The line and the bar for everything that is moving sat in
