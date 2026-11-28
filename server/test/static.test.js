@@ -122,12 +122,34 @@ function testServesSearchFilesByNameOnly() {
   }
 }
 
+function testServesTheAppManifestByNameOnly() {
+  for (const url of ['/manifest.webmanifest', '/manifest.webmanifest?v=2']) {
+    const out = resolveStaticFile(ROOT, url);
+    assert.strictEqual(out.status, 200, `${url} should resolve`);
+    assert.strictEqual(out.filePath, path.join(ROOT, 'manifest.webmanifest'));
+    assert.strictEqual(out.contentType, 'application/manifest+json; charset=utf-8');
+  }
+  for (const hidden of [
+    '/MANIFEST.WEBMANIFEST',
+    '/vendor/manifest.webmanifest',
+    '/landing-react/manifest.webmanifest',
+    '/other.webmanifest',
+    '/manifest.json',
+    '/package.json',
+    '/premium-dashboard/manifest.webmanifest',
+    '/.manifest.webmanifest',
+  ]) {
+    assert.strictEqual(status(hidden), 404, `${hidden} should not be served`);
+  }
+}
+
 function runStaticTestSuite() {
   testServesShippedAssets();
   testRejectsMalformedPathsWithoutThrowing();
   testHidesEverythingThatIsNotTheApp();
   testNeverEscapesRoot();
   testServesSearchFilesByNameOnly();
+  testServesTheAppManifestByNameOnly();
 }
 
 module.exports = {

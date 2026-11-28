@@ -40,6 +40,12 @@ const SEARCH_FILES = new Map([
   ['indexnow-key.txt', 'text/plain; charset=utf-8'],
 ]);
 
+// The web app manifest, which lets a browser install Ephera as an app. Served by this name at
+// the top and nowhere else, like the files for search engines.
+const APP_FILES = new Map([
+  ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
+]);
+
 const MAX_PATH_LENGTH = 1024;
 
 function contentType(filePath) {
@@ -86,6 +92,9 @@ function resolveStaticFile(rootDir, rawUrl) {
   const root = path.resolve(rootDir);
   if (segments.length === 1 && SEARCH_FILES.has(segments[0])) {
     return { status: 200, filePath: path.join(root, segments[0]), contentType: SEARCH_FILES.get(segments[0]) };
+  }
+  if (segments.length === 1 && APP_FILES.has(segments[0])) {
+    return { status: 200, filePath: path.join(root, segments[0]), contentType: APP_FILES.get(segments[0]) };
   }
 
   const ext = path.extname(segments[segments.length - 1]).toLowerCase();

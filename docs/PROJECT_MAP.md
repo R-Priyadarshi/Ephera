@@ -33,6 +33,7 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     - `npm run gates` runs `scan`, `perf`, then `e2e:soak` (slow, “do everything” mode).
     - `npm run gates:full` runs `gates` then `e2e:relay:required`.
     - `npm run gates:relay-local` runs local compose-backed relay required gate (`scripts/relay-gate-local.cjs`).
+    - `npm run build:app-images` draws the installed app's icons and screenshots (`scripts/app-images.cjs`).
   - `postinstall` runs `npm --prefix server install` so one install sets up the signaling dependency.
 - `package-lock.json`
   - Dependency lock for the root package.
@@ -78,7 +79,8 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     (`ephera-opens-dashboard`). Any other visit gets the intro, and the landing page's script
     and heading font are asked for at once. How the browser is driven makes no difference
     (Stage 30): search engines run pages in automated browsers. A join link asks search
-    engines not to keep it.
+    engines not to keep it. Stage 31: keeps the browser's offer to install Ephera as an app
+    (`window.__epheraInstall`) for the "Install app" buttons, which are drawn later.
 - `client/preloader.css`, `client/preloader.js`
   - The intro, which is also the loading screen. It opens by itself once the landing page
     works (its root is marked `data-ready`) and it has played (1.7 s); "Skip intro" or the
@@ -89,6 +91,11 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     Everything else uses the fonts of the device.
 - `client/favicon.ico`, `client/favicon.svg`, `client/apple-touch-icon.png`, `client/social.jpg`
   - The site's icon in three forms, and the picture shown when the link is shared.
+- `client/manifest.webmanifest`, `client/icon-192.png`, `client/icon-512.png`,
+  `client/icon-maskable-512.png`, `client/screenshot-wide.jpg`, `client/screenshot-phone.jpg`
+  - Stage 31: what a browser needs to install Ephera as an app: the web app manifest (opens on
+    the dashboard, in a window of its own), the icons, and the screenshots for the install
+    dialog. `npm run build:app-images` (`scripts/app-images.cjs`) draws the pictures.
 - `client/robots.txt`, `client/sitemap.xml`, `client/indexnow-key.txt`
   - Stage 30: for search engines. Everything may be read; the one address and when it last
     changed (set by hand when the page changes); the key that lets the site tell Bing and
@@ -104,7 +111,8 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     (three steps, and the full guide folded away), `PrivacySection`, `CompareSection` (a
     table of Ephera, Bluetooth, AirDrop and Quick Share, and upload links), `FinalCta`.
     `src/prerender.jsx` and `scripts/prerender.mjs` draw it into `client/index.html` at build
-    time (Stage 30); `src/embed.jsx` takes that over in the browser.
+    time (Stage 30); `src/embed.jsx` takes that over in the browser. `src/installOffer.js`
+    (Stage 31) draws "Install app" in `LandingNav` only while the browser offers it.
 - `client/download-sink.js`
   - Stage 23 download mode: `DownloadBudget` and `MemoryDownloadSink`. The only place received bytes
     are held, and only when the receiver chose it. Bounded, RAM-only, released on teardown.
@@ -310,7 +318,8 @@ All tests here run against the real engine stack using loopback transports (fast
   - The one static-file resolver, shared by `server/serve.js`, `dev.js` and `dev-secure.js`.
     Never throws; serves only the shipped client (no tests, build sources, dotfiles or unknown types).
     Stage 30: `robots.txt`, `sitemap.xml` and `indexnow-key.txt` by name at the top only
-    (`SEARCH_FILES`); other text and XML files stay unreachable.
+    (`SEARCH_FILES`); other text and XML files stay unreachable. Stage 31: the web app
+    manifest the same way (`APP_FILES`).
 
 ### `server/test/` (Signaling Regression)
 
@@ -424,6 +433,9 @@ All tests here run against the real engine stack using loopback transports (fast
     the page in an automated browser (the landing page, its HTML taken over, not redrawn);
     join links and dashboard links before `app.js` has run; `robots.txt`, `sitemap.xml`, the
     IndexNow key and the structured data.
+  - Stage 31: the manifest and every picture it names at its size; Chrome's own verdict that
+    Ephera can be installed, in an ordinary profile, with no service worker; the "Install app"
+    buttons at each width, after a press, after an install and with a room open.
 - `e2e/cross-browser.e2e.cjs`
   - Cross-browser gate (`npm run e2e:cross-browser`): Chromium, Firefox and WebKit on opposite ends in
     every pairing. Drives the real UI (create, open the invite link, wait for "Verified", download

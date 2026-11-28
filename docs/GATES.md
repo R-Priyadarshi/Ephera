@@ -30,6 +30,7 @@
   - Pass Stage 28 first-screen regressions (`client/test/route.test.js`, `client/test/tally.test.js`, `client/test/flow-control.test.js` + WebRTC `overall-progress` and the route check in every scenario that connects; the layout gate checks the folded encryption card, where the line sits, the send hint and the footer at five phone widths; `relay-runtime-config` in the relay gate requires "Connected through a relay")
   - Pass Stage 29 front-door regressions (WebRTC `qr-on-demand`; the layout gate's intro, landing, dashboard-link, About, no-JavaScript and page-head checks; the front-door walk of each engine in the cross-browser gate)
   - Pass Stage 30 search regressions (`server/test/static.test.js` search files; the layout gate's search-engine view, dashboard visits before the app, and page-head checks of robots, structured data, `robots.txt`, `sitemap.xml` and the IndexNow key; in the cross-browser gate each engine takes the landing page's HTML over without drawing it again)
+  - Pass Stage 31 install regressions (`server/test/static.test.js` app manifest; the layout gate's install checks: the manifest and every picture it names at its size, Chrome's own installability verdict in an ordinary profile, no service worker, and the "Install app" buttons of the landing page and the dashboard at each width, after a press, after an install and with a room open; the manifest link in the page-head check)
   - Pass the zero-memory scan: `npm run scan`
   - Pass WebRTC E2E: `npm run e2e`
   - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
@@ -41,6 +42,8 @@
     (`npm run build:embed` in `client/premium-dashboard/` does both) and commit them together
     with any change to the landing page's source; `npm run check:prerender` there says whether
     `index.html` is up to date
+  - Run `npm run build:app-images` when the logo or the dashboard's first screen changes, and
+    commit the app's icons and screenshots with the change
   - Re-run manual memory heap snapshot
   - Explicitly list affected invariants (or state 'none')
 
@@ -104,5 +107,6 @@ NOTE:
 - Logical version name (Stage 28): v0.28.0-first-screen-frozen
 - Logical version name (Stage 29): v0.29.0-front-door-frozen
 - Logical version name (Stage 30): v0.30.0-found-on-the-web-frozen
+- Logical version name (Stage 31): v0.31.0-installable-frozen
 - This is a conceptual freeze marker, not a git tag yet
 - Git tagging will occur only when the full app is production-ready

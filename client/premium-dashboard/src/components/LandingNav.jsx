@@ -1,4 +1,7 @@
+import { installApp, useInstallOffer } from '../installOffer.js';
+
 export default function LandingNav({ onLaunchDashboard, scrollToSection }) {
+  const installOffered = useInstallOffer();
   const scroll = (id) => {
     if (typeof scrollToSection === 'function') scrollToSection(id);
   };
@@ -22,6 +25,13 @@ export default function LandingNav({ onLaunchDashboard, scrollToSection }) {
               <button type="button" onClick={() => scroll('trust')} className="landing-button landing-button-secondary hidden md:inline-flex">
                 Privacy
               </button>
+              {installOffered ? (
+                // Not on phones, where the browser offers it itself, nor where the bar also holds How it
+                // works and Privacy but is too narrow for a fourth button (768 to 1023 px).
+                <button type="button" id="landing-install-app" onClick={installApp} className="landing-button landing-button-secondary hidden sm:inline-flex md:hidden lg:inline-flex">
+                  Install app
+                </button>
+              ) : null}
               <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-primary">
                 <span className="sm:hidden">Start</span>
                 <span className="hidden sm:inline">Start a transfer</span>

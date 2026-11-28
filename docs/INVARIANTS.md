@@ -289,5 +289,14 @@
     better choice. It stays a table named by its heading, readable down to 320 px
   - `robots.txt` must not keep search engines out of the page or of anything it needs to be
     drawn; the server serves it, `sitemap.xml` and `indexnow-key.txt` by name at the top only
+- Installable as an App (Stage 31):
+  - Ephera must be installable without a service worker, and nothing may be kept on the
+    device to make it so
+  - The manifest is served only by its name at the top, as `application/manifest+json`, and
+    every icon and screenshot it names must exist at the size it names
+  - The installed app opens on the dashboard and is otherwise the website
+  - "Install app" may show only while the browser offers it, never in the HTML, never while a
+    room is open, and only where its bar keeps to one row. Pressing it opens the browser's own
+    dialog, which Ephera neither imitates nor suppresses
 
 If a behavior is not listed here, it is forbidden.

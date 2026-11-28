@@ -12,6 +12,7 @@
     "dev:secure": "node dev-secure.js",
     "start": "node server/serve.js",
     "scan": "node scripts/zero-memory-scan.cjs",
+    "build:app-images": "node scripts/app-images.cjs",
     "test:server:fuzz": "node server/test/signaling.fuzz.test.js",
     "test:server:fuzz-heavy": "SIGNALING_FUZZ_PROFILE=heavy node server/test/signaling.fuzz.test.js",
     "test:server": "node server/test/run-all.js",

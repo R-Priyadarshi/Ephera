@@ -13,7 +13,9 @@ between 900 and 1279 px. Stage 27 (one line for a whole batch of files) was that
 deploy, and Stages 28 and 29 (what the page says while files move; the front door) its fifth.
 A sixth followed within the hour: a corrected comment in the code, which came with a fix to a
 test (see the `CI` row under "Gates"). Stage 30 (what search engines can read) came that
-evening; every gate below was run on it before it was pushed.
+evening; every gate below was run on it before it was pushed. Stage 31 (Ephera can be
+installed as an app) came after it; the rows under "Gates" that name Stage 31 were run on it
+before it was pushed.
 
 Everything below describes the code in this repository, and the public site serves it: after
 each of the six deploys of 2026-11-28 the client files it serves were compared with this
@@ -64,7 +66,12 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 an
   area a screen tall used to stand above it until the app's script had run. One box on the
   landing page says what it means: "Limits". A second deploy that evening added a table that
   compares Ephera with Bluetooth, AirDrop and Quick Share, and upload links (Stage 30).
-- Freeze notes exist through Stage 30.
+- Ephera can be installed as an app: Chrome and Edge on a computer and Chrome on Android
+  install it, Safari adds it to the Home Screen or the Dock. It opens in a window of its own,
+  on the dashboard, and is otherwise the website: no service worker, nothing kept. "Install
+  app" appears while the browser offers it, except on phones and while a room is open
+  (Stage 31).
+- Freeze notes exist through Stage 31.
 
 ## Review
 
@@ -175,8 +182,13 @@ before its first byte left an "aborted" row behind.
 
 ## Gates Run On 2026-11-28
 
-Linux, Chrome 149. Node 22.22 unless noted. Every row was run on the code of the day's last
-change (Stage 30, what search engines can read), except the rows that say otherwise.
+Linux, Chrome 149. Node 22.22 unless noted. Every row was run on Stage 30 (what search engines
+can read), except the rows that say otherwise. On Stage 31 (installable as an app) these were
+run again and passed, on Node 22: the zero-memory scan, `npm test`, the fast E2E (32
+scenarios), the full E2E (58 scenarios and the GC check), the layout gate with its new install
+checks, and the cross-browser gate (the front door in each engine and all 6 pairings). Three
+of Stage 31's safeguards were removed in turn (the button hidden while a room is open, hidden
+on phones, and an icon of the size the manifest names), and each removal was caught.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -266,6 +278,10 @@ Also checked, outside the gates:
   how WhatsApp, Telegram or Slack draw them was not seen.
 - **An outside audit of the page.** No third-party tool such as Lighthouse was run. The load
   figures come from the browser's own counters, on this machine.
+- **Installing on a real device.** Chrome's own check says the site can be installed (in an
+  ordinary profile on this machine), and the "Install app" buttons were tested with a stand-in
+  for the browser's offer. The install dialogs themselves, an installed window on Windows, the
+  icon on an Android home screen and Safari's Add to Home Screen have not been seen.
 - **Search engines' own view.** What a search engine reads and is shown was checked from here,
   with the HTML alone and with an automated browser. Google's and Bing's own tools (URL
   inspection, the rich results test) need the owner's account and were not used, and whether
@@ -282,7 +298,8 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
 
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
-   several files dropped at once.
+   several files dropped at once. Install Ephera as an app on both devices and send once from
+   the installed app (Stage 31).
 2. In the same session: send a large file and switch the phone's network off for a few seconds
    mid-transfer (both pages should say "Reconnecting…" and the file should continue), and leave
    the phone untouched during a long transfer to see that its screen stays on.
@@ -295,6 +312,11 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
 
 ## Known Limits
 
+- **The installed app is the website in a window of its own** (Stage 31). It needs the
+  internet, sleeps when the site does, and belongs to the address `ephera.onrender.com`:
+  moving the site would mean installing it again. On iPhone and iPad it is added by hand from
+  Safari's Share menu. The page offers "Install app" only where the browser offers it, and not
+  on phones or, on the landing page, between 768 and 1023 px.
 - **The public site's relay is small.** Since 2026-11-27 it uses Metered's free TURN plan
   (500 MB of relayed data a month), set through `ICE_SERVERS_JSON` on Render. It was checked with
   relay-only connections: they work with its credentials and fail with wrong ones. Most connections

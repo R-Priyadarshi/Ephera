@@ -8106,6 +8106,23 @@ window.addEventListener('ephera:return-landing', () => {
   requestLandingView();
 });
 
+// "Install app" appears only while the browser offers to install Ephera (preloader-boot.js
+// keeps that offer); pressing it opens the browser's own dialog.
+const installAppBtn = document.getElementById('install-app');
+function renderInstallOffer() {
+  if (!installAppBtn) return;
+  const install = window.__epheraInstall;
+  installAppBtn.hidden = !(install && install.available());
+}
+if (installAppBtn) {
+  installAppBtn.addEventListener('click', () => {
+    const install = window.__epheraInstall;
+    if (install) install.prompt();
+  });
+  window.addEventListener('ephera:install-offer', renderInstallOffer);
+  renderInstallOffer();
+}
+
 function handleFileSelectionChange() {
   const entries = buildOutboundEntriesFromInput(fileInput && fileInput.files ? fileInput.files : [], {
     preferRelativePath: false,

@@ -74,7 +74,7 @@ const goodToKnow = [
   ['Keep both tabs open', 'A transfer lives in the two open pages. Leave them open until every file says Delivered.'],
   ['A dropped connection is not the end', 'The two devices reconnect and the file continues from where it stopped.'],
   ['Phones and computers', 'It works in any current browser. Chrome and Edge on a computer can also save very large files straight to a folder.'],
-  ['No account, no install', 'Nothing to sign up for and nothing to download. The room disappears when you leave.']
+  ['No account, no install needed', 'Nothing to sign up for and nothing you have to download. The room disappears when you leave. If you use Ephera often, you can install it as an app.']
 ];
 
 const manualChapters = [
@@ -190,6 +190,20 @@ const manualChapters = [
       ['Stopped or disconnected', 'A file that is stopped ends as a failure, with a message saying what happened. A dropped connection pauses its files instead, and they continue once the two devices are connected again. Nothing is left pretending to run.'],
       ['Retry', 'Connect again if needed, let the receiver choose how to receive, choose the file again, and send. Only a file cut off by a dropped connection continues by itself, while both tabs stay open; anything else starts again from the first byte.'],
       ['Closing the page', 'Ends the session and frees everything it held. If a transfer is still running, the browser asks you to confirm first.']
+    ]
+  },
+  {
+    number: '09',
+    eyebrow: 'App',
+    title: 'Install Ephera as an app',
+    intro: 'Optional. Installed, Ephera opens in a window of its own, straight to the dashboard, from an icon like any other app. It is the same Ephera: it needs the internet, updates itself with the website, and keeps nothing on the device.',
+    items: [
+      ['Windows, Mac and Linux', 'In Chrome or Edge, press Install app when it appears at the top of the page, or the install icon at the right of the address bar, or find Install Ephera in the browser\'s menu. Ephera then opens from the Start menu, the Dock or your list of apps.'],
+      ['Android', 'In Chrome, open the browser\'s menu and choose Install app or Add to Home screen; Chrome may also offer it by itself. Ephera then sits with your other apps.'],
+      ['iPhone and iPad', 'In Safari, press Share, then Add to Home Screen.'],
+      ['Safari on a Mac', 'Choose File, then Add to Dock.'],
+      ['Invites still work', 'An invite link opens in the browser or, where the device offers it, in the app. Either way the other device needs nothing installed.'],
+      ['Removing it', 'Uninstall it like any other app. There is nothing else to clean up: the app holds no files, rooms or history.']
     ]
   }
 ];

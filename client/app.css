@@ -308,6 +308,11 @@ body.body-shell-dashboard {
   display: none;
 }
 
+/* Installing Ephera as an app is offered before there is a room, never while one is open. */
+#disconnect:not([disabled]) ~ #install-app {
+  display: none;
+}
+
 /* ---------- Buttons ---------- */
 
 .btn {
@@ -1569,6 +1574,11 @@ details[open] > summary::before {
 
   .topbar-actions {
     margin-left: auto;
+  }
+
+  /* Phones install from the browser's own prompt and menu: the bar has no room for it. */
+  #install-app {
+    display: none;
   }
 
   .conn-pill {

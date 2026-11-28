@@ -2,6 +2,19 @@
 
 ## 2026-11-28
 
+### Install Ephera as an app (Stage 31)
+
+- **Ephera can be installed as an app.** Chrome and Edge on a computer and Chrome on Android
+  install it, and Safari adds it to the Home Screen or the Dock. It opens in a window of its
+  own, from its own icon, straight on the dashboard. It is the same Ephera: no service worker,
+  nothing kept on the device, and it changes whenever the website does.
+- **"Install app".** While the browser offers to install Ephera, a button in the top bar of the
+  dashboard and of the landing page opens the browser's own install dialog. It is not shown on
+  phones, where the browser offers it itself, nor while a room is open.
+- **A guide chapter on installing**, for each kind of device, and app icons: the logo for
+  computers, and a version that Android can cut to any shape. The browser's install dialog
+  shows the dashboard's first screen.
+
 ### Found on the web (Stage 30)
 
 - **The landing page is in the page's HTML.** A script drew it after the page had loaded, so

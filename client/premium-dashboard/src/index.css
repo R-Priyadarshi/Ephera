@@ -1467,6 +1467,11 @@ button:disabled:where(.ephera-premium-landing *) {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
+    /* An odd last chapter spans the row instead of standing alone in half of it. */
+    .how-manual-card:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+
     .how-last-note {
       flex-direction: row;
       align-items: center;

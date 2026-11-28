@@ -20,6 +20,37 @@
     || params.get('view') === 'dashboard'
     || params.has('e2e');
 
+  // Installing Ephera as an app. Chrome and Edge offer it once per page load, when they judge
+  // that the visitor uses the site, and never inside the installed app; other browsers install
+  // from their own menus. The offer can come before the "Install app" buttons are drawn, so it
+  // is kept here for them. One offer opens the browser's dialog once. Nothing is remembered.
+  let installOffer = null;
+  const announceInstallOffer = () => window.dispatchEvent(new Event('ephera:install-offer'));
+  window.addEventListener('beforeinstallprompt', (event) => {
+    installOffer = event;
+    announceInstallOffer();
+  });
+  window.addEventListener('appinstalled', () => {
+    installOffer = null;
+    announceInstallOffer();
+  });
+  window.__epheraInstall = Object.freeze({
+    available: () => installOffer !== null,
+    // Call from a click: the browser shows its dialog only in answer to one.
+    prompt() {
+      const offer = installOffer;
+      installOffer = null;
+      announceInstallOffer();
+      if (!offer) return;
+      try {
+        const shown = offer.prompt();
+        if (shown && typeof shown.catch === 'function') shown.catch(() => {});
+      } catch {
+        // The browser withdrew the offer; it makes a new one if it still can.
+      }
+    },
+  });
+
   if (joinLink) {
     // A join link opens one room for a short while. It is not a page for a search engine to
     // keep, and it is not another address for the home page either.

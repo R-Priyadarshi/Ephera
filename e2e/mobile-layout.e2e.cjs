@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { chromium } = require('playwright-core');
@@ -335,7 +336,7 @@ async function assertLandingContent(page, label, { example = false } = {}) {
   await page.waitForFunction(() => document.querySelector('#how-full-guide').open === true);
   await assertVisible(page, ['.how-guide-body', '#how-quick-start', '.how-manual-grid', '.how-fix-grid', '.how-glossary'], `${label} guide open`);
   assert.strictEqual(await page.locator('.how-guide-body .how-steps .how-step-card').count(), 7, `${label}: seven cards in the guide`);
-  assert.strictEqual(await page.locator('.how-manual-card').count(), 8, `${label}: eight chapters in the guide`);
+  assert.strictEqual(await page.locator('.how-manual-card').count(), 9, `${label}: nine chapters in the guide`);
   assert.strictEqual(await page.locator('.how-manual-card[open]').count(), 0, `${label}: chapters start folded`);
   assert.strictEqual(await page.locator('.how-fix-grid article').count(), 8, `${label}: eight fixes in the guide`);
 }
@@ -1122,6 +1123,8 @@ async function runPageHead(browser, baseUrl) {
         googleVerification: attr('meta[name="google-site-verification"]', 'content'),
         structured: [...document.querySelectorAll('script[type="application/ld+json"]')].map((el) => el.textContent),
         icons: [...document.head.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map((el) => el.getAttribute('href')),
+        manifest: [...document.head.querySelectorAll('link[rel="manifest"]')].map((el) => el.getAttribute('href')),
+        homeScreenName: attr('meta[name="apple-mobile-web-app-title"]', 'content'),
         thirdParty: [...document.querySelectorAll('script[src], link[href], img[src]')]
           .map((el) => el.getAttribute('src') || el.getAttribute('href'))
           .filter((value) => /^(https?:)?\/\//.test(value) && !value.startsWith('https://ephera.onrender.com/')),
@@ -1136,6 +1139,8 @@ async function runPageHead(browser, baseUrl) {
     assert.strictEqual(head.ogImage, 'https://ephera.onrender.com/social.jpg', 'page head: og:image');
     assert.strictEqual(head.card, 'summary_large_image', 'page head: twitter:card');
     assert.deepStrictEqual(head.icons, ['/favicon.ico', '/favicon.svg', '/apple-touch-icon.png'], 'page head: icons, in the order browsers need');
+    assert.deepStrictEqual(head.manifest, ['/manifest.webmanifest'], 'page head: the app description');
+    assert.strictEqual(head.homeScreenName, 'Ephera', 'page head: the name under the icon on an iPhone');
     assert.deepStrictEqual(head.thirdParty, [], 'page head: the page points at another site');
     assert.strictEqual(head.robots, 'max-image-preview:large', 'page head: what search engines may show');
     // Google Search Console checks for this tag; without it the site stops being verified.
@@ -1241,10 +1246,13 @@ async function runSearchEngineView(browser, baseUrl) {
     'The complete feature manual.',
     'How it compares.</h2>',
     'The other person can download it later',
+    'Install Ephera as an app',
     'Send your first file.',
   ]) {
     assert(landing.includes(words), `search engines: "${words}" is not in the HTML`);
   }
+  // "Install app" is drawn only while a browser offers it, never into the HTML.
+  assert(!landing.includes('landing-install-app'), 'search engines: an Install app button in the HTML');
 
   const context = await browser.newContext({ viewport: { width: 412, height: 915 }, userAgent: GOOGLEBOT_SMARTPHONE });
   await context.addInitScript(() => {
@@ -1330,6 +1338,190 @@ async function runDashboardVisitsBeforeTheApp(browser, baseUrl) {
   }
 }
 
+// Stage 31: Ephera can be installed as an app.
+
+// The pixel size written in a PNG or JPEG file.
+function readImageSize(buffer) {
+  if (buffer.length > 24 && buffer.toString('ascii', 1, 4) === 'PNG') {
+    return { type: 'image/png', width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < buffer.length && buffer[offset] === 0xff) {
+      const marker = buffer[offset + 1];
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        return { type: 'image/jpeg', width: buffer.readUInt16BE(offset + 7), height: buffer.readUInt16BE(offset + 5) };
+      }
+      offset += 2 + buffer.readUInt16BE(offset + 2);
+    }
+  }
+  return null;
+}
+
+// What Chrome hands the page when it offers to install it, as much of it as the page uses.
+function offerInstall() {
+  window.__installPrompts = 0;
+  const offer = new Event('beforeinstallprompt', { cancelable: true });
+  offer.prompt = () => {
+    window.__installPrompts += 1;
+    return Promise.resolve({ outcome: 'dismissed' });
+  };
+  offer.userChoice = Promise.resolve({ outcome: 'dismissed', platform: 'web' });
+  window.dispatchEvent(offer);
+}
+
+async function runInstallableApp(browser, baseUrl) {
+  // The app description, and every picture it names, at the size it names.
+  const response = await fetch(new URL('manifest.webmanifest', baseUrl));
+  assert.strictEqual(response.status, 200, 'install: the app description');
+  assert.strictEqual(response.headers.get('content-type'), 'application/manifest+json; charset=utf-8', 'install: the app description\'s type');
+  const manifest = await response.json();
+  assert.strictEqual(manifest.id, '/', 'install: id');
+  assert.strictEqual(manifest.name, 'Ephera', 'install: name');
+  assert.strictEqual(manifest.short_name, 'Ephera', 'install: short name');
+  assert.strictEqual(manifest.start_url, '/?dashboard=1', 'install: the app opens on the dashboard');
+  assert.strictEqual(manifest.scope, '/', 'install: scope');
+  assert.strictEqual(manifest.display, 'standalone', 'install: a window of its own');
+  for (const picture of [...manifest.icons, ...manifest.screenshots]) {
+    // eslint-disable-next-line no-await-in-loop
+    const file = await fetch(new URL(picture.src.replace(/^\//, ''), baseUrl));
+    assert.strictEqual(file.status, 200, `install: ${picture.src}`);
+    assert.strictEqual(file.headers.get('content-type'), picture.type, `install: ${picture.src} type`);
+    // eslint-disable-next-line no-await-in-loop
+    const size = readImageSize(Buffer.from(await file.arrayBuffer()));
+    assert(size && size.type === picture.type, `install: ${picture.src} is not a ${picture.type}`);
+    assert.strictEqual(`${size.width}x${size.height}`, picture.sizes, `install: ${picture.src} size`);
+  }
+  assert.deepStrictEqual(
+    manifest.icons.map((icon) => `${icon.sizes} ${icon.purpose}`).sort(),
+    ['192x192 any', '512x512 any', '512x512 maskable'],
+    'install: icons',
+  );
+  // Chrome puts screenshots in its install dialog only within these bounds.
+  const forms = manifest.screenshots.map((shot) => {
+    const [width, height] = shot.sizes.split('x').map(Number);
+    const long = Math.max(width, height);
+    const short = Math.min(width, height);
+    assert(short >= 320 && long <= 3840 && long / short <= 2.3, `install: ${shot.src} proportions`);
+    assert.strictEqual(shot.form_factor, width > height ? 'wide' : 'narrow', `install: ${shot.src} form factor`);
+    return shot.form_factor;
+  });
+  assert.deepStrictEqual(forms.sort(), ['narrow', 'wide'], 'install: a screenshot for computers and one for phones');
+
+  // Chrome's own verdict. An incognito profile is never offered an install, so this one is an
+  // ordinary profile, thrown away afterwards.
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ephera-install-'));
+  const ordinary = await chromium.launchPersistentContext(profile, { headless: true, executablePath: findChrome() });
+  try {
+    const page = ordinary.pages()[0] || await ordinary.newPage();
+    await page.goto(baseUrl, { waitUntil: 'load' });
+    const cdp = await ordinary.newCDPSession(page);
+    const parsed = await cdp.send('Page.getAppManifest');
+    assert.deepStrictEqual(parsed.errors, [], 'install: Chrome found errors in the app description');
+    let verdict = [];
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      verdict = (await cdp.send('Page.getInstallabilityErrors')).installabilityErrors;
+      if (verdict.length === 0) break;
+      // eslint-disable-next-line no-await-in-loop
+      await page.waitForTimeout(100);
+    }
+    assert.deepStrictEqual(verdict, [], 'install: Chrome says Ephera cannot be installed');
+    // Installable with nothing kept in the browser: no service worker.
+    const workers = await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
+    assert.strictEqual(workers, 0, 'install: a service worker');
+  } finally {
+    await ordinary.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+
+  // The landing page's button: only while the browser offers to install, and only where the bar
+  // keeps to one row with it (not on phones, not between 768 and 1023 px).
+  for (const [width, shown] of [[390, false], [640, true], [768, false], [1024, true], [1440, true]]) {
+    // eslint-disable-next-line no-await-in-loop
+    const context = await browser.newContext({ viewport: { width, height: 800 } });
+    // eslint-disable-next-line no-await-in-loop
+    await context.addInitScript(() => { window.__EPHERA_TEST_SKIP_PRELOADER__ = true; });
+    // eslint-disable-next-line no-await-in-loop
+    const page = await context.newPage();
+    const errors = collectErrors(page);
+    const label = `install, landing page at ${width}px`;
+    try {
+      /* eslint-disable no-await-in-loop */
+      await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+      await waitForLanding(page);
+      await page.evaluate(() => document.fonts.ready);
+      const button = page.locator('#landing-install-app');
+      const bar = page.locator('.landing-nav-surface');
+      const barHeight = (await bar.boundingBox()).height;
+      assert.strictEqual(await button.count(), 0, `${label}: a button before any offer`);
+      await page.evaluate(offerInstall);
+      await button.waitFor({ state: 'attached' });
+      assert.strictEqual(await button.isVisible(), shown, `${label}: button on screen`);
+      const grownTo = (await bar.boundingBox()).height;
+      assert(Math.abs(grownTo - barHeight) < 0.5, `${label}: the bar went from ${barHeight} to ${grownTo} px`);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${label}: wider than the screen`);
+      if (shown) {
+        await button.click();
+        assert.strictEqual(await page.evaluate(() => window.__installPrompts), 1, `${label}: the browser's dialog`);
+        await button.waitFor({ state: 'detached' });
+      }
+      assert.deepStrictEqual(errors, [], `${label}: errors`);
+      /* eslint-enable no-await-in-loop */
+    } finally {
+      // eslint-disable-next-line no-await-in-loop
+      await context.close();
+    }
+  }
+
+  // The dashboard's button: not on phones, and never while a room is open.
+  for (const [width, shown] of [[390, false], [768, true], [1280, true]]) {
+    // eslint-disable-next-line no-await-in-loop
+    const context = await browser.newContext({ viewport: { width, height: 800 } });
+    // eslint-disable-next-line no-await-in-loop
+    const page = await context.newPage();
+    const errors = collectErrors(page);
+    const label = `install, dashboard at ${width}px`;
+    try {
+      /* eslint-disable no-await-in-loop */
+      await page.goto(`${baseUrl}?dashboard=1`, { waitUntil: 'domcontentloaded' });
+      await page.locator('#launchpad-host').waitFor({ state: 'visible' });
+      await page.evaluate(() => document.fonts.ready);
+      const button = page.locator('#install-app');
+      const bar = page.locator('.topbar');
+      const barHeight = (await bar.boundingBox()).height;
+      assert.strictEqual(await button.isVisible(), false, `${label}: a button before any offer`);
+      await page.evaluate(offerInstall);
+      await page.waitForFunction(() => !document.getElementById('install-app').hidden);
+      assert.strictEqual(await button.isVisible(), shown, `${label}: button on screen`);
+      const grownTo = (await bar.boundingBox()).height;
+      assert(Math.abs(grownTo - barHeight) < 0.5, `${label}: the bar went from ${barHeight} to ${grownTo} px`);
+      if (shown) {
+        await button.click();
+        assert.strictEqual(await page.evaluate(() => window.__installPrompts), 1, `${label}: the browser's dialog`);
+        await page.waitForFunction(() => document.getElementById('install-app').hidden);
+        // Installed some other way: the offer is gone.
+        await page.evaluate(offerInstall);
+        await button.waitFor({ state: 'visible' });
+        await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+        await page.waitForFunction(() => document.getElementById('install-app').hidden);
+        // While a room is open, it is not offered.
+        await page.evaluate(offerInstall);
+        await button.waitFor({ state: 'visible' });
+        await page.locator('#launchpad-host').click();
+        await page.locator('#disconnect:not([disabled])').waitFor({ state: 'visible', timeout: 15_000 });
+        assert.strictEqual(await button.isVisible(), false, `${label}: offered while a room is open`);
+      }
+      assert.deepStrictEqual(errors, [], `${label}: errors`);
+      /* eslint-enable no-await-in-loop */
+    } finally {
+      // eslint-disable-next-line no-await-in-loop
+      await context.close();
+    }
+  }
+  console.log('PASS installable as an app');
+}
+
 async function run() {
   const port = await getFreePort();
   const app = spawn(process.execPath, [path.join(ROOT, 'server', 'serve.js')], {
@@ -1368,6 +1560,7 @@ async function run() {
     await runPageHead(browser, base);
     await runSearchEngineView(browser, base);
     await runDashboardVisitsBeforeTheApp(browser, base);
+    await runInstallableApp(browser, base);
     console.log('PASS all mobile landing and dashboard layout gates');
   } finally {
     if (browser) await browser.close();
