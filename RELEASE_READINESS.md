@@ -10,15 +10,15 @@ Status: **LIVE.** Deployed to `https://ephera.onrender.com` on 2026-11-27; Stage
 and the screen wake lock) followed on 2026-11-28, then two corrections the same day: the
 landing page's labels and hero, and a fix for a resume defect together with the landing page
 between 900 and 1279 px. Stage 27 (one line for a whole batch of files) was that day's fourth
-deploy.
+deploy, and Stages 28 and 29 (what the page says while files move; the front door) its fifth.
+A sixth followed within the hour: a corrected comment in the code, which came with a fix to a
+test (see the `CI` row under "Gates").
 
-Everything below describes the code in this repository. The public site serves it up to and
-including Stage 27: after each of the four deploys of 2026-11-28 the client files it serves
-were compared with this repository byte for byte, and the smoke test passed against it.
-**Stage 28 (what the page says while files move) and Stage 29 (the front door: landing
-page, intro, what each visit downloads) are in the repository and not yet on the public
-site**; see "Still To Do". The version replaced on 2026-11-27 could be stopped by a
-single malformed request or WebSocket frame (see the first two items below).
+Everything below describes the code in this repository, and the public site serves it: after
+each of the six deploys of 2026-11-28 the client files it serves were compared with this
+repository byte for byte (33 of 33 after the last), and the smoke test passed against it. The
+version replaced on 2026-11-27 could be stopped by a single malformed request or WebSocket
+frame (see the first two items below).
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -122,16 +122,19 @@ stale title, while photographing a single file being sent, and the unconditional
 directly", by reading the code that paints it. The landing page still described the app as it
 was before Stage 26 in a few sentences (no resume, no relay); Stage 29 rewrote it.
 
-Stage 29 was not reviewed independently either. Twenty-three parts of it were removed one at
-a time in a copy of the client, from the retry after a failed fetch to the semi-bold font
-file and the message shown without JavaScript, and each removal makes a test fail. One
-seemed not to at first; it had been run while another experiment was changing the same
-copy, and run again on its own it fails as it should. Looking found two defects the tests
+Stage 29 was not reviewed independently either. Twenty-three parts of it were removed one at a
+time in a copy of the client, from the retry after a failed fetch to the semi-bold font file
+and the message shown without JavaScript, and each removal makes a test fail. One seemed not
+to at first; it had been run while another experiment was changing the same copy, and run
+again on its own it fails as it should. They were run in Chrome 149. Two of them, the
+automatic second attempt and the new address for each attempt, matter only in a browser that
+keeps a failed module as failed for the life of the page; Chrome 158 fetches it again by
+itself, so there those two removals would go unnoticed. Looking found two defects the tests
 had not: the small labels of the intro were drawn in a bold the browser faked, because only
-the regular weight of their font was there, and a web address in the folded guide ran 7 px
-out of its card on a 320 px screen. Both are fixed and both are now tested. The landing page
-was compared with the proposal shown before it was built, every computed style of every
-element at 390 and 1440 px: the differences are the ones made since, and nothing else.
+the regular weight of their font was there, and a web address in the folded guide ran 7 px out
+of its card on a 320 px screen. Both are fixed and both are now tested. The landing page was
+compared with the proposal shown before it was built, every computed style of every element at
+390 and 1440 px: the differences are the ones made since, and nothing else.
 
 Tests, reading and screenshots found these defects before release, all fixed: the sending device
 did not request the wake lock; a signaling socket that closed during a reconnect ended the
@@ -156,10 +159,10 @@ change (Stage 29, the front door), except the rows that say otherwise.
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.4 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again), then all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 29 against a coturn 4.6.2 container on this machine, with a secret made for the run (59 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI the `relay-required` job last passed on Stage 27; not yet run on Stages 28 and 29 |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 29 against a coturn 4.6.2 container on this machine, with a secret made for the run (59 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 29 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
-| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the four deploys on 2026-11-28, the last of them Stage 27 (3 checks: create and join, small transfer, receiver cancel). Not yet run for Stages 28 and 29: see "Still To Do" |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. Not yet run on Stages 28 and 29 |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel) |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path |
 
 Also checked, outside the gates:
 
@@ -220,16 +223,13 @@ Also checked, outside the gates:
 
 ## Still To Do
 
-Done on 2026-11-27 and four times on 2026-11-28 (Stage 26; the landing page's labels and
-hero; the fix for a file still being written when the link dropped, with the landing page
-between 900 and 1279 px; Stage 27, the line for a whole batch): `main` pushed and deployed by
-Render, the files the site serves compared with this repository, the smoke test run against
-the live site, and the `CI` workflow checked on the deployed code (for the third of these,
-see the `CI` row under "Gates").
+Done on 2026-11-27 and six times on 2026-11-28 (Stage 26; the landing page's labels and hero;
+the fix for a file still being written when the link dropped, with the landing page between
+900 and 1279 px; Stage 27, the line for a whole batch; Stages 28 and 29, the first screen and
+the front door, twice): `main` pushed and deployed by Render, the files the site serves
+compared with this repository, the smoke test run against the live site, and the `CI` workflow
+checked on the deployed code (for the third of these, see the `CI` row under "Gates").
 
-0. Deploy Stages 28 and 29 (what the page says while files move; the front door), then
-   compare the files the site serves with this repository, run the smoke test against the
-   live site and check that `CI` passes on it, the relay job included.
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.
