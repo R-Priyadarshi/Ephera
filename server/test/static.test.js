@@ -94,11 +94,40 @@ function testNeverEscapesRoot() {
   }
 }
 
+// robots.txt, sitemap.xml and the IndexNow key are served by name, at the top, as what they
+// are. Being there does not make other text or XML files reachable.
+function testServesSearchFilesByNameOnly() {
+  const expected = [
+    ['/robots.txt', 'robots.txt', 'text/plain; charset=utf-8'],
+    ['/sitemap.xml', 'sitemap.xml', 'application/xml; charset=utf-8'],
+    ['/indexnow-key.txt', 'indexnow-key.txt', 'text/plain; charset=utf-8'],
+    ['/robots.txt?x=1', 'robots.txt', 'text/plain; charset=utf-8'],
+  ];
+  for (const [url, file, type] of expected) {
+    const out = resolveStaticFile(ROOT, url);
+    assert.strictEqual(out.status, 200, `${url} should resolve`);
+    assert.strictEqual(out.filePath, path.join(ROOT, file));
+    assert.strictEqual(out.contentType, type);
+  }
+  for (const hidden of [
+    '/ROBOTS.TXT',
+    '/vendor/robots.txt',
+    '/fonts/sitemap.xml',
+    '/notes.txt',
+    '/feed.xml',
+    '/premium-dashboard/robots.txt',
+    '/.robots.txt',
+  ]) {
+    assert.strictEqual(status(hidden), 404, `${hidden} should not be served`);
+  }
+}
+
 function runStaticTestSuite() {
   testServesShippedAssets();
   testRejectsMalformedPathsWithoutThrowing();
   testHidesEverythingThatIsNotTheApp();
   testNeverEscapesRoot();
+  testServesSearchFilesByNameOnly();
 }
 
 module.exports = {

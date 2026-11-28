@@ -445,16 +445,14 @@ const returnLandingEls = Array.from(document.querySelectorAll('[data-return-land
 const productSignalLabelEl = document.getElementById('product-signal-label');
 const productSignalMetaEl = document.getElementById('product-signal-meta');
 
+// The same decision preloader-boot.js makes before the page is drawn; the two must agree.
+// An automated browser is not sent anywhere else: search engines read the page with one.
 const defaultDashboardView = (() => {
   if (PARAMS.get('dashboard') === '1') return true;
   if (PARAMS.get('view') === 'dashboard') return true;
   if (PARAMS.get('autojoin') === '1') return true;
   if (String(PARAMS.get('roomId') || '').trim()) return true;
-  try {
-    return !!(navigator && navigator.webdriver);
-  } catch {
-    return false;
-  }
+  return PARAMS.has('e2e');
 })();
 
 const roomIdInput = document.getElementById('room-id');
@@ -2893,10 +2891,12 @@ let dashboardRequested = defaultDashboardView;
 
 // --- The landing page, fetched when it is first shown ---
 //
-// The landing page is a script of its own (landing-react/). A visit that starts on the
-// dashboard, a join link above all, never fetches it unless "About Ephera" is pressed. On a
-// visit that starts on the landing page, preloader-boot.js has already asked the browser
-// for the file, so the request made here picks that up: there is no second fetch.
+// The landing page's HTML is part of index.html, but what makes it work is a script of its
+// own (landing-react/). A visit that starts on the dashboard, a join link above all, never
+// fetches that unless "About Ephera" is pressed. On a visit that starts on the landing page,
+// preloader-boot.js has already asked the browser for the file, so the request made here
+// picks that up: there is no second fetch. Once the script has taken the HTML over, it marks
+// the root data-ready.
 //
 // Some browsers keep a module that could not be fetched as failed under its address for as
 // long as the page lives; newer ones fetch it again. Every further attempt here uses an
@@ -2908,11 +2908,11 @@ let landingLoad = null;
 let landingAttempts = 0;
 
 function landingMounted() {
-  return !!document.querySelector('#landing-react-root #hero');
+  return !!document.querySelector('#landing-react-root[data-ready]');
 }
 
-// Resolves true once the landing page is in the document and false when it could not be
-// fetched. Never rejects. A failed fetch is not kept: asking again tries again.
+// Resolves true once the landing page works and false when it could not be fetched. Never
+// rejects. A failed fetch is not kept: asking again tries again.
 function ensureLandingLoaded() {
   if (landingMounted()) return Promise.resolve(true);
   if (landingLoad) return landingLoad;
@@ -2928,7 +2928,7 @@ function ensureLandingLoaded() {
       resolve(false);
     };
     script.onload = () => {
-      // The script has run. What it draws arrives a moment later.
+      // The script has run. The page is ready a moment later.
       if (landingMounted()) {
         resolve(true);
         return;
@@ -2949,7 +2949,7 @@ function ensureLandingLoaded() {
         observer.disconnect();
         resolve(landingMounted());
       }, LANDING_MOUNT_WAIT_MS);
-      observer.observe(root, { childList: true, subtree: true });
+      observer.observe(root, { attributes: true, attributeFilter: ['data-ready'] });
     };
     document.head.appendChild(script);
   });
@@ -2987,6 +2987,8 @@ function renderShellView({ inRoom = false, channelLive = false, signalingOpen = 
   } catch {}
   if (landingShellEl) landingShellEl.hidden = !landingVisible;
   if (dashboardShellEl) dashboardShellEl.hidden = !dashboardVisible;
+  // From here on, the two lines above decide what is seen (preloader-boot.js).
+  document.documentElement.classList.remove('ephera-opens-dashboard');
 
   for (let i = 0; i < returnLandingEls.length; i++) {
     returnLandingEls[i].hidden = !canReturnToLanding;

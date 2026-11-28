@@ -7,8 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:embed": "vite build --config vite.embed.config.js",
-    "preview": "vite preview"
+    "build:embed": "vite build --config vite.embed.config.js && node scripts/prerender.mjs",
+    "preview": "vite preview",
+    "check:prerender": "node scripts/prerender.mjs --check"
   },
   "dependencies": {
     "react": "^18.3.1",

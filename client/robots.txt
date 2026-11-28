@@ -1,0 +1,5 @@
+# Ephera is one public page. Search engines may read all of it.
+User-agent: *
+Allow: /
+
+Sitemap: https://ephera.onrender.com/sitemap.xml

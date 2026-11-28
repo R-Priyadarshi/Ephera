@@ -30,6 +30,16 @@ const CONTENT_TYPES = new Map([
 // Source and test material that lives next to the app but is not part of it.
 const PRIVATE_TOP_LEVEL = new Set(['test', 'premium-dashboard', 'node_modules']);
 
+// Files for search engines, served by these names at the top and nowhere else. Other text and
+// XML files under client/ (licences, notes) stay unreachable.
+const SEARCH_FILES = new Map([
+  ['robots.txt', 'text/plain; charset=utf-8'],
+  ['sitemap.xml', 'application/xml; charset=utf-8'],
+  // The IndexNow key: proves to search engines that a "this page changed" notice for this
+  // site comes from it. Public by design.
+  ['indexnow-key.txt', 'text/plain; charset=utf-8'],
+]);
+
 const MAX_PATH_LENGTH = 1024;
 
 function contentType(filePath) {
@@ -73,10 +83,14 @@ function resolveStaticFile(rootDir, rawUrl) {
   if (segments.length === 0) segments.push('index.html');
   if (PRIVATE_TOP_LEVEL.has(segments[0])) return { status: 404 };
 
+  const root = path.resolve(rootDir);
+  if (segments.length === 1 && SEARCH_FILES.has(segments[0])) {
+    return { status: 200, filePath: path.join(root, segments[0]), contentType: SEARCH_FILES.get(segments[0]) };
+  }
+
   const ext = path.extname(segments[segments.length - 1]).toLowerCase();
   if (!CONTENT_TYPES.has(ext)) return { status: 404 };
 
-  const root = path.resolve(rootDir);
   const filePath = path.join(root, ...segments);
   if (filePath !== root && !filePath.startsWith(root + path.sep)) return { status: 404 };
 

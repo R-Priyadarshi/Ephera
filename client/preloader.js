@@ -39,15 +39,23 @@
     return new Promise((resolve) => window.addEventListener('load', resolve, { once: true }));
   }
 
-  function waitForLandingHero() {
-    if (document.querySelector('#hero h1')) return Promise.resolve();
+  // The landing page's HTML is in the page from the start; it works once its script has taken
+  // it over and marked the root data-ready (premium-dashboard/src/embed.jsx).
+  function landingReady() {
+    return !!document.querySelector('#landing-react-root[data-ready]');
+  }
+
+  function waitForLanding() {
+    if (landingReady()) return Promise.resolve();
+    const landingRoot = document.getElementById('landing-react-root');
+    if (!landingRoot) return new Promise(() => {});
     return new Promise((resolve) => {
       const observer = new MutationObserver(() => {
-        if (!document.querySelector('#hero h1')) return;
+        if (!landingReady()) return;
         observer.disconnect();
         resolve();
       });
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(landingRoot, { attributes: true, attributeFilter: ['data-ready'] });
     });
   }
 
@@ -106,11 +114,11 @@
   if (enter) enter.addEventListener('click', requestSkip);
   if (skip) skip.addEventListener('click', requestSkip);
 
-  const loaded = Promise.all([waitForWindowLoad(), waitForLandingHero(), waitForFonts()]).catch(() => {});
+  const loaded = Promise.all([waitForWindowLoad(), waitForLanding(), waitForFonts()]).catch(() => {});
   Promise.race([loaded, delay(maximumWait)]).then(() => {
-    // Still no landing page after all that time. The app itself does not need it: show the
-    // app, not an empty page.
-    if (!document.querySelector('#hero h1')) {
+    // Still no working landing page after all that time. The app itself does not need it:
+    // show the app, not a page whose buttons do nothing.
+    if (!landingReady()) {
       window.dispatchEvent(new CustomEvent('ephera:open-dashboard'));
     }
     pageReady = true;

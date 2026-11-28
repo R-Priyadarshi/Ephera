@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 // An example transfer, shown the way the two real screens show one: the same words, the
 // same line, the same rows. Nothing here is read from a session.
@@ -37,14 +37,23 @@ function describe(progress) {
 
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 
-// Whether this device asks for less motion, kept up to date if the setting changes.
-function usePrefersReducedMotion() {
-  const [reduced, setReduced] = useState(() => (
-    typeof window.matchMedia === 'function' && window.matchMedia(REDUCED_MOTION).matches
-  ));
+// An effect that runs before the browser paints. When the page is drawn at build time there
+// is nothing to paint, and React wants the ordinary kind there.
+const useEffectBeforePaint = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return undefined;
+// Whether this device asks for less motion, kept up to date if the setting changes.
+//
+// The landing page is drawn at build time, where no device has asked for anything, and the
+// browser's first drawing must match it. Both show the example standing still. What the device
+// asks for is read before the first paint, so the example a person sees is already the right one.
+function usePrefersReducedMotion() {
+  const [reduced, setReduced] = useState(true);
+
+  useEffectBeforePaint(() => {
+    if (typeof window.matchMedia !== 'function') {
+      setReduced(false);
+      return undefined;
+    }
     const query = window.matchMedia(REDUCED_MOTION);
     const update = () => setReduced(query.matches);
     update();
@@ -91,6 +100,13 @@ function useExampleTransfer(sceneRef) {
 }
 
 function Progress({ label, text, percent, finished }) {
+  const fill = useRef(null);
+  const width = `${finished ? 100 : percent}%`;
+  // Set from here rather than as a style attribute: this part is drawn into the HTML at build
+  // time, and the page's Content Security Policy refuses style attributes written there.
+  useEffectBeforePaint(() => {
+    if (fill.current) fill.current.style.width = width;
+  }, [width]);
   return (
     <div className="scene-progress" data-tone={finished ? 'done' : 'live'}>
       <p>
@@ -98,7 +114,7 @@ function Progress({ label, text, percent, finished }) {
         <span>{text}</span>
       </p>
       <div className="scene-track">
-        <div className="scene-fill" style={{ width: `${finished ? 100 : percent}%` }} />
+        <div ref={fill} className="scene-fill" />
       </div>
     </div>
   );

@@ -159,6 +159,12 @@ body.body-shell-landing {
   display: none;
 }
 
+/* A visit that opens on the dashboard: the landing page's HTML stays out of sight from the
+   first paint (preloader-boot.js) until app.js has shown the dashboard (renderShellView). */
+html.ephera-opens-dashboard .landing-shell {
+  display: none;
+}
+
 /* Dashboard: quiet, dark, readable. */
 body.body-shell-dashboard {
   font-family: var(--font-sans);

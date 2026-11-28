@@ -1910,10 +1910,11 @@ async function run() {
 
       try {
         console.log(`--- E2E (${label}): launching pages ---`);
-        // Use normal mode here (no e2e=1) to exercise the real join-link flow.
+        // Use normal mode here (no e2e=1) to exercise the real join-link flow, from a
+        // dashboard link (a bare address opens the landing page, behind the intro).
         // Use same-origin signaling so this scenario stays independent from the
         // external signaling process (which is intentionally killed earlier).
-        await sender.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
+        await sender.goto(`${baseUrl}/index.html?dashboard=1`, { waitUntil: 'domcontentloaded' });
 
         // Set room ID and ensure join link will include passphrase.
         await sender.evaluate((id) => {

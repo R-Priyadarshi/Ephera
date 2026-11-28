@@ -202,23 +202,38 @@ async function readLayout(page, mode) {
   }, mode);
 }
 
-// Runs in the page before anything else does: a visitor's browser, not an automated one,
-// and a record of when the landing page was there and when the intro was gone.
+// The landing page's HTML is in index.html from the start. It works once its script has taken
+// it over and marked the root (premium-dashboard/src/embed.jsx).
+const LANDING_READY = '#landing-react-root[data-ready]';
+
+// Runs in the page before anything else does: a record of when the landing page was ready and
+// when the intro was gone. The browser stays an automated one, as a search engine's is: it is
+// shown what a person is shown.
 function watchVisit() {
-  Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false });
   const visit = { readyAt: 0, doneAt: 0 };
   window.__visit = visit;
   let pending = false;
   const observer = new MutationObserver(() => markReady());
   function markReady() {
-    if (pending || document.readyState !== 'complete' || !document.querySelector('#hero h1')) return;
+    if (pending || document.readyState !== 'complete' || !document.querySelector('#landing-react-root[data-ready]')) return;
     pending = true;
     observer.disconnect();
     document.fonts.ready.then(() => { visit.readyAt = performance.now(); });
   }
   window.addEventListener('load', markReady);
-  observer.observe(document, { childList: true, subtree: true });
+  observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-ready'] });
   window.addEventListener('ephera:preloader-complete', () => { visit.doneAt = performance.now(); });
+}
+
+// The landing page is in front and works: its script has taken over the HTML.
+async function waitForLanding(page) {
+  await page.locator(LANDING_READY).waitFor({ state: 'attached' });
+  await page.locator('#hero h1').waitFor({ state: 'visible' });
+}
+
+async function landingWorks(page) {
+  if ((await page.locator(LANDING_READY).count()) !== 1) return false;
+  return page.locator('#hero h1').isVisible();
 }
 
 const LANDING_SCRIPT = '**/landing-react/landing-react.js*';
@@ -398,7 +413,7 @@ async function runLandingOnly(browser, baseUrl, width) {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await assertPreloader(page, width, releaseLanding);
     await page.waitForLoadState('networkidle');
-    await page.locator('#hero h1').waitFor({ state: 'visible' });
+    await waitForLanding(page);
     await page.evaluate(() => document.fonts.ready);
     await assertVisible(page, LANDING_SECTIONS, `landing ${width}px`);
 
@@ -506,7 +521,7 @@ async function assertPreloader(page, width, releaseLanding) {
   // Three ways in, one per width.
   const stillLoading = async (after) => {
     assert.strictEqual(await preloader.isVisible(), true, `preloader ${width}px opened ${after}, onto a page that was not there`);
-    assert.strictEqual(await page.locator('#hero h1').count(), 0, `preloader ${width}px: the landing page arrived while it was held back`);
+    assert.strictEqual(await page.locator(LANDING_READY).count(), 0, `preloader ${width}px: the landing page started to work while it was held back`);
   };
   if (width === VIEWPORTS[0]) {
     // Nobody clicks. Long after it has played, it is still there, because the page is not.
@@ -523,7 +538,7 @@ async function assertPreloader(page, width, releaseLanding) {
     releaseLanding();
     await preloader.waitFor({ state: 'hidden', timeout: 6_000 });
   }
-  assert.strictEqual(await page.locator('#hero h1').count(), 1, `preloader ${width}px opened before the landing page was there`);
+  assert.strictEqual(await page.locator(LANDING_READY).count(), 1, `preloader ${width}px opened before the landing page worked`);
 
   const released = await page.evaluate(() => ({
     enabledClass: document.documentElement.classList.contains('ephera-preloader-enabled'),
@@ -555,7 +570,7 @@ async function runViewport(browser, baseUrl, width) {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await assertPreloader(page, width, releaseLanding);
     await page.waitForLoadState('networkidle');
-    await page.locator('#hero h1').waitFor({ state: 'visible' });
+    await waitForLanding(page);
     await page.evaluate(() => document.fonts.ready);
     await assertVisible(page, LANDING_SECTIONS, `landing ${width}px`);
     assertLayout(await readLayout(page, 'landing'), `landing ${width}px`);
@@ -621,9 +636,6 @@ async function runViewport(browser, baseUrl, width) {
     const joinLink = await page.locator('#join-link').inputValue();
     const passphrase = await page.locator('#passphrase').inputValue();
     const peerContext = await page.context().browser().newContext({ viewport: { width, height: 900 }, acceptDownloads: true });
-    await peerContext.addInitScript(() => {
-      Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false });
-    });
     const peer = await peerContext.newPage();
     const peerErrors = [];
     peer.on('console', (message) => {
@@ -843,7 +855,7 @@ async function runIntroAtSize(browser, baseUrl, viewport) {
     const releaseLanding = await holdLanding(page);
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await assertPreloader(page, viewport.width, releaseLanding);
-    await page.locator('#hero h1').waitFor({ state: 'visible' });
+    await waitForLanding(page);
     assert.deepStrictEqual(errors, [], `intro ${viewport.width}x${viewport.height}: console errors`);
     console.log(`PASS intro ${viewport.width}x${viewport.height}`);
   } finally {
@@ -858,7 +870,7 @@ async function runReducedMotion(browser, baseUrl) {
   try {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await page.locator('#ephera-preloader').waitFor({ state: 'hidden', timeout: 6_000 });
-    await page.locator('#hero h1').waitFor({ state: 'visible' });
+    await waitForLanding(page);
     assert.strictEqual(await page.evaluate(() => document.querySelector('main.app').inert), false, 'reduced motion: the intro did not release the page');
     const visit = await page.evaluate(() => window.__visit);
     assert(visit.doneAt - visit.readyAt < 1_000, `reduced motion: the intro stayed ${Math.round(visit.doneAt - visit.readyAt)} ms after the page was there`);
@@ -886,7 +898,7 @@ async function runIntroPlays(browser, baseUrl) {
     // And it does not linger: gone within its exit of the later of the two things it waits for.
     const waited = visit.doneAt - Math.max(visit.readyAt, 1_700);
     assert(waited < 1_500, `the intro stayed ${Math.round(waited)} ms after it had played and the page was there`);
-    assert.strictEqual(await page.locator('#hero h1').isVisible(), true, 'the intro opened onto nothing');
+    assert.strictEqual(await landingWorks(page), true, 'the intro opened onto a landing page that did not work');
     assert.strictEqual(await page.evaluate(() => document.querySelector('#ephera-preloader-status').textContent), 'Ready', 'intro: status once the page is there');
     console.log('PASS intro plays and opens by itself');
   } finally {
@@ -908,7 +920,7 @@ async function runSkipIntro(browser, baseUrl) {
     // there, whichever came last. Played out, it would take 1.7 s and the exit on top.
     const waited = visit.doneAt - Math.max(clickedAt, visit.readyAt);
     assert(waited < 1_400, `skipped intro was gone ${Math.round(waited)} ms after it could go (click ${Math.round(clickedAt)}, page ${Math.round(visit.readyAt)}, gone ${Math.round(visit.doneAt)})`);
-    assert.strictEqual(await page.locator('#hero h1').isVisible(), true, 'skipped intro: no landing page behind it');
+    assert.strictEqual(await landingWorks(page), true, 'skipped intro: no working landing page behind it');
     console.log('PASS skip intro');
   } finally {
     await context.close();
@@ -939,7 +951,7 @@ async function runLandingFetchedAgain(browser, baseUrl) {
     // Seen first: an element that is not in the document yet also counts as hidden.
     await page.locator('#ephera-preloader').waitFor({ state: 'visible', timeout: 5_000 });
     await page.locator('#ephera-preloader').waitFor({ state: 'hidden', timeout: 12_000 });
-    assert.strictEqual(await page.locator('#hero h1').isVisible(), true, 'landing fetched again: the intro opened onto nothing');
+    assert.strictEqual(await landingWorks(page), true, 'landing fetched again: the intro opened onto a landing page that did not work');
     // The same clock on both sides: the page's time origin plus its own time.
     const doneAt = await page.evaluate(() => performance.timeOrigin + window.__visit.doneAt);
     assert(releasedAt > 0 && doneAt > releasedAt, `landing fetched again: the intro was gone ${Math.round(releasedAt - doneAt)} ms before the landing page was let through`);
@@ -979,9 +991,6 @@ async function runLandingNeverArrives(browser, baseUrl) {
 // the landing page is fetched until "About Ephera" asks for it.
 async function runDashboardLink(browser, baseUrl) {
   const context = await browser.newContext({ viewport: { width: 320, height: 900 } });
-  await context.addInitScript(() => {
-    Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false });
-  });
   const page = await context.newPage();
   const errors = collectErrors(page);
   const requests = watchRequests(page, baseUrl);
@@ -998,12 +1007,14 @@ async function runDashboardLink(browser, baseUrl) {
       || entry.includes('-600-')
     ));
     assert.deepStrictEqual(unneeded, [], 'dashboard link fetched what only the landing page, the intro or a QR code needs');
-    assert.strictEqual(await page.locator('#hero').count(), 0, 'dashboard link: the landing page is in the document');
+    // Its HTML is in the page, for anything that reads HTML, but out of sight and not working.
+    assert.strictEqual(await page.locator('#landing-shell').isVisible(), false, 'dashboard link: the landing page shows');
+    assert.strictEqual(await page.locator(LANDING_READY).count(), 0, 'dashboard link: the landing page was started');
     assertLayout(await readLayout(page, 'dashboard'), 'dashboard link 320px');
 
     await page.locator('#return-landing').click();
     await page.locator('.app-shell-landing').waitFor({ state: 'visible', timeout: 10_000 });
-    await page.locator('#hero h1').waitFor({ state: 'visible' });
+    await waitForLanding(page);
     await page.evaluate(() => document.fonts.ready);
     assert.deepStrictEqual(
       requests.paths().filter((entry) => entry.startsWith('/landing-react/landing-react.js')),
@@ -1052,7 +1063,7 @@ async function runAboutCannotLoad(browser, baseUrl) {
     blocked = false;
     await page.locator('#return-landing').click();
     await page.locator('.app-shell-landing').waitFor({ state: 'visible', timeout: 10_000 });
-    await page.locator('#hero h1').waitFor({ state: 'visible' });
+    await waitForLanding(page);
     assert.deepStrictEqual(
       requests.paths().filter((entry) => entry.startsWith('/landing-react/landing-react.js')),
       ['/landing-react/landing-react.js', '/landing-react/landing-react.js?attempt=1'],
@@ -1107,6 +1118,8 @@ async function runPageHead(browser, baseUrl) {
         ogImage: attr('meta[property="og:image"]', 'content'),
         ogUrl: attr('meta[property="og:url"]', 'content'),
         card: attr('meta[name="twitter:card"]', 'content'),
+        robots: attr('meta[name="robots"]', 'content'),
+        structured: [...document.querySelectorAll('script[type="application/ld+json"]')].map((el) => el.textContent),
         icons: [...document.head.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map((el) => el.getAttribute('href')),
         thirdParty: [...document.querySelectorAll('script[src], link[href], img[src]')]
           .map((el) => el.getAttribute('src') || el.getAttribute('href'))
@@ -1123,6 +1136,47 @@ async function runPageHead(browser, baseUrl) {
     assert.strictEqual(head.card, 'summary_large_image', 'page head: twitter:card');
     assert.deepStrictEqual(head.icons, ['/favicon.ico', '/favicon.svg', '/apple-touch-icon.png'], 'page head: icons, in the order browsers need');
     assert.deepStrictEqual(head.thirdParty, [], 'page head: the page points at another site');
+    assert.strictEqual(head.robots, 'max-image-preview:large', 'page head: what search engines may show');
+    // The site's name for search results, as structured data.
+    assert.strictEqual(head.structured.length, 1, 'page head: structured data blocks');
+    const site = JSON.parse(head.structured[0]);
+    assert.deepStrictEqual(
+      { context: site['@context'], type: site['@type'], name: site.name, url: site.url, description: site.description },
+      { context: 'https://schema.org', type: 'WebSite', name: 'Ephera', url: head.canonical, description: head.description },
+      'page head: structured data',
+    );
+
+    // What search engines ask the site for by name.
+    const robotsFile = await fetch(`${baseUrl}robots.txt`);
+    assert.strictEqual(robotsFile.status, 200, 'robots.txt is not served');
+    assert.strictEqual(robotsFile.headers.get('content-type'), 'text/plain; charset=utf-8', 'robots.txt: kind of file');
+    const robotsText = await robotsFile.text();
+    assert(/^User-agent: \*$/m.test(robotsText) && /^Allow: \/$/m.test(robotsText), `robots.txt: ${robotsText}`);
+    assert(!/^Disallow:/im.test(robotsText), 'robots.txt keeps search engines out of something');
+    assert(/^Sitemap: https:\/\/ephera\.onrender\.com\/sitemap\.xml$/m.test(robotsText), 'robots.txt: no sitemap');
+    const sitemapFile = await fetch(`${baseUrl}sitemap.xml`);
+    assert.strictEqual(sitemapFile.status, 200, 'sitemap.xml is not served');
+    assert.strictEqual(sitemapFile.headers.get('content-type'), 'application/xml; charset=utf-8', 'sitemap.xml: kind of file');
+    const sitemapText = await sitemapFile.text();
+    const sitemap = await page.evaluate((text) => {
+      const xml = new DOMParser().parseFromString(text, 'application/xml');
+      return {
+        wellFormed: !xml.querySelector('parsererror'),
+        namespace: xml.documentElement.namespaceURI,
+        locations: [...xml.getElementsByTagName('loc')].map((el) => el.textContent.trim()),
+        lastmod: [...xml.getElementsByTagName('lastmod')].map((el) => el.textContent.trim()),
+      };
+    }, sitemapText);
+    assert.strictEqual(sitemap.wellFormed, true, 'sitemap.xml is not well-formed XML');
+    assert.strictEqual(sitemap.namespace, 'http://www.sitemaps.org/schemas/sitemap/0.9', 'sitemap.xml: namespace');
+    assert.deepStrictEqual(sitemap.locations, [head.canonical], 'sitemap.xml: addresses');
+    assert(
+      sitemap.lastmod.length === 1 && /^\d{4}-\d{2}-\d{2}$/.test(sitemap.lastmod[0]) && Date.parse(sitemap.lastmod[0]) <= Date.now(),
+      `sitemap.xml: last changed ${sitemap.lastmod}`,
+    );
+    const keyFile = await fetch(`${baseUrl}indexnow-key.txt`);
+    assert.strictEqual(keyFile.headers.get('content-type'), 'text/plain; charset=utf-8', 'indexnow-key.txt: kind of file');
+    assert(/^[a-f0-9]{32}$/.test(await keyFile.text()), 'indexnow-key.txt is not a key');
 
     const fontsCss = await (await fetch(`${baseUrl}fonts.css`)).text();
     const fontFiles = [...fontsCss.matchAll(/url\("([^"]+)"\)/g)].map((match) => `/${match[1]}`);
@@ -1154,6 +1208,106 @@ async function runPageHead(browser, baseUrl) {
     });
     assert.strictEqual(icon, true, 'page head: favicon.ico cannot be drawn');
     console.log('PASS page head');
+  } finally {
+    await context.close();
+  }
+}
+
+const GOOGLEBOT_SMARTPHONE = 'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+
+// What a search engine reads. One that only reads HTML finds the whole landing page in it, the
+// folded guide included. One that runs the page does so in an automated browser: it is shown
+// the landing page, as a person is, and the page's script takes that HTML over rather than
+// drawing it again (a drawing that did not match would be thrown away and replaced).
+async function runSearchEngineView(browser, baseUrl) {
+  const response = await fetch(baseUrl);
+  assert.strictEqual(response.status, 200, 'search engines: the page is not served');
+  const html = await response.text();
+  assert(!/noindex/i.test(html), 'search engines: the page asks not to be indexed');
+  const root = html.match(/<div id="landing-react-root"[^>]*>(.*)<\/div>[ \t]*$/m);
+  assert(root, 'search engines: the landing page is not in the HTML');
+  const landing = root[1].replace(/<!-- -->/g, '');
+  assert.strictEqual((landing.match(/<h1[\s>]/g) || []).length, 1, 'search engines: headings of the first rank in the landing page');
+  for (const words of [
+    '>Send files straight from one device to another.</h1>',
+    'No account and no upload.',
+    'Two devices, three steps.',
+    'What happens to your files.',
+    '>Limits</p>',
+    'If a tab is closed, an unfinished file has to be sent again from the start.',
+    'The complete feature manual.',
+    'Send your first file.',
+  ]) {
+    assert(landing.includes(words), `search engines: "${words}" is not in the HTML`);
+  }
+
+  const context = await browser.newContext({ viewport: { width: 412, height: 915 }, userAgent: GOOGLEBOT_SMARTPHONE });
+  await context.addInitScript(() => {
+    // The landing page's first element as the HTML brings it, to tell whether it is kept.
+    const keep = () => {
+      const first = document.querySelector('#landing-react-root > *');
+      if (first && !window.__landingFromHtml) window.__landingFromHtml = first;
+    };
+    new MutationObserver(keep).observe(document, { childList: true, subtree: true });
+  });
+  const page = await context.newPage();
+  const errors = collectErrors(page);
+  try {
+    // Years after the build: nothing in the first drawing may depend on the clock.
+    await page.clock.setFixedTime(new Date('2031-06-15T12:00:00Z'));
+    await page.goto(baseUrl, { waitUntil: 'load' });
+    assert.strictEqual(await page.evaluate(() => navigator.webdriver), true, 'search engines: this browser does not say it is automated');
+    assert.strictEqual(await page.evaluate(() => new Date().getFullYear()), 2031, 'search engines: the clock was not moved');
+    await page.locator('#ephera-preloader').waitFor({ state: 'hidden', timeout: 14_000 });
+    await waitForLanding(page);
+    const view = await page.evaluate(() => ({
+      landing: document.querySelector('main.app').classList.contains('app-shell-landing'),
+      dashboardHidden: document.getElementById('dashboard-shell').hidden,
+      kept: document.querySelector('#landing-react-root > *') === window.__landingFromHtml,
+      heading: document.querySelector('#hero h1').textContent,
+    }));
+    assert.deepStrictEqual(view, {
+      landing: true,
+      dashboardHidden: true,
+      kept: true,
+      heading: 'Send files straight from one device to another.',
+    }, 'search engines: what a rendering crawler is shown');
+    // The page works: the full guide opens.
+    await page.locator('#how-to-use').getByRole('button', { name: 'Read the full guide' }).click();
+    await page.waitForFunction(() => document.getElementById('how-full-guide').open === true);
+    assert.deepStrictEqual(errors, [], 'search engines: console errors');
+    console.log('PASS what search engines read');
+  } finally {
+    await context.close();
+  }
+}
+
+// A join link is not a page to keep in a search index, nor another address for the home page.
+// And a visit that opens on the dashboard never shows the landing page's HTML, not even before
+// the app's script has run: app.js is held back here.
+async function runDashboardVisitsBeforeTheApp(browser, baseUrl) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const readHead = () => page.evaluate(() => ({
+    robots: document.head.querySelector('meta[name="robots"]').getAttribute('content'),
+    canonical: document.head.querySelectorAll('link[rel="canonical"]').length,
+  }));
+  try {
+    await page.route('**/app.js', (route) => route.abort());
+    for (const [address, robots, canonical] of [
+      ['?roomId=a-room-from-a-search&autojoin=1', 'noindex', 0],
+      ['?dashboard=1', 'max-image-preview:large', 1],
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      await page.goto(`${baseUrl}${address}`, { waitUntil: 'load' });
+      // eslint-disable-next-line no-await-in-loop
+      assert.deepStrictEqual(await readHead(), { robots, canonical }, `${address}: what it tells search engines`);
+      // eslint-disable-next-line no-await-in-loop
+      assert.strictEqual(await page.locator('#landing-shell').isVisible(), false, `${address}: the landing page shows before the app has started`);
+      // eslint-disable-next-line no-await-in-loop
+      assert.strictEqual(await page.locator('#guide-title').isVisible(), true, `${address}: no dashboard`);
+    }
+    console.log('PASS join links and dashboard links before the app starts');
   } finally {
     await context.close();
   }
@@ -1195,6 +1349,8 @@ async function run() {
     await runAboutCannotLoad(browser, base);
     await runWithoutJavaScript(browser, base);
     await runPageHead(browser, base);
+    await runSearchEngineView(browser, base);
+    await runDashboardVisitsBeforeTheApp(browser, base);
     console.log('PASS all mobile landing and dashboard layout gates');
   } finally {
     if (browser) await browser.close();

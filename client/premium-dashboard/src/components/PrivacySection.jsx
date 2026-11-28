@@ -18,9 +18,9 @@ const promises = [
 ];
 
 const limits = [
-  'Both devices have to be online at the same time, with the page open.',
-  'A dropped connection continues from where it stopped. A closed tab does not: that file is sent again.',
-  'Very large files need Chrome or Edge on a computer, which save straight to a folder. Other browsers hold a file in memory until it is complete, up to a limit shown on the page.'
+  'Both devices have to be online at the same time, with the page open. Nothing waits on a server for later.',
+  'If the connection drops, the file continues from where it stopped. If a tab is closed, an unfinished file has to be sent again from the start.',
+  'To receive very large files, use Chrome or Edge on a computer: they save straight to a folder. Other browsers keep a file in memory until it is complete, up to a limit shown when you choose how to receive.'
 ];
 
 export default function PrivacySection() {
@@ -32,7 +32,7 @@ export default function PrivacySection() {
             <p className="landing-kicker">Privacy</p>
             <h2 className="landing-title mt-4 max-w-[12ch]">What happens to your files.</h2>
             <p className="landing-copy-soft mt-6 max-w-[25rem]">
-              They go from one device to the other. That is all. Here is what that means, and what Ephera does not do.
+              They go from one device to the other. That is all. Here is what that means, and where the limits are.
             </p>
           </div>
 
@@ -47,7 +47,7 @@ export default function PrivacySection() {
             </div>
 
             <article className="landing-panel-strong px-6 py-7 sm:px-7 sm:py-8">
-              <p className="landing-kicker">What it does not do</p>
+              <p className="landing-kicker">Limits</p>
               <ul className="privacy-limits mt-5">
                 {limits.map((limit) => (
                   <li key={limit}>{limit}</li>

@@ -289,9 +289,19 @@ function watchRequests(page, baseUrl) {
   };
 }
 
-// An automated browser is sent straight to the dashboard. These visits are a person's.
-function asVisitor() {
-  Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false });
+// The landing page's HTML is in index.html from the start; it works once its script has taken
+// it over and marked the root. The browsers here stay automated, as a search engine's are, and
+// are shown what a person is shown.
+const LANDING_READY = '#landing-react-root[data-ready]';
+
+// Keeps the landing page's first element as the HTML brings it, to tell later whether the
+// script took it over (as it should) or threw it away and drew a new one (a mismatch).
+function keepLandingFromHtml() {
+  const keep = () => {
+    const first = document.querySelector('#landing-react-root > *');
+    if (first && !window.__landingFromHtml) window.__landingFromHtml = first;
+  };
+  new MutationObserver(keep).observe(document, { childList: true, subtree: true });
 }
 
 async function runFrontDoor({ baseUrl, engine }) {
@@ -300,7 +310,7 @@ async function runFrontDoor({ baseUrl, engine }) {
   // 1. A first visit: the intro, which opens by itself onto the landing page.
   {
     const context = await engine.browser.newContext({ viewport: { width: 1280, height: 900 } });
-    await context.addInitScript(asVisitor);
+    await context.addInitScript(keepLandingFromHtml);
     const page = await context.newPage();
     const errors = [];
     watchErrors(page, errors);
@@ -309,9 +319,12 @@ async function runFrontDoor({ baseUrl, engine }) {
       await page.goto(`${baseUrl}/`, { waitUntil: 'commit' });
       await page.locator('#ephera-preloader').waitFor({ state: 'visible', timeout: 10_000 });
       await page.locator('#ephera-preloader').waitFor({ state: 'hidden', timeout: 20_000 });
+      await page.locator(LANDING_READY).waitFor({ state: 'attached', timeout: 5_000 });
       await page.locator('#hero h1').waitFor({ state: 'visible', timeout: 5_000 });
       await page.evaluate(() => document.fonts.ready);
       const state = await page.evaluate(() => ({
+        automated: navigator.webdriver === true,
+        kept: document.querySelector('#landing-react-root > *') === window.__landingFromHtml,
         inert: document.querySelector('main.app').inert,
         headline: getComputedStyle(document.querySelector('#hero h1')).fontFamily.split(',')[0].replace(/["']/g, ''),
         sora: document.fonts.check('700 32px "Sora"'),
@@ -321,6 +334,8 @@ async function runFrontDoor({ baseUrl, engine }) {
         qrLibraries: `${typeof window.qrcode}/${typeof window.jsQR}`,
       }));
       assert.deepStrictEqual(state, {
+        automated: true,
+        kept: true,
         inert: false,
         headline: 'Sora',
         sora: true,
@@ -345,7 +360,6 @@ async function runFrontDoor({ baseUrl, engine }) {
   //    "About Ephera" asks for it. Its first fetch fails here; pressing again fetches again.
   {
     const context = await engine.browser.newContext({ viewport: { width: 1280, height: 900 } });
-    await context.addInitScript(asVisitor);
     const page = await context.newPage();
     const errors = [];
     watchErrors(page, errors);
@@ -365,6 +379,7 @@ async function runFrontDoor({ baseUrl, engine }) {
       blocked = false;
       await page.locator('#return-landing').click();
       await page.locator('.app-shell-landing').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.locator(LANDING_READY).waitFor({ state: 'attached', timeout: 5_000 });
       await page.locator('#hero h1').waitFor({ state: 'visible', timeout: 5_000 });
       assert.deepStrictEqual(
         requests.landing(),

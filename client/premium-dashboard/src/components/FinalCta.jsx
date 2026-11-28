@@ -1,6 +1,8 @@
-export default function FinalCta({ onLaunchDashboard, scrollToSection }) {
-  const currentYear = new Date().getFullYear();
+// The year Ephera was first published, which is the year a copyright notice names. A year read
+// from the clock would also differ between the page drawn at build time and the browser's.
+const FIRST_PUBLISHED = 2026;
 
+export default function FinalCta({ onLaunchDashboard, scrollToSection }) {
   const scroll = (id) => {
     if (typeof scrollToSection === 'function') scrollToSection(id);
   };
@@ -31,7 +33,7 @@ export default function FinalCta({ onLaunchDashboard, scrollToSection }) {
 
         <footer className="landing-footer mt-8 flex flex-col gap-2 border-t border-white/10 pt-6 text-center font-mono text-[0.68rem] uppercase tracking-[0.16em] text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:text-left">
           <p>Engineered by R. Priyadarshi</p>
-          <p>Ephera &copy; {currentYear} All rights reserved.</p>
+          <p>Ephera &copy; {FIRST_PUBLISHED} All rights reserved.</p>
         </footer>
       </div>
     </section>
