@@ -152,6 +152,16 @@ function sanitizeMeta(value) {
     out.total = value.total;
   }
 
+  // Which run of files this one belongs to and how large that run is, so the receiver can
+  // show how far the whole batch has got (client/tally.js). All three or none.
+  if (typeof value.run === 'string' && /^[0-9a-f]{32}$/.test(value.run)
+    && Number.isSafeInteger(value.runFiles) && value.runFiles >= 1
+    && Number.isSafeInteger(value.runBytes) && value.runBytes >= 0) {
+    out.run = value.run;
+    out.runFiles = value.runFiles;
+    out.runBytes = value.runBytes;
+  }
+
   if (!out.name && !out.type && !Number.isFinite(out.size) && !out.path) return null;
   return out;
 }
@@ -270,24 +280,33 @@ class EpheraSender {
 
     // Serialize metadata once per transfer (small, bounded).
     if (this._metaObj) {
-      let json = null;
-      try {
-        const m = this._metaObj;
-        json = JSON.stringify({
-          v: 1,
-          ...(m.name ? { name: m.name } : null),
-          ...(m.type ? { type: m.type } : null),
-          ...(Number.isFinite(m.size) ? { size: m.size } : null),
-          ...(m.path ? { path: m.path } : null),
-          ...(m.fid ? { fid: m.fid } : null),
-          ...(Number.isSafeInteger(m.off) ? { off: m.off, total: m.total } : null),
-        });
-      } catch {}
+      const m = this._metaObj;
+      const core = {
+        v: 1,
+        ...(m.name ? { name: m.name } : null),
+        ...(m.type ? { type: m.type } : null),
+        ...(Number.isFinite(m.size) ? { size: m.size } : null),
+        ...(m.path ? { path: m.path } : null),
+        ...(m.fid ? { fid: m.fid } : null),
+        ...(Number.isSafeInteger(m.off) ? { off: m.off, total: m.total } : null),
+      };
+      // The run totals are the first thing to go when the metadata would not fit: the
+      // receiver can do without them, not without the name and the size.
+      const candidates = m.run
+        ? [{ ...core, run: m.run, runFiles: m.runFiles, runBytes: m.runBytes }, core]
+        : [core];
 
-      if (json) {
+      for (const candidate of candidates) {
+        let json = null;
+        try {
+          json = JSON.stringify(candidate);
+        } catch {}
+        if (!json) continue;
+
         const bytes = _enc.encode(json);
         if (bytes.byteLength > 0 && bytes.byteLength <= MAX_META_PLAINTEXT_BYTES) {
           this._metaPlain = bytes;
+          break;
         }
       }
     }

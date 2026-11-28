@@ -4733,6 +4733,217 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: files the receiver was still writing were confirmed once, not refused and not saved twice ---`);
     }
 
+    // The line above the transfer rows that speaks for the whole batch, as a person reads it.
+    function overallState(page) {
+      return page.evaluate(() => {
+        const s = window.__epheraE2E || {};
+        const box = document.getElementById('transfers-overall');
+        const read = (side) => {
+          const row = document.getElementById(`overall-${side}`);
+          const bar = document.getElementById(`overall-${side}-bar`);
+          const fill = document.getElementById(`overall-${side}-fill`);
+          return {
+            shown: !!box && !box.hidden && !!row && !row.hidden,
+            label: document.getElementById(`overall-${side}-label`).textContent,
+            text: document.getElementById(`overall-${side}-text`).textContent,
+            tone: row ? row.dataset.tone : '',
+            now: bar ? Number(bar.getAttribute('aria-valuenow')) : -1,
+            width: fill ? fill.style.width : '',
+          };
+        };
+        return {
+          out: read('out'),
+          in: read('in'),
+          outFiles: s.overallOut ? s.overallOut.files : 0,
+          inFiles: s.overallIn ? s.overallIn.files : 0,
+          guide: (document.getElementById('guide-detail') || {}).textContent || '',
+        };
+      });
+    }
+
+    async function runOverallProgressScenario() {
+      const label = 'overall-progress';
+      // One line for the whole batch on both devices. It counts up while twelve files go
+      // across, says "Paused" while the connection is being restored, ends on the number
+      // of files that arrived, and names the ones that did not. One file alone gets no
+      // such line: its own row says it all.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&recvDelayMs=60' });
+      const files = [];
+      for (let i = 0; i < 12; i++) {
+        files.push({
+          name: `whole-${String(i).padStart(2, '0')}.bin`,
+          mimeType: 'application/octet-stream',
+          buffer: crypto.randomBytes(300 * 1024 * (i + 1)),
+        });
+      }
+      const LIVE = /^(\d+) of (\d+) files · (\d+)% · (.+) of (.+)$/;
+      const describe = (state) => JSON.stringify([state.out, state.in]);
+
+      try {
+        await installFakeFolderPicker(receiver);
+        await receiver.evaluate(() => document.getElementById('pick-receive-folder').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): one file gets no line of its own ---`);
+        await sendOneFile(sender, 'alone.bin', crypto.randomBytes(200 * 1024));
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 1, null, { timeout: 20_000 });
+        for (const page of [sender, receiver]) {
+          const state = await overallState(page);
+          if (state.out.shown || state.in.shown) throw new Error(`A single file got an overall line: ${describe(state)}`);
+        }
+
+        console.log(`--- E2E (${label}): twelve files: the sender knows the total at once, the receiver is told ---`);
+        await sender.setInputFiles('#file-input', files);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        let s = await overallState(sender);
+        let m = LIVE.exec(s.out.text);
+        if (!s.out.shown || s.out.label !== 'Sending' || !m || m[1] !== '0' || m[2] !== '12') {
+          throw new Error(`Sender line right after Send: ${describe(s)}`);
+        }
+        if (s.in.shown) throw new Error('The sender shows a line for files it is not receiving');
+        await sender.waitForFunction(() => document.getElementById('guide-detail').textContent.includes('Keep this tab open'), null, { timeout: 10_000 });
+        s = await overallState(sender);
+        if (!s.guide.includes('continues from where it stopped') || s.guide.includes('from the start')) {
+          throw new Error(`The hint during a transfer still predates resume: "${s.guide}"`);
+        }
+        // Told, not counted: the receiver says twelve while most of them have yet to start.
+        await receiver.waitForFunction(() => {
+          const o = window.__epheraE2E.overallIn;
+          return !!o && o.visible && o.files === 12 && o.label === 'Receiving'
+            && document.querySelectorAll('#transfers .transfer-in').length < 12;
+        }, null, { timeout: 15_000 });
+
+        console.log(`--- E2E (${label}): both lines count up ---`);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) >= 3, null, { timeout: 40_000 });
+        s = await overallState(sender);
+        let r = await overallState(receiver);
+        const midway = {};
+        for (const [who, side, word] of [['sender', s.out, 'Sending'], ['receiver', r.in, 'Receiving']]) {
+          m = LIVE.exec(side.text);
+          if (!side.shown || side.label !== word || !m) throw new Error(`${who} line mid-way: ${JSON.stringify(side)}`);
+          const done = Number(m[1]);
+          const pct = Number(m[3]);
+          if (m[2] !== '12' || done < 1 || done > 11 || pct < 1 || pct > 99) throw new Error(`${who} line mid-way: ${JSON.stringify(side)}`);
+          if (side.now !== pct || side.width !== `${pct}%` || side.tone !== 'live') {
+            throw new Error(`${who} bar does not match its text: ${JSON.stringify(side)}`);
+          }
+          midway[who] = pct;
+        }
+        if (r.out.shown) throw new Error('The receiver shows a line for files it is not sending');
+        // The sender counts what the receiver confirmed. Counting what it handed to the
+        // connection would put it near 100% here, with a receiver this slow.
+        if (midway.sender > midway.receiver + 5) {
+          throw new Error(`The sender claims ${midway.sender}% while the receiver has ${midway.receiver}%`);
+        }
+
+        console.log(`--- E2E (${label}): the link drops: both lines say so, then carry on ---`);
+        const paused = [
+          sender.waitForFunction(() => document.getElementById('overall-out-label').textContent === 'Paused'
+            && document.getElementById('overall-out').dataset.tone === 'paused', null, { timeout: 8_000 }),
+          receiver.waitForFunction(() => document.getElementById('overall-in-label').textContent === 'Paused'
+            && document.getElementById('overall-in').dataset.tone === 'paused', null, { timeout: 8_000 }),
+        ];
+        await receiver.evaluate(() => window.__epheraE2E.dropLink());
+        await Promise.all(paused);
+        const deliveredAtDrop = await sender.evaluate(() => window.__epheraE2E.deliveredSavedCount || 0);
+        if (deliveredAtDrop >= 13) throw new Error('The link dropped too late to interrupt anything');
+
+        await waitLinkVerified(sender, receiver);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 13, null, { timeout: 120_000 });
+        await receiver.waitForFunction(() => {
+          const o = window.__epheraE2E.overallIn;
+          return !!o && o.label === 'Received';
+        }, null, { timeout: 10_000 });
+        s = await overallState(sender);
+        r = await overallState(receiver);
+        const DONE = /^12 of 12 files · [\d.]+ (KB|MB)$/;
+        if (!s.out.shown || s.out.label !== 'Sent' || !DONE.test(s.out.text) || s.out.tone !== 'done' || s.out.now !== 100 || s.out.width !== '100%') {
+          throw new Error(`Sender line when everything was delivered: ${JSON.stringify(s.out)}`);
+        }
+        if (!r.in.shown || r.in.label !== 'Received' || r.in.text !== s.out.text || r.in.tone !== 'done' || r.in.now !== 100) {
+          throw new Error(`Receiver line when everything arrived: ${JSON.stringify(r.in)} (sender: ${s.out.text})`);
+        }
+        const resumed = await sender.evaluate(() => window.__epheraE2E.resumedOutboundCount || 0);
+        if (resumed < 1) throw new Error('Nothing was continued, so the lines were not tested across a drop');
+
+        console.log(`--- E2E (${label}): a new batch starts a new count, and a file that is stopped is named ---`);
+        const second = [
+          // Large enough to be still going when the two small ones have been delivered.
+          { name: 'stopped.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(16 * MIB) },
+          { name: 'kept-a.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(200 * 1024) },
+          { name: 'kept-b.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(200 * 1024) },
+        ];
+        await sender.setInputFiles('#file-input', second);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        s = await overallState(sender);
+        m = LIVE.exec(s.out.text);
+        if (s.out.label !== 'Sending' || !m || m[1] !== '0' || m[2] !== '3') {
+          throw new Error(`Sender line for the second batch: ${JSON.stringify(s.out)}`);
+        }
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 15, null, { timeout: 40_000 });
+        r = await overallState(receiver);
+        if (r.inFiles !== 3 || r.in.label !== 'Receiving') throw new Error(`Receiver line for the second batch: ${JSON.stringify(r.in)}`);
+        const stopped = await sender.evaluate(() => {
+          const row = Array.from(document.querySelectorAll('#transfers .transfer-out'))
+            .find((el) => el.textContent.includes('stopped.bin'));
+          const btn = row ? row.querySelector('.transfer-cancel') : null;
+          if (!btn || btn.hidden || btn.disabled) return false;
+          btn.click();
+          return true;
+        });
+        if (!stopped) throw new Error('The large file could not be cancelled');
+
+        await Promise.all([
+          sender.waitForFunction(() => window.__epheraE2E.overallOut && window.__epheraE2E.overallOut.label === 'Sent', null, { timeout: 15_000 }),
+          receiver.waitForFunction(() => window.__epheraE2E.overallIn && window.__epheraE2E.overallIn.label === 'Received', null, { timeout: 15_000 }),
+        ]);
+        s = await overallState(sender);
+        r = await overallState(receiver);
+        if (!/^2 of 3 files · [\d.]+ (KB|MB) · 1 not delivered$/.test(s.out.text) || s.out.tone !== 'attention') {
+          throw new Error(`Sender line after a file was stopped: ${JSON.stringify(s.out)}`);
+        }
+        if (!/^2 of 3 files · [\d.]+ (KB|MB) · 1 not received$/.test(r.in.text) || r.in.tone !== 'attention') {
+          throw new Error(`Receiver line after a file was stopped: ${JSON.stringify(r.in)}`);
+        }
+
+        console.log(`--- E2E (${label}): files going the other way get a line of their own ---`);
+        await installFakeFolderPicker(sender);
+        await sender.evaluate(() => document.getElementById('pick-receive-folder').click());
+        await receiver.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await receiver.setInputFiles('#file-input', [
+          { name: 'back-a.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(150 * 1024) },
+          { name: 'back-b.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(150 * 1024) },
+        ]);
+        await receiver.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await receiver.evaluate(() => document.getElementById('send-file').click());
+        await Promise.all([
+          receiver.waitForFunction(() => window.__epheraE2E.overallOut && window.__epheraE2E.overallOut.label === 'Sent', null, { timeout: 30_000 }),
+          sender.waitForFunction(() => window.__epheraE2E.overallIn && window.__epheraE2E.overallIn.label === 'Received', null, { timeout: 30_000 }),
+        ]);
+        s = await overallState(sender);
+        r = await overallState(receiver);
+        const BACK = /^2 of 2 files · [\d.]+ KB$/;
+        // Each device now has one line for what it sent and one for what it received.
+        if (!s.out.shown || !/^2 of 3 files/.test(s.out.text) || !s.in.shown || s.in.label !== 'Received' || !BACK.test(s.in.text) || s.in.tone !== 'done') {
+          throw new Error(`First device with files in both directions: ${describe(s)}`);
+        }
+        if (!r.in.shown || !/^2 of 3 files/.test(r.in.text) || !r.out.shown || r.out.label !== 'Sent' || r.out.text !== s.in.text || r.out.tone !== 'done') {
+          throw new Error(`Second device with files in both directions: ${describe(r)}`);
+        }
+
+        console.log(`--- E2E (${label}): leaving the room takes the lines with it ---`);
+        await sender.evaluate(() => window.__epheraE2E.disconnect());
+        await sender.waitForFunction(() => document.getElementById('transfers-overall').hidden === true, null, { timeout: 10_000 });
+        await receiver.waitForFunction(() => document.getElementById('transfers-overall').hidden === true, null, { timeout: 30_000 });
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: one line spoke for the whole batch on both devices, through a drop, a stopped file and files going both ways ---`);
+    }
+
     async function runResumeDownloadModeScenario() {
       const label = 'resume-download-mode';
       // The guest sends; the host holds the file in memory (download mode) and is the one
@@ -5251,6 +5462,7 @@ async function run() {
       await runResumeImposterScenario();
       await runResumeOtherDeviceScenario();
       await runWakeLockScenario();
+      await runOverallProgressScenario();
       return;
     }
 
@@ -5579,6 +5791,7 @@ async function run() {
     await runResumeImposterScenario();
     await runResumeOtherDeviceScenario();
     await runWakeLockScenario();
+    await runOverallProgressScenario();
 
     await runScenario({
       label: 'gc-sessions',

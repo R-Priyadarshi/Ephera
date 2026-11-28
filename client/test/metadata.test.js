@@ -4,6 +4,10 @@
  * GOAL:
  * Prove META is delivered once per transfer and can carry
  * filename/type/size, in both plaintext and passphrase-encrypted modes.
+ *
+ * Also: the totals of the run a file belongs to (client/tally.js) travel with it, are
+ * left out when they make no sense, and are the first thing dropped when the metadata
+ * would not fit.
  */
 
 import { EpheraTransport } from '../transport.js';
@@ -57,13 +61,16 @@ function parseJsonMeta(u8) {
   return obj;
 }
 
-async function runScenario({ passphrase }) {
+const RUN_ID = '0123456789abcdef0123456789abcdef';
+
+async function runScenario({ passphrase, extraMeta = null, check = null }) {
   const totalBytes = 64 * 1024 + 7;
   const metaIn = {
     name: 'hello.txt',
     type: 'text/plain',
     size: totalBytes,
     path: 'folder-a/folder-b/hello.txt',
+    ...(extraMeta || null),
   };
 
   const transportA = new EpheraTransport();
@@ -155,6 +162,7 @@ async function runScenario({ passphrase }) {
   if (metaObj.path !== metaIn.path) {
     throw new Error(`FAIL: META path mismatch (got ${metaObj.path}, expected ${metaIn.path})`);
   }
+  if (check) check(metaObj, metaEvent.meta.byteLength);
 
   if (sessionManager.getSessionCount() !== 0) {
     throw new Error(`FAIL: SessionManager not empty (${sessionManager.getSessionCount()})`);
@@ -166,9 +174,66 @@ async function runScenario({ passphrase }) {
   transportB.destroy();
 }
 
+function expectNoRun(why) {
+  return (metaObj) => {
+    for (const key of ['run', 'runFiles', 'runBytes']) {
+      if (Object.prototype.hasOwnProperty.call(metaObj, key)) {
+        throw new Error(`FAIL: META states ${key} although ${why}`);
+      }
+    }
+  };
+}
+
+// A name and a path that fill the metadata up to its limit, so that the run totals are
+// what no longer fits.
+function metaThatLeavesNoRoom() {
+  const name = 'n'.repeat(256);
+  const size = 64 * 1024 + 7;
+  const enc = new TextEncoder();
+  for (let chars = 620; chars >= 1; chars--) {
+    // Three bytes each in UTF-8.
+    const path = '\u20ac'.repeat(chars);
+    const bytes = enc.encode(JSON.stringify({ v: 1, name, type: 'text/plain', size, path })).byteLength;
+    if (bytes <= 2048) {
+      if (bytes < 2048 - 60) throw new Error('FAIL: could not build metadata near its limit');
+      return { name, path };
+    }
+  }
+  throw new Error('FAIL: could not build metadata near its limit');
+}
+
 export async function runMetadataTest() {
   console.log('--- STARTING METADATA TEST ---');
   await runScenario({ passphrase: null });
   await runScenario({ passphrase: 'meta-passphrase' });
+
+  // The run a file belongs to, in the clear and encrypted.
+  for (const passphrase of [null, 'meta-passphrase']) {
+    await runScenario({
+      passphrase,
+      extraMeta: { run: RUN_ID, runFiles: 12, runBytes: 490733568 },
+      check: (metaObj) => {
+        if (metaObj.run !== RUN_ID || metaObj.runFiles !== 12 || metaObj.runBytes !== 490733568) {
+          throw new Error(`FAIL: META run totals mismatch (got ${JSON.stringify([metaObj.run, metaObj.runFiles, metaObj.runBytes])})`);
+        }
+      },
+    });
+  }
+
+  // All three or none.
+  await runScenario({ passphrase: null, extraMeta: { run: RUN_ID, runFiles: 0, runBytes: 10 }, check: expectNoRun('the file count is zero') });
+  await runScenario({ passphrase: null, extraMeta: { run: 'not-an-id', runFiles: 2, runBytes: 10 }, check: expectNoRun('the run id is not one') });
+  await runScenario({ passphrase: null, extraMeta: { run: RUN_ID, runFiles: 2 }, check: expectNoRun('the byte count is missing') });
+  await runScenario({ passphrase: null, extraMeta: { runFiles: 2, runBytes: 10 }, check: expectNoRun('there is no run id') });
+
+  // Too long with the run totals: the name, the path and the size still arrive.
+  const full = metaThatLeavesNoRoom();
+  for (const passphrase of [null, 'meta-passphrase']) {
+    await runScenario({
+      passphrase,
+      extraMeta: { ...full, run: RUN_ID, runFiles: 12, runBytes: 490733568 },
+      check: expectNoRun('the metadata had no room for it'),
+    });
+  }
   console.log('--- METADATA TEST PASSED ---');
 }

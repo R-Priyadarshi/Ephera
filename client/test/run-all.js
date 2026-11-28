@@ -19,6 +19,7 @@ import { runCapabilitiesNegotiationTest } from './capabilities.negotiation.test.
 import { runLinkBindingTest } from './link-binding.test.js';
 import { runResumeTest } from './resume.test.js';
 import { runWakeLockTest } from './wake-lock.test.js';
+import { runTallyTest } from './tally.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -44,6 +45,7 @@ async function main() {
   await runLinkBindingTest();
   await runResumeTest();
   await runWakeLockTest();
+  await runTallyTest();
 }
 
 main().catch((err) => {

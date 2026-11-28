@@ -171,7 +171,7 @@ async function readLayout(page, mode) {
       // Text squeezed into a sliver reads one letter per line: that is a
       // layout failure even though nothing technically overflows.
       for (const element of document.querySelectorAll(
-        '.guide-title, .card-title, .card-copy, .transfer-title, .transfer-status, .choice strong, .conn-label'
+        '.guide-title, .card-title, .card-copy, .transfer-title, .transfer-status, .choice strong, .conn-label, .overall-line'
       )) {
         if (!visible(element)) continue;
         const text = (element.textContent || '').trim();
@@ -526,6 +526,21 @@ async function runViewport(browser, baseUrl, width) {
         `download mode ${width}px did not hand both files to the browser`,
       );
 
+      // Two files make a batch: the line that speaks for all of it is on both screens,
+      // and the checks below cover it at this width.
+      assert.match(
+        await page.locator('#overall-out').innerText(),
+        /^Sent\s+2 of 2 files · [\d.]+ KB$/,
+        `host overall line ${width}px`,
+      );
+      await peer.waitForFunction(() => document.querySelector('#overall-in-label').textContent === 'Received', null, { timeout: 10_000 });
+      assert.match(
+        await peer.locator('#overall-in').innerText(),
+        /^Received\s+2 of 2 files · [\d.]+ KB$/,
+        `peer overall line ${width}px`,
+      );
+      await assertVisible(page, ['#transfers-overall', '#overall-out-bar'], `host overall line ${width}px`);
+      await assertVisible(peer, ['#transfers-overall', '#overall-in-bar'], `peer overall line ${width}px`);
       assertLayout(await readLayout(page, 'dashboard'), `host after delivery ${width}px`);
       assertLayout(await readLayout(peer, 'dashboard'), `peer after download ${width}px`);
       if (SCREENSHOTS) {

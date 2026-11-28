@@ -55,6 +55,7 @@ import {
   planInboundResume,
 } from './resume.js';
 import { TransferWakeLock } from './wake-lock.js';
+import { RunTally, readRunFields, inboundRunState, describeRun } from './tally.js';
 import { sanitizeRoomJoinKey, parseInvitePackageText } from './invite-package.js';
 import { buildInviteQrPayload } from './invite-qr.js';
 import {
@@ -504,6 +505,23 @@ const sendDropzoneHintEl = document.getElementById('send-dropzone-hint');
 const sendWeightInput = document.getElementById('send-weight');
 const sendWeightValue = document.getElementById('send-weight-value');
 const transfersEl = document.getElementById('transfers');
+const transfersOverallEl = document.getElementById('transfers-overall');
+const overallEls = {
+  out: {
+    row: document.getElementById('overall-out'),
+    label: document.getElementById('overall-out-label'),
+    text: document.getElementById('overall-out-text'),
+    bar: document.getElementById('overall-out-bar'),
+    fill: document.getElementById('overall-out-fill'),
+  },
+  in: {
+    row: document.getElementById('overall-in'),
+    label: document.getElementById('overall-in-label'),
+    text: document.getElementById('overall-in-text'),
+    bar: document.getElementById('overall-in-bar'),
+    fill: document.getElementById('overall-in-fill'),
+  },
+};
 const activityTimelineEl = document.getElementById('activity-timeline');
 const clearActivityBtn = document.getElementById('clear-activity');
 const activitySearchInput = document.getElementById('activity-search');
@@ -698,6 +716,19 @@ const transferWakeLock = new TransferWakeLock({
     E2E_STATE.wakeLockHeld = lock.held;
   },
 });
+
+// How far the whole batch has got, one tally per direction (client/tally.js). The sender
+// counts its own run; the receiver is told the totals in each file's metadata. The
+// sending side counts what the receiver has confirmed, not what it has handed to the
+// connection: with several files in flight that can be tens of megabytes ahead.
+const outboundTally = new RunTally({
+  classify: classifyLedgerStateForTally,
+  bytesOf: (transfer) => transfer.confirmedBytes,
+});
+const inboundTally = new RunTally({ classify: classifyLedgerStateForTally });
+let overallRenderTimer = null;
+let inboundRunGraceTimer = null;
+let inboundRunGraceOver = false;
 
 function syncTransferWakeLock() {
   const busy = liveTransferCount > 0 || outboundResumables.size > 0 || inboundPartials.size > 0;
@@ -1200,6 +1231,8 @@ function createTransferLedgerTransfer(entry, {
     title: String(title || '').trim() || 'payload',
     totalBytes: Math.max(0, Number(totalBytes) || 0),
     bytes: 0,
+    // Outbound: how much of it the receiver has confirmed (flow-control ACKs).
+    confirmedBytes: 0,
     state: String(state || 'queued'),
     sink: '',
     outcome: '',
@@ -1216,6 +1249,7 @@ function updateTransferLedgerTransfer(transfer, patch = {}) {
   if (typeof patch.title === 'string' && patch.title.trim()) transfer.title = patch.title.trim();
   if (Number.isFinite(patch.totalBytes) && patch.totalBytes >= 0) transfer.totalBytes = Math.floor(patch.totalBytes);
   if (Number.isFinite(patch.bytes) && patch.bytes >= 0) transfer.bytes = Math.floor(patch.bytes);
+  if (Number.isFinite(patch.confirmedBytes) && patch.confirmedBytes >= 0) transfer.confirmedBytes = Math.floor(patch.confirmedBytes);
   if (typeof patch.state === 'string' && patch.state.trim()) transfer.state = patch.state.trim();
   if (typeof patch.sink === 'string') transfer.sink = patch.sink.trim();
   if (typeof patch.outcome === 'string') transfer.outcome = patch.outcome.trim();
@@ -1236,6 +1270,137 @@ function updateTransferLedgerTransfer(transfer, patch = {}) {
     typeof patch.detail === 'string' ? patch.detail : null,
     { defer: progressOnly }
   );
+
+  // The run this transfer belongs to, if it belongs to one.
+  const tally = transfer.entry && transfer.entry.direction === 'in' ? inboundTally : outboundTally;
+  if (tally.touch(transfer)) scheduleOverallRender({ now: !progressOnly });
+}
+
+/* ---------- Overall progress of a run (client/tally.js) ---------- */
+
+// Progress arrives once per 64 KiB chunk; the line is repainted at most this often.
+const OVERALL_RENDER_INTERVAL_MS = 100;
+// The sender stated more files than have arrived and nothing is running: how long the
+// next one may take to start before the line stops saying "Receiving".
+const INBOUND_RUN_GRACE_MS = 3000;
+
+function classifyLedgerStateForTally(state) {
+  if (isLedgerTransferFinalOk(state)) return 'ok';
+  if (isLedgerTransferAttention(state)) return 'failed';
+  return state === 'interrupted' ? 'paused' : 'open';
+}
+
+function clearInboundRunGrace() {
+  if (inboundRunGraceTimer) {
+    clearTimeout(inboundRunGraceTimer);
+    inboundRunGraceTimer = null;
+  }
+  inboundRunGraceOver = false;
+}
+
+// The receiving side cannot see what the sender still has queued. It goes by what the
+// sender stated, and gives up on files that do not start.
+function isInboundRunSettled(snap) {
+  const state = inboundRunState(snap, { linkDown: linkRecoveryActive });
+  if (state === 'over') return true;
+  if (state === 'running') {
+    clearInboundRunGrace();
+    return false;
+  }
+  if (inboundRunGraceOver) return true;
+  if (!inboundRunGraceTimer) {
+    inboundRunGraceTimer = setTimeout(() => {
+      inboundRunGraceTimer = null;
+      inboundRunGraceOver = true;
+      renderOverallProgress();
+    }, INBOUND_RUN_GRACE_MS);
+  }
+  return false;
+}
+
+function paintOverallRow(els, view) {
+  if (!els || !els.row) return;
+  els.row.hidden = !view.visible;
+  if (!view.visible) return;
+  els.row.dataset.tone = view.tone;
+  if (els.label) els.label.textContent = view.label;
+  // One piece per figure, so a narrow screen wraps between figures and not inside one.
+  if (els.text && els.text.dataset.shown !== view.text) {
+    els.text.dataset.shown = view.text;
+    els.text.textContent = '';
+    view.parts.forEach((part, i) => {
+      if (i > 0) els.text.appendChild(document.createTextNode(' · '));
+      const piece = document.createElement('span');
+      piece.className = 'overall-part';
+      piece.textContent = part;
+      els.text.appendChild(piece);
+    });
+  }
+  if (els.bar) {
+    els.bar.setAttribute('aria-valuenow', String(view.percent));
+    els.bar.setAttribute('aria-valuetext', `${view.label}: ${view.text}`);
+  }
+  if (els.fill) els.fill.style.width = `${view.percent}%`;
+}
+
+function renderOverallProgress() {
+  if (overallRenderTimer) {
+    clearTimeout(overallRenderTimer);
+    overallRenderTimer = null;
+  }
+  const outSnap = outboundTally.snapshot();
+  const inSnap = inboundTally.snapshot();
+  const outView = describeRun(outSnap, {
+    direction: 'out',
+    settled: outSnap.open === 0,
+    linkDown: linkRecoveryActive,
+    formatBytes,
+  });
+  const inView = describeRun(inSnap, {
+    direction: 'in',
+    settled: isInboundRunSettled(inSnap),
+    linkDown: linkRecoveryActive,
+    formatBytes,
+  });
+  paintOverallRow(overallEls.out, outView);
+  paintOverallRow(overallEls.in, inView);
+  if (transfersOverallEl) transfersOverallEl.hidden = !(outView.visible || inView.visible);
+  if (E2E_STATE) {
+    E2E_STATE.overallOut = { ...outView, files: outSnap.files, ok: outSnap.ok, failed: outSnap.failed, open: outSnap.open };
+    E2E_STATE.overallIn = { ...inView, files: inSnap.files, ok: inSnap.ok, failed: inSnap.failed, open: inSnap.open };
+  }
+}
+
+function scheduleOverallRender({ now = false } = {}) {
+  if (now) {
+    renderOverallProgress();
+    return;
+  }
+  if (overallRenderTimer) return;
+  overallRenderTimer = setTimeout(() => {
+    overallRenderTimer = null;
+    renderOverallProgress();
+  }, OVERALL_RENDER_INTERVAL_MS);
+}
+
+// The session is over: its runs go with it.
+function resetOverallProgress() {
+  outboundTally.reset('');
+  inboundTally.reset('');
+  clearInboundRunGrace();
+  renderOverallProgress();
+}
+
+// A file's metadata named the run it belongs to (receiving side). `transfer` is null
+// for a file this device already has. `fileId` makes a second attempt at a file take
+// the place of the first instead of counting as another file.
+function joinInboundRun(transfer, run, fileId = '') {
+  if (!run) return;
+  if (inboundTally.runId !== run.id) inboundTally.reset(run.id);
+  inboundTally.expect(run);
+  if (transfer) inboundTally.join(transfer, fileId);
+  clearInboundRunGrace();
+  scheduleOverallRender({ now: true });
 }
 
 function clearTransferLedger() {
@@ -2910,7 +3075,7 @@ function getGuide(g, security) {
   if (hasLiveTransfers()) {
     return {
       title: 'Transferring…',
-      detail: 'Keep this tab open on both devices until every file shows as delivered. An interrupted file has to be sent again from the start.',
+      detail: 'Keep this tab open on both devices until every file shows as delivered. If the connection drops, a file continues from where it stopped once the two devices are connected again.',
     };
   }
 
@@ -5034,6 +5199,12 @@ function onTransportControlFrame(data) {
     const flowEntry = outboundTransfers.get(hexId(frame.subarray(1, 9)));
     if (flowEntry && flowEntry.sender) {
       flowEntry.sender.handleAck(decodeAckedChunks(frame));
+      // What the receiver has confirmed is what the overall line counts.
+      if (flowEntry.ledgerTransfer && flowEntry.resumeInfo) {
+        updateTransferLedgerTransfer(flowEntry.ledgerTransfer, {
+          confirmedBytes: flowEntry.resumeInfo.resumeFrom + (Number(flowEntry.sender.ackedBytes) || 0),
+        });
+      }
     }
     return;
   }
@@ -5458,6 +5629,7 @@ function beginLinkRecovery({ wasOpen = false } = {}) {
   if (isInitiator) scheduleRecoveryOffer();
   else if (!ws || ws.readyState !== WebSocket.OPEN) scheduleSignalingReconnect();
   updateSendButton();
+  scheduleOverallRender({ now: true });
 }
 
 function endLinkRecovery({ quiet = false } = {}) {
@@ -5473,6 +5645,7 @@ function endLinkRecovery({ quiet = false } = {}) {
   linkRecoveryActive = false;
   if (E2E_STATE) E2E_STATE.linkRecoveryActive = false;
   if (!quiet) addActivity('conn', 'Reconnected to the other device');
+  scheduleOverallRender({ now: true });
 }
 
 function giveUpLinkRecovery({ peerLeft = false } = {}) {
@@ -5886,6 +6059,9 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
     },
   });
 
+  // What the receiver needs to show how far the whole run has got (client/tally.js).
+  const runNow = ledgerTransfer && outboundTally.has(ledgerTransfer) ? outboundTally.snapshot() : null;
+
   // Holds this transfer's key so the receipt can be opened with it later.
   const keyHolder = { key: null };
   const localSender = new EpheraSender(transport, {
@@ -5907,6 +6083,9 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
       path: relativePath || null,
       fid: fileId,
       ...(resume ? { off: resumeFrom, total: totalBytes } : null),
+      ...(runNow && runNow.runId
+        ? { run: runNow.runId, runFiles: runNow.joined, runBytes: runNow.grossBytes }
+        : null),
     },
   });
   activeSenders.add(localSender);
@@ -6141,6 +6320,8 @@ function registerOutboundResumable({ fileId, entry, totalBytes, weight, row = nu
   }
   if (ledgerTransfer) {
     updateTransferLedgerTransfer(ledgerTransfer, {
+      bytes: rec.offset,
+      confirmedBytes: rec.offset,
       state: 'interrupted',
       detail: `Paused at ${pct}%: waiting for the connection`,
     });
@@ -6347,6 +6528,8 @@ async function sendSelectedFile() {
     return sum + Math.max(0, Number(file && file.size) || 0);
   }, 0);
   const batchRoot = source === 'folder' ? getOutboundBatchRoot(files) : '';
+  // A new run, unless the previous one is still going: then these files join it.
+  if (outboundTally.snapshot().open === 0) outboundTally.reset(createFileId());
   const ledgerEntry = createTransferLedgerEntry({
     direction: 'out',
     source,
@@ -6371,6 +6554,7 @@ async function sendSelectedFile() {
       totalBytes: Number(entry && entry.file && entry.file.size) || 0,
       state: 'queued',
     });
+    outboundTally.join(transfer);
     setTimeout(async () => {
       const slot = await acquireOutboundSlot();
       if (slot === null && linkRecoveryActive && activeRoomId) {
@@ -6409,6 +6593,7 @@ async function sendSelectedFile() {
       }
     }, 0);
   }));
+  scheduleOverallRender({ now: true });
   const results = await Promise.all(tasks);
 
   const ok = results.filter(Boolean).length;
@@ -6506,6 +6691,13 @@ function dropTransferLedgerEntry(entry) {
   const i = transferLedgerEntries.indexOf(entry);
   if (i >= 0) transferLedgerEntries.splice(i, 1);
   renderTransferLedger();
+  // It never happened, for the run as well.
+  let counted = false;
+  for (const transfer of (entry && Array.isArray(entry.transfers) ? entry.transfers : [])) {
+    if (inboundTally.remove(transfer)) counted = true;
+    if (outboundTally.remove(transfer)) counted = true;
+  }
+  if (counted) scheduleOverallRender({ now: true });
 }
 
 function keepInboundPartial(partial) {
@@ -6754,6 +6946,8 @@ async function handleIncomingSession(session) {
 
   // Stage 26: which file this is, and where this transfer starts in it.
   let resumeFields = null;
+  // The run this file belongs to, as the sender stated it (client/tally.js).
+  let metaRun = null;
   let baseOffset = 0;
   let totalExpected = null;
   let targetReady = false;
@@ -6856,6 +7050,7 @@ async function handleIncomingSession(session) {
 
     // Throws if the resume fields contradict each other or the stated size.
     resumeFields = readResumeFields(obj, expectedBytes);
+    metaRun = readRunFields(obj);
   }
 
   session.onMeta = (e) => {
@@ -6942,12 +7137,14 @@ async function handleIncomingSession(session) {
       discard = true;
       sinkMode = 'discard';
       targetReady = true;
+      joinInboundRun(null, metaRun);
     } else if (resumePlan.action === 'resume') {
       const partial = takeInboundPartial(resumeFields.fileId);
       row.destroy();
       dropTransferLedgerEntry(ledgerEntry);
       row = partial.row;
       ledgerTransfer = partial.ledgerTransfer;
+      joinInboundRun(ledgerTransfer, metaRun, resumeFields.fileId);
       row.setCancel(onInboundCancel, { label: 'Stop' });
       sinkMode = partial.sinkMode;
       discard = partial.discard;
@@ -6977,6 +7174,7 @@ async function handleIncomingSession(session) {
         E2E_STATE.recvBytes = 0;
       }
     } else {
+      joinInboundRun(ledgerTransfer, metaRun, resumeFields ? resumeFields.fileId : '');
       outputName = saveName || DEFAULT_NAME;
       outputRelativePath = saveRelativePath || outputName;
 
@@ -7349,6 +7547,7 @@ function cleanup() {
   releaseHeldDownloads();
   clearOutboundTransfers();
   clearResumeState();
+  resetOverallProgress();
 
   // Cleanup structured layers first
   if (sessionManager) {

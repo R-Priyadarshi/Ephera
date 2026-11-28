@@ -997,6 +997,77 @@ details[open] > summary::before {
   color: var(--warn);
 }
 
+/* The whole batch: one line and one bar per direction, above the rows */
+
+.overall {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-top);
+}
+
+.overall-row {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.overall-line {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.overall-label {
+  margin-right: 6px;
+  color: var(--text);
+}
+
+.overall-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.overall-part {
+  white-space: nowrap;
+}
+
+.overall-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.overall-fill {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--mint));
+  transition: width 0.2s linear;
+}
+
+.overall-row[data-tone="done"] .overall-fill {
+  background: var(--ok);
+}
+
+.overall-row[data-tone="done"] .overall-label {
+  color: var(--ok);
+}
+
+.overall-row[data-tone="paused"] .overall-fill,
+.overall-row[data-tone="attention"] .overall-fill {
+  background: var(--warn);
+}
+
+.overall-row[data-tone="paused"] .overall-label,
+.overall-row[data-tone="attention"] .overall-label {
+  color: var(--warn);
+}
+
 /* Transfer rows */
 
 .transfers {

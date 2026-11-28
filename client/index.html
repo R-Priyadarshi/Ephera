@@ -316,6 +316,26 @@
                 <h2 class="card-title">Transfers</h2>
               </div>
             </div>
+            <div class="overall" id="transfers-overall" hidden>
+              <div class="overall-row" id="overall-out" data-tone="live" hidden>
+                <p class="overall-line">
+                  <strong class="overall-label" id="overall-out-label"></strong>
+                  <span class="overall-text" id="overall-out-text"></span>
+                </p>
+                <div class="overall-bar" id="overall-out-bar" role="progressbar" aria-label="All files being sent" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div class="overall-fill" id="overall-out-fill"></div>
+                </div>
+              </div>
+              <div class="overall-row" id="overall-in" data-tone="live" hidden>
+                <p class="overall-line">
+                  <strong class="overall-label" id="overall-in-label"></strong>
+                  <span class="overall-text" id="overall-in-text"></span>
+                </p>
+                <div class="overall-bar" id="overall-in-bar" role="progressbar" aria-label="All files being received" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div class="overall-fill" id="overall-in-fill"></div>
+                </div>
+              </div>
+            </div>
             <div id="transfers" class="transfers"></div>
             <p class="empty" id="transfers-empty">Nothing sent or received yet.</p>
           </article>
