@@ -68,8 +68,8 @@ the start. It now says that a file continues from where it stopped (Stage 26).
   more than the receiver has, both say "Paused" across a dropped link and end on the same
   figures; a second batch starts a new count; a stopped file is named on both sides; leaving
   the room takes the lines with it). `e2e/mobile-layout.e2e.cjs` checks the line on both
-  devices at five phone widths. Each part was removed in a copy of the client to confirm the
-  test that covers it fails there.
+  devices at five phone widths. Nine parts were removed one at a time in a copy of the client:
+  seven removals make a test fail, two do not (named in `RELEASE_READINESS.md` under "Review").
 
 ## Compatibility
 

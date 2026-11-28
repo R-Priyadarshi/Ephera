@@ -9,14 +9,14 @@ Previous checkpoint: 2026-03-09 (backend only)
 Status: **LIVE.** Deployed to `https://ephera.onrender.com` on 2026-11-27; Stage 26 (resume
 and the screen wake lock) followed on 2026-11-28, then two corrections the same day: the
 landing page's labels and hero, and a fix for a resume defect together with the landing page
-between 900 and 1279 px.
+between 900 and 1279 px. Stage 27 (one line for a whole batch of files) was that day's fourth
+deploy.
 
-Everything below describes the code in this repository. The public site serves it up to and
-including the third deploy of 2026-11-28: after each of that day's deploys the client files
-it serves were compared with this repository byte for byte, and the smoke test passed against
-it. **Stage 27 (one line for a whole batch of files) is in the repository and not yet on the
-public site**; see "Still To Do". The version replaced on 2026-11-27 could be stopped by a
-single malformed request or WebSocket frame (see the first two items below).
+Everything below describes the code in this repository, and the public site serves it: after
+each of the four deploys of 2026-11-28 the client files it serves were compared with this
+repository byte for byte, and the smoke test passed against it. The version replaced on
+2026-11-27 could be stopped by a single malformed request or WebSocket frame (see the first
+two items below).
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -120,10 +120,10 @@ change (Stage 27, the line for a whole batch), except the rows that say otherwis
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0 in all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass in CI on the code before Stage 27 (`relay-required` job, with a coturn service). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
+| TURN relay | `npm run e2e:relay:required` | pass in CI on Stage 27 (`relay-required` job, with a coturn service; 58 scenario checks, `overall-progress` among them). Run locally against a coturn 4.6.2 container on 2026-11-27, before Stage 26 |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on 2026-11-27, before Stage 26 (3 checks) |
-| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the three deploys on 2026-11-28 (3 checks: create and join, small transfer, receiver cancel). Not yet run for Stage 27: see "Still To Do" |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. Not yet run on Stage 27 |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the four deploys on 2026-11-28, the last of them Stage 27 (3 checks: create and join, small transfer, receiver cancel) |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed |
 
 Also checked, outside the gates:
 
@@ -148,6 +148,8 @@ Also checked, outside the gates:
   particular networks can reach each other directly depends on their NATs; see "Known Limits".
 - **The deployed site, beyond the smoke test.** The live site passed the three smoke checks. The
   hostile-input tests ran locally and in CI only; none of them was pointed at the live site.
+  The smoke test sends one file, and the Stage 27 line appears for two or more, so that line
+  has not been seen on the live site itself; the files the site serves are the ones tested.
 - **`TRUST_PROXY=1` on Render.** Set in `render.yaml` on reasoning, not on a measurement; see
   "Behind A Reverse Proxy" in `docs/DEPLOYMENT.md` for the reasoning and how to check it. The
   variable itself is set on the live service (checked on 2026-11-27).
@@ -168,14 +170,13 @@ Also checked, outside the gates:
 
 ## Still To Do
 
-Done on 2026-11-27 and three times on 2026-11-28 (Stage 26; the landing page's labels and
+Done on 2026-11-27 and four times on 2026-11-28 (Stage 26; the landing page's labels and
 hero; the fix for a file still being written when the link dropped, with the landing page
-between 900 and 1279 px): `main` pushed and deployed by Render, the files the site serves
-compared with this repository, the smoke test run against the live site, and the `CI`
-workflow checked on the deployed code (for the last of these, see the `CI` row under "Gates").
+between 900 and 1279 px; Stage 27, the line for a whole batch): `main` pushed and deployed by
+Render, the files the site serves compared with this repository, the smoke test run against
+the live site, and the `CI` workflow checked on the deployed code (for the third of these,
+see the `CI` row under "Gates").
 
-0. Deploy Stage 27 (the line for a whole batch), then compare the files the site serves with
-   this repository, run the smoke test against the live site and check that `CI` passes on it.
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once.

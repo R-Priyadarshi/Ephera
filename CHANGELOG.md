@@ -21,7 +21,8 @@
   sent again from the start. It continues from where it stopped, and the hint says so.
 - Tests: `tally.test.js`, more cases in `metadata.test.js`, the browser scenario
   `overall-progress`, and the layout gate now checks the line on both devices at five phone
-  widths. Each part was removed in a scratch copy to confirm its test fails without it.
+  widths. Nine parts were removed one at a time in a scratch copy: seven removals make a test
+  fail, two do not (named in `RELEASE_READINESS.md` under "Review").
 - Details: `docs/ARCHITECTURE_FREEZE_STAGE_27.0.md`.
 
 ### A test that timed out when the sending page was destroyed
