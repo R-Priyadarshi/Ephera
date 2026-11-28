@@ -2898,8 +2898,9 @@ let dashboardRequested = defaultDashboardView;
 // visit that starts on the landing page, preloader-boot.js has already asked the browser
 // for the file, so the request made here picks that up: there is no second fetch.
 //
-// A module that could not be fetched stays failed under its address for as long as the
-// page lives, so every further attempt uses an address of its own.
+// Some browsers keep a module that could not be fetched as failed under its address for as
+// long as the page lives; newer ones fetch it again. Every further attempt here uses an
+// address of its own, which works with both.
 const LANDING_SCRIPT = 'landing-react/landing-react.js';
 const LANDING_MOUNT_WAIT_MS = 3000;
 const LANDING_RETRY_DELAY_MS = 1500;

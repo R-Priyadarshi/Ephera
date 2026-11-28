@@ -68,9 +68,9 @@ what a phone has to read and run.
   when it is pressed; the dashboard stays in place until it is there.
 - **A fetch that fails is tried again.** A first visit tries a second time by itself after
   1.5 s, and the intro waits for it. "About Ephera" says "Could not open the About page" and
-  fetches again when it is pressed again. A module that could not be fetched stays failed
-  under its address for as long as the page lives, so each further attempt has an address of
-  its own (`?attempt=1`).
+  fetches again when it is pressed again. Some browsers keep a module that could not be
+  fetched as failed for as long as the page lives, and newer ones fetch it again, so each
+  further attempt has an address of its own (`?attempt=1`), which works with both.
 - **The landing page no longer carries an animation library.** Its few fades are CSS. Its
   script went from 300 KB to 175 KB.
 - **Neither QR library is part of the page.** What draws the invite code is fetched when a

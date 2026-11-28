@@ -915,20 +915,24 @@ async function runSkipIntro(browser, baseUrl) {
   }
 }
 
-// The landing page's script fails to arrive once. It is fetched again by itself, under an
-// address of its own, and the intro waits for it.
+// The landing page's script fails to arrive once. It is fetched again, and the intro waits
+// for it. Who fetches it again depends on the browser: one that keeps a failed module as
+// failed for the life of the page needs a new address from the app (`?attempt=1`, after
+// 1.5 s); a newer one (Chrome 158 does) fetches the same address again by itself.
 async function runLandingFetchedAgain(browser, baseUrl) {
   const { context, page } = await landingVisit(browser, { viewport: { width: 390, height: 844 } });
   const requests = watchRequests(page, baseUrl);
   try {
     let failed = 0;
+    let releasedAt = 0;
     await page.route(LANDING_SCRIPT, async (route) => {
       if (failed === 0) {
         failed += 1;
         return route.abort();
       }
-      // The second fetch is slow: by the time it arrives the intro has long played out.
+      // The fetch that succeeds is slow: the intro must still be there when it arrives.
       await new Promise((resolve) => setTimeout(resolve, 1_500));
+      releasedAt = Date.now();
       return route.continue();
     });
     await page.goto(baseUrl, { waitUntil: 'commit' });
@@ -936,12 +940,15 @@ async function runLandingFetchedAgain(browser, baseUrl) {
     await page.locator('#ephera-preloader').waitFor({ state: 'visible', timeout: 5_000 });
     await page.locator('#ephera-preloader').waitFor({ state: 'hidden', timeout: 12_000 });
     assert.strictEqual(await page.locator('#hero h1').isVisible(), true, 'landing fetched again: the intro opened onto nothing');
-    const doneAt = await page.evaluate(() => window.__visit.doneAt);
-    assert(doneAt >= 3_000, `landing fetched again: the intro was gone after ${Math.round(doneAt)} ms, before the second fetch could have arrived`);
+    // The same clock on both sides: the page's time origin plus its own time.
+    const doneAt = await page.evaluate(() => performance.timeOrigin + window.__visit.doneAt);
+    assert(releasedAt > 0 && doneAt > releasedAt, `landing fetched again: the intro was gone ${Math.round(releasedAt - doneAt)} ms before the landing page was let through`);
     assert.strictEqual(await page.locator('.app-shell-landing').count(), 1, 'landing fetched again: not on the landing page');
-    const fetched = requests.paths().filter((entry) => entry.startsWith('/landing-react/landing-react.js'));
-    assert.deepStrictEqual(fetched, ['/landing-react/landing-react.js', '/landing-react/landing-react.js?attempt=1'], 'landing fetched again: fetches');
-    console.log('PASS landing page fetched again after a failure');
+    const fetched = JSON.stringify(requests.paths().filter((entry) => entry.startsWith('/landing-react/landing-react.js')));
+    const newAddress = JSON.stringify(['/landing-react/landing-react.js', '/landing-react/landing-react.js?attempt=1']);
+    const sameAddress = JSON.stringify(['/landing-react/landing-react.js', '/landing-react/landing-react.js']);
+    assert(fetched === newAddress || fetched === sameAddress, `landing fetched again: fetches ${fetched}`);
+    console.log(`PASS landing page fetched again after a failure (${fetched === newAddress ? 'under a new address' : 'by the browser itself'})`);
   } finally {
     await context.close();
   }
