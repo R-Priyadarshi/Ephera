@@ -192,10 +192,12 @@ announced during setup, which passes through the signaling server (see 1.3).
 
 **Shared addresses.** Behind a reverse proxy the per-IP limits see the proxy's address unless
 `TRUST_PROXY` says how many proxies to trust; the address is then taken from the right-hand end of
-`X-Forwarded-For`, which a client cannot forge (Stage 25). Where many people still share one
-address (a carrier NAT, a proxy that is not trusted), one of them flooding cannot get the others
-disconnected: only sockets that sent more than an equal share of the address's budget are closed.
-What sharing an address still allows is using up its connection slots. See `docs/DEPLOYMENT.md`.
+`X-Forwarded-For`, which a client cannot forge (Stage 25). When that entry is a Cloudflare edge, as
+on Render, the visitor is taken from `CF-Connecting-IP`, which Cloudflare sets; from any other
+sender the header is ignored (Stage 32). Where many people still share one address (a carrier NAT,
+a proxy that is not trusted), one of them flooding cannot get the others disconnected: only sockets
+that sent more than an equal share of the address's budget are closed. What sharing an address
+still allows is using up its connection slots. See `docs/DEPLOYMENT.md`.
 
 ---
 

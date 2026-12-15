@@ -1385,6 +1385,22 @@ async function testTrustProxyIgnoresForgedAddresses() {
   assert.strictEqual(getClientIp(req('::ffff:203.0.113.7'), 1), '203.0.113.7');
   assert.strictEqual(getClientIp(req(undefined, 'fe80::1%eth0'), 0), 'fe80:0:0:0::/64');
 
+  // Behind Cloudflare, as on Render, the proxy's entry is a Cloudflare edge that many visitors
+  // share, and nearby devices would be grouped by it: Cloudflare's header names the visitor.
+  const viaCloudflare = (forwardedFor, visitor) => ({
+    headers: { 'x-forwarded-for': forwardedFor, 'cf-connecting-ip': visitor },
+    socket: { remoteAddress: '10.21.157.68' },
+  });
+  assert.strictEqual(getClientIp(viaCloudflare('198.51.100.9, 104.22.17.40', '198.51.100.9'), 1), '198.51.100.9');
+  assert.strictEqual(getClientIp(viaCloudflare('6.6.6.6, 198.51.100.9, 172.70.1.2', '198.51.100.9'), 1), '198.51.100.9');
+  assert.strictEqual(getClientIp(viaCloudflare('198.51.100.9, 2606:4700:10::6814:1128', '2001:db8:7:8::1'), 1), '2001:db8:7:8::/64');
+  // The header counts only when a trusted proxy saw the request come from Cloudflare.
+  assert.strictEqual(getClientIp(viaCloudflare('198.51.100.9, 203.0.113.10', '6.6.6.6'), 1), '203.0.113.10');
+  assert.strictEqual(getClientIp(viaCloudflare('104.22.17.40', '6.6.6.6'), 0), '10.21.157.68');
+  // Without a usable header the edge is kept, as before.
+  assert.strictEqual(getClientIp(viaCloudflare('198.51.100.9, 104.22.17.40', 'nonsense'), 1), '104.22.17.40');
+  assert.strictEqual(getClientIp(req('198.51.100.9, 104.22.17.40'), 1), '104.22.17.40');
+
   assert.strictEqual(parseTrustedProxyHops('2'), 2);
   assert.strictEqual(parseTrustedProxyHops('on'), 1);
   assert.strictEqual(parseTrustedProxyHops('0'), 0);

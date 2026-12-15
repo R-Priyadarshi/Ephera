@@ -196,11 +196,13 @@ on phones, and an icon of the size the manifest names), and each removal was cau
 On 2026-12-16, on Stage 32 (nearby devices, messages, speed and time left, thumbnails and the
 security code), these were run again and passed, on Node 22: the zero-memory scan, `npm test`
 with the new nearby tests of the page and the server, the fast E2E (36 scenarios), the full
-E2E (62 scenarios and the GC check), the layout gate, the cross-browser gate, and the 100 MB
-run (peak heap growth about 1.4 MB, within 0.3 MB of the start after GC, peak
-`bufferedAmount` 2.9 MB). Three of Stage 32's safeguards were removed in turn (the message
-marker in the sender's metadata, and the receiver's two 64 KB limits on a message), and each
-removal was caught.
+E2E (62 scenarios and the GC check), the layout gate, the cross-browser gate, the relay gate
+(62 scenario checks) and the 100 MB run (peak heap growth about 1.4 MB, within 0.3 MB of the
+start after GC, peak `bufferedAmount` 2.9 MB). Five of Stage 32's safeguards were removed in
+turn (the message marker in the sender's metadata, the receiver's two 64 KB limits on a
+message, the line a received message shows, and the visitor's address behind Cloudflare), and
+each removal was caught. The address fix, which followed the first deploy, was checked with
+`npm test`, the scan and the fast E2E.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -212,10 +214,10 @@ removal was caught.
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 30 against a coturn 4.6.2 container on this machine, with a secret made for the run (59 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 30 and again on Stage 32 against a coturn 4.6.2 container on this machine, with a secret made for each run (59 and 62 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
-| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel) |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel), and after the Stage 32 deploy (`ce904d5`) on 2026-12-16, when all 43 files the site serves were identical to the repository |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path. On Stage 32 (`ce904d5`), `fast-checks` and `full-e2e` passed and `relay-required` failed once: Chrome 159 on the runner refused to apply the joining page's own answer ("Fingerprint provided but no identity available") in `folder-input-fallback`, in code Stage 32 did not change. Run again, all four passed |
 
 Also checked, outside the gates:
 
@@ -269,8 +271,11 @@ Also checked, outside the gates:
 - **A relayed session on the public site.** "Connected through a relay" was tested with a
   coturn container on one machine. Whether a phone on mobile data shows it with the public
   site's relay has not been seen.
-- **`TRUST_PROXY=1` on Render.** Set in `render.yaml` on reasoning, not on a measurement; see
-  "Behind A Reverse Proxy" in `docs/DEPLOYMENT.md` for the reasoning and how to check it. The
+- **The visitor's address on Render.** Requests pass Cloudflare and then Render's proxy, so the
+  entry `TRUST_PROXY=1` takes is a Cloudflare edge; since Stage 32 the visitor is then taken
+  from `CF-Connecting-IP` (see "Behind A Reverse Proxy" in `docs/DEPLOYMENT.md`). That chain
+  comes from a published example, not a measurement on the live service, which needs two
+  networks: a phone on mobile data must not see a computer on Wi-Fi under Nearby devices. The
   variable itself is set on the live service (checked on 2026-11-27).
 - **A real folder picker.** Saving into a folder is tested with a stand-in for the browser's
   folder picker, which cannot be automated. The rules a real file system applies to names

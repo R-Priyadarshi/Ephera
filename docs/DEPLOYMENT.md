@@ -189,15 +189,19 @@ trusts none; `1`, `true`, `yes` and `on` all mean one).
   again, which is safe). If you set it too high you count an entry a client may have written
   (limits can be evaded). When unsure, use the lower number.
 
-`render.yaml` in this repo sets `TRUST_PROXY=1`. **This has not been checked against a deployed
-instance.** The reasoning: requests reach a Render service only through Render's edge, and an edge
-proxy appends the address it saw, so the right-most entry is not something a visitor can write.
-It is either the visitor's address (limits per visitor) or an intermediate edge address (limits
-shared by the visitors behind that edge). Both are at least as good as leaving the variable unset,
-which gives the whole site one budget. To see what your deployment counts, open more sockets
-than `MAX_CONNECTIONS_PER_IP` from one network and check that a second network is still admitted.
-Remove the variable to go back to the old behaviour. Note that `render.yaml` only applies to
-services created from it as a Blueprint; otherwise set the variable in the Render dashboard.
+`render.yaml` in this repo sets `TRUST_PROXY=1`. Requests reach a Render service through Cloudflare
+and then Render's own proxy, which appends the address it saw: a Cloudflare edge, shared by many
+visitors (a published example from February 2026: `X-Forwarded-For: 99.61.165.29, 104.22.17.40`,
+the visitor, then the edge). So when the entry a trusted proxy gives is one of Cloudflare's
+published addresses (the list in `server/signaling.js`, taken from cloudflare.com/ips on
+2026-12-16), Ephera takes the visitor from `CF-Connecting-IP`, which Cloudflare sets itself. From
+anywhere else that header is ignored, since a client could write it. This matters most for nearby
+devices, which are grouped by this address (Stage 32). If Cloudflare adds ranges, add them to the
+list; until then an edge in a new range is counted as before. Not yet measured on the live service:
+a phone on mobile data must not see a computer on Wi-Fi under Nearby devices, and two devices on
+the same Wi-Fi must see each other. Remove the variable to go back to the old behaviour. Note that
+`render.yaml` only applies to services created from it as a Blueprint; otherwise set the variable
+in the Render dashboard.
 
 Even on a shared address, one flooding client cannot get the others disconnected: when an
 address is over its message budget, only sockets that sent more than an equal share of it are

@@ -99,7 +99,7 @@ Environment variables:
 - `OWNER_OPS_WINDOW_MS` (optional owner-op budget window; default `60000`)
 - `OWNER_OPS_COOLDOWN_MS` (optional per-IP cooldown after owner-op budget is exceeded; default `30000`)
 - `JOIN_DENY_DELAY_MS` (optional delay for `join-room` denial shaping; default `120`; miss/full return `Join unavailable`)
-- `TRUST_PROXY` (optional, default `0`): number of trusted reverse proxies in front of the server. Per-IP controls then use that many entries from the right of `X-Forwarded-For`, which a client cannot forge. See `docs/DEPLOYMENT.md`
+- `TRUST_PROXY` (optional, default `0`): number of trusted reverse proxies in front of the server. Per-IP controls then use that many entries from the right of `X-Forwarded-For`, which a client cannot forge; behind Cloudflare (as on Render) the visitor's address then comes from `CF-Connecting-IP`. See `docs/DEPLOYMENT.md`
 - `ENFORCE_SAME_ORIGIN` (app-server WS origin policy: default `1`; set `0` only behind trusted edge controls)
 - `SHUTDOWN_GRACE_MS` (optional app-server forced-drain timeout for stuck HTTP sockets on shutdown, range `0..600000`, default `3000`)
 

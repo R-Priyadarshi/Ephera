@@ -56,8 +56,10 @@ Five things a person notices. How a file is encrypted, checked and stored does n
 - `server/nearby.js`: devices whose connections to the server come from the same network
   address see each other while Ephera's first screen is open, each under a made-up name such
   as "Teal Otter", with its kind (phone, tablet or computer). The address is the one the rate
-  limits already use: IPv4 as it is, IPv6 by its /64. It is never sent to anyone. Memory
-  only, and a name is new on every connection.
+  limits already use: IPv4 as it is, IPv6 by its /64. Behind Cloudflare, as on Render, it is
+  the visitor's, from `CF-Connecting-IP`, read only when a trusted proxy saw the request come
+  from a Cloudflare address. It is never sent to anyone. Memory only, and a name is new on
+  every connection.
 - To the server: `nearby-join`, `nearby-leave`, `nearby-request`, `nearby-answer`,
   `nearby-room`, `nearby-cancel`. From it: `nearby-you`, `nearby-peers`, `nearby-request`,
   `nearby-answer`, `nearby-room`, `nearby-cancel`, and `error`.

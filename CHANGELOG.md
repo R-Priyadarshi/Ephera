@@ -15,6 +15,10 @@
   link for a web address, and never saved. A pasted screenshot is chosen as a file.
 - **Speed and time left** on the line at the top, and a steadier speed on each row.
 - **Thumbnails** of pictures on both devices, without copying a file.
+- **The visitor's own address behind Cloudflare.** On the public site every request passes
+  Cloudflare, so the address the server went by was a Cloudflare edge shared by many visitors.
+  It now takes the visitor's address from Cloudflare, so nearby devices are only those on the
+  same network, and the limits on each address are per visitor.
 
 ## 2026-11-28
 

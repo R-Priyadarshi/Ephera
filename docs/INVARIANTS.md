@@ -307,6 +307,8 @@
     is the same on both screens for one connection
   - A device's network address is never sent to another device; nearby presence is memory
     only, while the first screen is open with Visible ticked
+  - Behind Cloudflare the address is the visitor's, from `CF-Connecting-IP`, and that header is
+    read only when the entry a trusted proxy gives is one of Cloudflare's addresses
   - Nothing connects nearby unless the device asked accepts, and a room is handed over once
 
 If a behavior is not listed here, it is forbidden.
