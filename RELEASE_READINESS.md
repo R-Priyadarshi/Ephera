@@ -15,7 +15,8 @@ A sixth followed within the hour: a corrected comment in the code, which came wi
 test (see the `CI` row under "Gates"). Stage 30 (what search engines can read) came that
 evening; every gate below was run on it before it was pushed. Stage 31 (Ephera can be
 installed as an app) came after it; the rows under "Gates" that name Stage 31 were run on it
-before it was pushed.
+before it was pushed. Stage 32 (nearby devices, messages, thumbnails, the security code, and
+the speed and time left) followed on 2026-12-16, with the same rule for the rows that name it.
 
 Everything below describes the code in this repository, and the public site serves it: after
 each of the six deploys of 2026-11-28 the client files it serves were compared with this
@@ -71,7 +72,10 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 an
   on the dashboard, and is otherwise the website: no service worker, nothing kept. "Install
   app" appears while the browser offers it, except on phones and while a room is open
   (Stage 31).
-- Freeze notes exist through Stage 31.
+- Nearby devices on the same network find each other and connect when one accepts, with a
+  security code on both screens; text and links go as messages; pictures show thumbnails;
+  the line at the top gives the speed and the time left (Stage 32).
+- Freeze notes exist through Stage 32.
 
 ## Review
 
@@ -180,7 +184,7 @@ confirmed. Two more were fixed from reading alone and have no test of their own:
 transfer could be lost if the link dropped again in the instant it restarted, and a file cut off
 before its first byte left an "aborted" row behind.
 
-## Gates Run On 2026-11-28
+## Gates Run On 2026-11-28 and 2026-12-16
 
 Linux, Chrome 149. Node 22.22 unless noted. Every row was run on Stage 30 (what search engines
 can read), except the rows that say otherwise. On Stage 31 (installable as an app) these were
@@ -189,6 +193,14 @@ scenarios), the full E2E (58 scenarios and the GC check), the layout gate with i
 checks, and the cross-browser gate (the front door in each engine and all 6 pairings). Three
 of Stage 31's safeguards were removed in turn (the button hidden while a room is open, hidden
 on phones, and an icon of the size the manifest names), and each removal was caught.
+On 2026-12-16, on Stage 32 (nearby devices, messages, speed and time left, thumbnails and the
+security code), these were run again and passed, on Node 22: the zero-memory scan, `npm test`
+with the new nearby tests of the page and the server, the fast E2E (36 scenarios), the full
+E2E (62 scenarios and the GC check), the layout gate, the cross-browser gate, and the 100 MB
+run (peak heap growth about 1.4 MB, within 0.3 MB of the start after GC, peak
+`bufferedAmount` 2.9 MB). Three of Stage 32's safeguards were removed in turn (the message
+marker in the sender's metadata, and the receiver's two 64 KB limits on a message), and each
+removal was caught.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -278,6 +290,9 @@ Also checked, outside the gates:
   how WhatsApp, Telegram or Slack draw them was not seen.
 - **An outside audit of the page.** No third-party tool such as Lighthouse was run. The load
   figures come from the browser's own counters, on this machine.
+- **Nearby devices on real networks.** Checked with two browsers on one computer, which reach
+  the server from one address. A home Wi-Fi with a phone and a laptop, a network that mixes
+  IPv4 and IPv6, and a carrier that puts many people behind one address have not been tried.
 - **Installing on a real device.** Chrome's own check says the site can be installed (in an
   ordinary profile on this machine), and the "Install app" buttons were tested with a stand-in
   for the browser's offer. The install dialogs themselves, an installed window on Windows, the
@@ -305,13 +320,20 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
    the phone untouched during a long transfer to see that its screen stays on.
 3. Finish telling Google about the site, which only its owner can do. On 2026-11-28 the owner
    added a "URL prefix" property for `https://ephera.onrender.com/` in Google Search Console,
-   and its verification tag (`google-site-verification`) went into the head of
-   `client/index.html`. Left: press "Verify" if it has not been pressed, submit `sitemap.xml`,
-   and ask for the home page to be indexed. Bing Webmaster Tools can then import the site from
-   Search Console, which covers Bing and the engines that use its index.
+   verified it with the tag (`google-site-verification`) in the head of `client/index.html`,
+   and submitted `sitemap.xml`, which Google read at once. Left: ask for the home page to be
+   indexed (on the first day Google answered "Quota Exceeded"). Bing Webmaster Tools can then
+   import the site from Search Console, which covers Bing and the engines that use its index.
 
 ## Known Limits
 
+- **Nearby devices need one network address** (Stage 32). Devices see each other only when
+  both reach the server from the same address, so a phone on mobile data and a laptop on
+  Wi-Fi do not. Where many people share an address, strangers see each other's made-up names
+  and can ask; nothing connects unless accepted. Nearby sessions have no passphrase: people
+  check the security code, the app cannot.
+- **A message is at most 64 KB** and is kept nowhere: it is not continued after a drop and is
+  gone when the tab is closed (Stage 32).
 - **The installed app is the website in a window of its own** (Stage 31). It needs the
   internet, sleeps when the site does, and belongs to the address `ephera.onrender.com`:
   moving the site would mean installing it again. On iPhone and iPad it is added by hand from
@@ -350,7 +372,8 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
   trusted to end a connection that is open between the two devices.
 - **The sending line counts what is confirmed.** It trails the receiving device by what is in
   flight, and a file smaller than about 512 KiB is confirmed in one step, by its receipt.
-  There is no estimate of the time remaining.
+  The speed and the time left (Stage 32) are averaged over the last five seconds, so they
+  follow a change of speed a few seconds late, and the time left assumes the speed holds.
 - **The route shown is what the browser reports.** The page says "Connected" without a route
   when the statistics do not name the pair in use or one end is peer-reflexive, and a route
   that changes shows up to 15 seconds later. The other device's candidate type is the one

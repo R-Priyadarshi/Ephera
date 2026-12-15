@@ -9,7 +9,7 @@ const promises = [
   ],
   [
     'Encrypted before it leaves',
-    'Every new room gets a passphrase. Files are encrypted with it on your device, on top of the encryption browsers already use, so nobody in between can read them.'
+    'A room made with an invite gets a passphrase. Files are encrypted with it on your device, on top of the encryption browsers already use, so nobody in between can read them. Nearby devices connect without one, and both screens show a security code: the same code means nobody is in between.'
   ],
   [
     'Honest about the route',

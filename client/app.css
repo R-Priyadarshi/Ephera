@@ -308,6 +308,38 @@ body.body-shell-dashboard {
   display: none;
 }
 
+.security-code {
+  margin: 0;
+  color: var(--text-soft);
+}
+
+.security-code-value {
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.message-composer {
+  display: grid;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.message-actions .hint {
+  flex: 1 1 12rem;
+  margin: 0;
+}
+
 /* Installing Ephera as an app is offered before there is a room, never while one is open. */
 #disconnect:not([disabled]) ~ #install-app {
   display: none;
@@ -818,6 +850,68 @@ body.body-shell-dashboard {
   align-items: start;
 }
 
+/* Stage 32: nearby devices, across the whole row above the two choices. */
+.card-nearby {
+  grid-column: 1 / -1;
+}
+
+.nearby-visible {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+  color: var(--text-soft);
+}
+
+.nearby-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nearby-list:empty {
+  display: none;
+}
+
+.nearby-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.nearby-device {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  min-width: 10rem;
+  padding: 10px 14px;
+  text-align: left;
+}
+
+.nearby-device-kind {
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+
+.nearby-request {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--accent-wash);
+}
+
+.nearby-request p {
+  margin: 0;
+  font-weight: 600;
+}
+
 .card-choice .btn-lg {
   min-width: min(100%, 220px);
 }
@@ -1180,6 +1274,16 @@ details[open] > summary::before {
   min-width: 0;
 }
 
+/* Stage 32: a picture's thumbnail, ahead of its name. */
+.transfer-thumb {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--inset);
+}
+
 .transfer-dir {
   flex: none;
   padding: 3px 8px;
@@ -1216,6 +1320,18 @@ details[open] > summary::before {
 .transfer-actions:empty,
 .transfer-actions:not(:has(> :not([hidden]))) {
   display: none;
+}
+
+/* Stage 32: a message's text, in full; a long one scrolls inside its row. */
+.transfer-message {
+  margin: 0;
+  max-height: 12em;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-top);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .transfer-meta {

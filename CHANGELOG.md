@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-16
+
+### Nearby devices, messages and speed (Stage 32)
+
+- **Nearby devices.** On the same network, devices with Ephera's first screen open see each
+  other under names made up for the visit. Tap one, the other accepts, and they are
+  connected with nothing typed or scanned. Untick Visible to stay out of sight. The server
+  keeps this in memory only and never sends anyone's address.
+- **A security code** on both screens, worked out from the connection itself: the same code
+  means nobody is in between. It matters most for nearby devices, which have no passphrase.
+- **Messages.** Text and links up to 64 KB go from the Send card, encrypted like files, even
+  before the other device has chosen how to receive files. They are shown with Copy, and Open
+  link for a web address, and never saved. A pasted screenshot is chosen as a file.
+- **Speed and time left** on the line at the top, and a steadier speed on each row.
+- **Thumbnails** of pictures on both devices, without copying a file.
+
 ## 2026-11-28
 
 ### Install Ephera as an app (Stage 31)

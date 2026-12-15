@@ -66,7 +66,7 @@ const quickSteps = [
 
 const threeSteps = [
   ['Create a room', 'On the first device, press Start a transfer and then Create a room. Nothing is sent yet.'],
-  ['Open the invite on the other device', 'Send the link, or let the other device scan the QR code. The two browsers connect by themselves.'],
+  ['Open the invite on the other device', 'Send the link, let the other device scan the QR code, or on the same Wi-Fi tap it under Nearby devices. The two browsers connect by themselves.'],
   ['Choose files and press Send', 'The other device chooses where they go. A bar at the top shows how far everything has got.']
 ];
 
@@ -89,7 +89,8 @@ const manualChapters = [
       ['Copy link and passphrase together', 'One block of text holding the room ID, the join key, the link and the passphrase. Paste it into Join a room on the other device.'],
       ['Show QR code', 'Draws the invite on this screen only; Hide QR code removes it again. The code includes the passphrase, so show it only to the person you are sending to.'],
       ['Join a room', 'Accepts a pasted invite, a pasted link, or Ephera\'s JSON invite format. Paste reads the clipboard when the browser allows it. A wrong or out-of-date invite is refused with an explanation, and you can simply try again.'],
-      ['Scan QR code', 'Uses the camera to read the code on the other screen and joins as soon as it is recognised. Stop camera switches the camera off. QR from a picture reads a screenshot or a photo instead.']
+      ['Scan QR code', 'Uses the camera to read the code on the other screen and joins as soon as it is recognised. Stop camera switches the camera off. QR from a picture reads a screenshot or a photo instead.'],
+      ['Nearby devices', 'On the same network, devices with Ephera\'s first screen open see each other, under names made up for this visit. Tap one to ask it to connect; nothing happens until it accepts. Untick Visible to stay out of sight. Nearby devices connect without a passphrase, so check that the security code is the same on both screens.']
     ]
   },
   {
@@ -133,7 +134,10 @@ const manualChapters = [
       ['When Send unlocks', 'Both devices are connected and run compatible versions, the passphrases match, the receiver has chosen how to receive, and at least one file is chosen. The line under Send names whatever is still missing.'],
       ['Sending priority', 'Under Advanced, from 1 to 10. When several files move at once, a higher value gets more turns. It does not make the connection itself faster.'],
       ['Cancel', 'Stops that file for good and tells the other device. A cancelled file does not continue; choose it again to send it from the first byte.'],
-      ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say Delivered.']
+      ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say Delivered.'],
+      ['Messages', 'Type or paste text or a link under Send and press Send message, or Ctrl+Enter. It goes as soon as the devices are connected, even before the other one has chosen how to receive files, and is shown there with Copy, and Open link when it is a web address. A message is never saved.'],
+      ['Paste', 'Pasting a screenshot, or files copied elsewhere, chooses them for sending as if they had been dropped.'],
+      ['Speed and time left', 'While files move, the line at the top also says how fast they are going and about how long is left. Pictures show a small thumbnail on both devices.']
     ]
   },
   {
@@ -147,7 +151,8 @@ const manualChapters = [
       ['More passphrase options', 'Make a new passphrase replaces it. Remove passphrase switches this device to no passphrase. Either change has to be matched on the other device.'],
       ['No silent downgrade', 'If one device has a passphrase and the other does not, nothing is sent. Ephera never falls back to unencrypted on its own.'],
       ['Memory only', 'Ephera never stores the passphrase. Leaving the room or closing the tab clears it, so keep your own way of reaching the other person until the transfer is done.'],
-      ['Clipboard and chat history', 'Copying puts the passphrase on the clipboard, and sending it puts it in a chat. Treat both as places where a secret can linger.']
+      ['Clipboard and chat history', 'Copying puts the passphrase on the clipboard, and sending it puts it in a chat. Treat both as places where a secret can linger.'],
+      ['Security code', 'Once connected, both screens show the same eight characters, worked out from the connection itself. If the codes match, nobody is in between. It matters most for nearby devices, which have no passphrase.']
     ]
   },
   {
@@ -228,6 +233,8 @@ const glossary = [
   ['STUN', 'A helper that lets browsers discover a direct route through routers.'],
   ['TURN', 'An optional relay for networks that block direct routes.'],
   ['Passphrase', 'The shared secret that encrypts files on top of the connection.'],
+  ['Security code', 'Eight characters both screens show. The same on both means nobody is in between.'],
+  ['Nearby devices', 'Devices on the same network with Ephera open, shown under names made up for the visit.'],
   ['Delivered', 'The receiver confirmed it has the complete file.'],
   ['Download mode', 'Collect the file in memory, then save it as a normal download.'],
   ['Test only', 'Receive and check the bytes without keeping a file.'],

@@ -226,6 +226,24 @@ export async function runMetadataTest() {
   await runScenario({ passphrase: null, extraMeta: { run: RUN_ID, runFiles: 2 }, check: expectNoRun('the byte count is missing') });
   await runScenario({ passphrase: null, extraMeta: { runFiles: 2, runBytes: 10 }, check: expectNoRun('there is no run id') });
 
+  // Stage 32: a message is marked as one, in the clear and encrypted; nothing else is.
+  for (const passphrase of [null, 'meta-passphrase']) {
+    await runScenario({
+      passphrase,
+      extraMeta: { kind: 'text' },
+      check: (metaObj) => {
+        if (metaObj.kind !== 'text') throw new Error(`FAIL: META kind lost (got ${JSON.stringify(metaObj.kind)})`);
+      },
+    });
+  }
+  await runScenario({
+    passphrase: null,
+    extraMeta: { kind: 'script' },
+    check: (metaObj) => {
+      if ('kind' in metaObj) throw new Error(`FAIL: an unknown kind was sent (${JSON.stringify(metaObj.kind)})`);
+    },
+  });
+
   // Too long with the run totals: the name, the path and the size still arrive.
   const full = metaThatLeavesNoRoom();
   for (const passphrase of [null, 'meta-passphrase']) {

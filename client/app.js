@@ -43,6 +43,7 @@ import {
   peerSupportsFeature,
   FEATURE_FLOW_CONTROL,
   FEATURE_RESUME,
+  FEATURE_TEXT,
 } from './capabilities.js';
 import {
   RESUME_HOLD_MS,
@@ -55,7 +56,8 @@ import {
   planInboundResume,
 } from './resume.js';
 import { TransferWakeLock } from './wake-lock.js';
-import { RunTally, readRunFields, inboundRunState, describeRun } from './tally.js';
+import { RunTally, readRunFields, inboundRunState, describeRun, RateMeter } from './tally.js';
+import { NearbyClient } from './nearby.js';
 import { findSelectedCandidatePair, readConnectionRoute } from './route.js';
 import { sanitizeRoomJoinKey, parseInvitePackageText } from './invite-package.js';
 import { buildInviteQrPayload } from './invite-qr.js';
@@ -497,6 +499,9 @@ const folderInput = document.getElementById('folder-input');
 const pickSendFolderBtn = document.getElementById('pick-send-folder');
 const sendFileBtn = document.getElementById('send-file');
 const sendGateReasonEl = document.getElementById('send-gate-reason');
+const messageInputEl = document.getElementById('message-input');
+const sendMessageBtn = document.getElementById('send-message');
+const messageHintEl = document.getElementById('message-hint');
 const sendSelectionSummaryEl = document.getElementById('send-selection-summary');
 const sendDropzoneEl = document.getElementById('send-dropzone');
 const sendDropzoneTitleEl = document.getElementById('send-dropzone-title');
@@ -582,6 +587,20 @@ const stepConnectEl = document.getElementById('step-connect');
 const stepVerifyEl = document.getElementById('step-verify');
 const stepTransferEl = document.getElementById('step-transfer');
 const connectStageEl = document.getElementById('room-controls');
+const nearbyStatusEl = document.getElementById('nearby-status');
+const nearbyListEl = document.getElementById('nearby-list');
+const nearbyRequestEl = document.getElementById('nearby-request');
+const nearbyRequestTextEl = document.getElementById('nearby-request-text');
+const nearbyAcceptBtn = document.getElementById('nearby-accept');
+const nearbyDeclineBtn = document.getElementById('nearby-decline');
+const nearbyVisibleEl = document.getElementById('nearby-visible');
+// Stage 32: nearby devices (client/nearby.js); the functions it calls are further down.
+const nearby = new NearbyClient({
+  url: SIGNALING_URL,
+  onChange: renderNearby,
+  onAccepted: startNearbyRoom,
+  onRoom: joinNearbyRoom,
+});
 const inviteCardEl = document.getElementById('invite-card');
 const inviteChipEl = document.getElementById('invite-chip');
 const inviteQrStateEl = document.getElementById('invite-qr-state');
@@ -589,6 +608,8 @@ const invitePassphraseNoteEl = document.getElementById('invite-passphrase-note')
 const securityCardEl = document.getElementById('security-card');
 const securityChipEl = document.getElementById('security-chip');
 const securityCopyEl = document.getElementById('security-copy');
+const securityCodeEl = document.getElementById('security-code');
+const securityCodeValueEl = document.getElementById('security-code-value');
 const securityToggleEl = document.getElementById('security-toggle');
 const footerRelayEl = document.getElementById('footer-relay');
 const togglePassphraseBtn = document.getElementById('toggle-passphrase');
@@ -738,7 +759,10 @@ const outboundTally = new RunTally({
   bytesOf: (transfer) => transfer.confirmedBytes,
 });
 const inboundTally = new RunTally({ classify: classifyLedgerStateForTally });
+const outboundRate = new RateMeter();
+const inboundRate = new RateMeter();
 let overallRenderTimer = null;
+let overallHeartbeatTimer = null;
 let inboundRunGraceTimer = null;
 let inboundRunGraceOver = false;
 
@@ -962,6 +986,8 @@ function isLedgerTransferFinalOk(state) {
     || state === 'received-saved'
     || state === 'received-download'
     || state === 'received-discarded'
+    || state === 'delivered-text'
+    || state === 'received-text'
   );
 }
 
@@ -1051,6 +1077,7 @@ function getLedgerStatusLabel(status) {
 function formatLedgerSource(source) {
   if (source === 'folder') return 'folder batch';
   if (source === 'incoming') return 'inbound';
+  if (source === 'text') return 'message';
   return 'file batch';
 }
 
@@ -1372,20 +1399,36 @@ function renderOverallProgress() {
   }
   const outSnap = outboundTally.snapshot();
   const inSnap = inboundTally.snapshot();
+  // Bytes that waited out a dropped link would read as a burst of speed once it is back.
+  if (linkRecoveryActive) {
+    outboundRate.reset();
+    inboundRate.reset();
+  } else {
+    const now = performance.now();
+    outboundRate.sample(now, outSnap.movedBytes);
+    inboundRate.sample(now, inSnap.movedBytes);
+  }
   const outView = describeRun(outSnap, {
     direction: 'out',
     settled: outSnap.open === 0,
     linkDown: linkRecoveryActive,
+    rate: outboundRate.rate(),
     formatBytes,
   });
   const inView = describeRun(inSnap, {
     direction: 'in',
     settled: isInboundRunSettled(inSnap),
     linkDown: linkRecoveryActive,
+    rate: inboundRate.rate(),
     formatBytes,
   });
   paintOverallRow(overallEls.out, outView);
   paintOverallRow(overallEls.in, inView);
+  // Speed and time left go stale when nothing moves: look again each second while a run is live.
+  clearTimeout(overallHeartbeatTimer);
+  overallHeartbeatTimer = outView.tone === 'live' || inView.tone === 'live'
+    ? setTimeout(scheduleOverallRender, 1000)
+    : null;
   if (transfersOverallEl) transfersOverallEl.hidden = !(outView.visible || inView.visible);
   if (E2E_STATE) {
     E2E_STATE.overallOut = { ...outView, files: outSnap.files, ok: outSnap.ok, failed: outSnap.failed, open: outSnap.open };
@@ -2490,7 +2533,7 @@ function sendLocalCapabilities(reason = '') {
 
 // `ignoreFiles`: is the link ready for transfers at all, whether or not files are chosen
 // (used to continue interrupted transfers).
-function getSendGateState({ ignoreFiles = false } = {}) {
+function getSendGateState({ ignoreFiles = false, text = false } = {}) {
   const localMode = getLocalCryptoMode();
   const modeOk = peerCryptoMode === localMode;
   const passOk = localMode !== 'passphrase' || passphraseVerified;
@@ -2511,7 +2554,7 @@ function getSendGateState({ ignoreFiles = false } = {}) {
   if (localMode === 'none' && peerUsesPassphrase()) {
     return { enabled: false, reason: 'Enter the passphrase used by the other device', localMode, modeOk, passOk, fileCount };
   }
-  if (!peerReady) {
+  if (!peerReady && !text) {
     return { enabled: false, reason: 'Waiting for the other device to choose what to do with incoming files', localMode, modeOk, passOk, fileCount };
   }
   if (!modeOk) {
@@ -2522,6 +2565,12 @@ function getSendGateState({ ignoreFiles = false } = {}) {
   }
   if (!passOk) {
     return { enabled: false, reason: 'Checking that both devices have the same passphrase', localMode, modeOk, passOk, fileCount };
+  }
+  if (text) {
+    if (!peerSupportsText()) {
+      return { enabled: false, reason: 'The other device runs an older Ephera: reload it there to send messages', localMode, modeOk, passOk, fileCount };
+    }
+    return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
   }
   if (!ignoreFiles && fileCount < 1) {
     // Nothing is in the way: there is simply nothing chosen yet.
@@ -2997,6 +3046,7 @@ function renderShellView({ inRoom = false, channelLive = false, signalingOpen = 
   if (E2E_STATE) {
     E2E_STATE.shellView = dashboardVisible ? 'dashboard' : 'landing';
   }
+  syncNearby();
 
   return dashboardVisible;
 }
@@ -3192,6 +3242,60 @@ async function probeConnectionRoute() {
   if (E2E_STATE) E2E_STATE.route = route;
   if (route) addActivity('conn', route === 'relay' ? 'Route: through a relay' : 'Route: direct');
   renderExperience();
+}
+
+// Stage 32: a code both screens show while the connection runs straight between them. It is
+// worked out from the two devices' connection certificates, so whoever introduced them
+// cannot sit in between without the codes differing. Forty bits: a middleman has to give the
+// joining device a certificate before it learns that device's, so it can only search one
+// side, for one particular code in about a trillion.
+const SECURITY_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+let securityCodeEpoch = 0;
+
+function readCertificateFingerprint(description) {
+  const sdp = description && typeof description.sdp === 'string' ? description.sdp : '';
+  const match = sdp.match(/^a=fingerprint:(\S+) ([0-9A-Fa-f:]+)\s*$/m);
+  return match ? `${match[1].toLowerCase()} ${match[2].toUpperCase()}` : '';
+}
+
+async function deriveSecurityCode(pc) {
+  const local = readCertificateFingerprint(pc && pc.localDescription);
+  const remote = readCertificateFingerprint(pc && pc.remoteDescription);
+  if (!local || !remote) return '';
+  // Sorted, so that both devices hash the same text.
+  const material = _enc.encode(`ephera-security-code-v1\n${[local, remote].sort().join('\n')}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', material));
+  let bits = 0;
+  let held = 0;
+  let code = '';
+  for (const byte of digest.subarray(0, 5)) {
+    bits = (bits << 8) | byte;
+    held += 8;
+    while (held >= 5) {
+      held -= 5;
+      code += SECURITY_CODE_ALPHABET[(bits >> held) & 31];
+    }
+    bits &= (1 << held) - 1;
+  }
+  return `${code.slice(0, 4)} ${code.slice(4)}`;
+}
+
+function renderSecurityCode(code) {
+  if (securityCodeEl) securityCodeEl.hidden = !code;
+  if (securityCodeValueEl) securityCodeValueEl.textContent = code;
+  if (E2E_STATE) E2E_STATE.securityCode = code;
+}
+
+// A new connection has new certificates, and a new code.
+function showSecurityCode(link) {
+  const epoch = ++securityCodeEpoch;
+  if (!link) {
+    renderSecurityCode('');
+    return;
+  }
+  deriveSecurityCode(link.pc)
+    .then((code) => { if (epoch === securityCodeEpoch) renderSecurityCode(code); })
+    .catch(() => {});
 }
 
 function startRouteProbe() {
@@ -3583,6 +3687,7 @@ function updateSendButton() {
   const gate = getSendGateState();
   sendFileBtn.disabled = !gate.enabled;
   setSendGateReason(gate);
+  renderMessageComposer();
   renderStateStrip(gate);
   maybeResumeInterrupted();
 }
@@ -3860,6 +3965,33 @@ function addTransferRow({ direction, title }) {
   head.appendChild(name);
   head.appendChild(actions);
 
+  // Stage 32: a small picture of an image file. A Blob gets an address this row owns and
+  // gives back; a string address belongs to whoever passed it.
+  let thumb = null;
+  let thumbUrl = null;
+  const setThumbnail = (source) => {
+    if (thumbUrl) {
+      URL.revokeObjectURL(thumbUrl);
+      thumbUrl = null;
+    }
+    if (!source) {
+      if (thumb) thumb.remove();
+      thumb = null;
+      return;
+    }
+    if (!thumb) {
+      thumb = document.createElement('img');
+      thumb.className = 'transfer-thumb';
+      thumb.alt = '';
+      thumb.decoding = 'async';
+      // Not a picture after all: no thumbnail.
+      thumb.onerror = () => setThumbnail(null);
+      dir.after(thumb);
+    }
+    if (source instanceof Blob) thumbUrl = URL.createObjectURL(source);
+    thumb.src = thumbUrl || source;
+  };
+
   const meta = document.createElement('div');
   meta.className = 'transfer-meta';
 
@@ -3947,6 +4079,16 @@ function addTransferRow({ direction, title }) {
       cancelBtn.disabled = !onCancel;
     },
     setActions,
+    // Stage 32: the text of a message, in full, under its title.
+    setMessage: (text) => {
+      let body = row.querySelector('.transfer-message');
+      if (!body) {
+        body = document.createElement('p');
+        body.className = 'transfer-message';
+        head.after(body);
+      }
+      body.textContent = text;
+    },
     setOutcome: (text, { ok = false, warn = false } = {}) => {
       const t = typeof text === 'string' ? text.trim() : '';
       outcome.classList.remove('transfer-outcome-ok', 'transfer-outcome-warn');
@@ -3963,7 +4105,11 @@ function addTransferRow({ direction, title }) {
         outcome.classList.add('transfer-outcome-ok');
       }
     },
-    destroy: () => { try { row.remove(); } catch {} },
+    setThumbnail,
+    destroy: () => {
+      setThumbnail(null);
+      try { row.remove(); } catch {}
+    },
   };
 }
 
@@ -4025,6 +4171,7 @@ function offerHeldDownload(row, held, fileName) {
       title: 'Remove this file from the tab’s memory',
       onClick: () => {
         entry.release();
+        row.setThumbnail(null);
         row.setActions([]);
         row.setOutcome('Removed from this tab’s memory. The copy in your downloads is yours to keep.');
       },
@@ -4568,6 +4715,10 @@ function peerSupportsFlowControl() {
   return peerSupportsFeature(peerCapabilities, FEATURE_FLOW_CONTROL);
 }
 
+function peerSupportsText() {
+  return peerSupportsFeature(peerCapabilities, FEATURE_TEXT);
+}
+
 function sendFlowAck(transferId, consumedChunks) {
   if (!transport || !transportOpen) return;
   const frame = encodeAckFrame(transferId, consumedChunks);
@@ -4856,7 +5007,17 @@ async function handleInboundHandshakeMetaFrame(frame, transferId) {
   }
 }
 
-const RECEIPT_SINKS = new Set(['saved', 'download', 'discarded']);
+const RECEIPT_SINKS = new Set(['saved', 'download', 'discarded', 'shown']);
+// Stage 32: a message is held in memory to be shown, so it stays small.
+const TEXT_MAX_BYTES = 64 * 1024;
+// Pictures shown as thumbnails: common photo formats (no SVG), small enough to decode
+// without a spike in memory.
+const PREVIEW_TYPE_RE = /^image\/(?:png|jpeg|gif|webp|avif|bmp)$/;
+const PREVIEW_MAX_BYTES = 32 * 1024 * 1024;
+
+function canPreview(type, size) {
+  return PREVIEW_TYPE_RE.test(String(type || '')) && Number(size) > 0 && Number(size) <= PREVIEW_MAX_BYTES;
+}
 const RECEIPT_REASON_RE = /^[a-z][a-z_]{0,31}$/;
 
 function normalizeReceiptSink(value) {
@@ -5652,9 +5813,11 @@ async function handleOutboundControlFrame(frame, type) {
   }
 
   if (status === 'ok') {
-    const deliveredDetail = sink === 'saved'
-      ? 'Delivered and saved by peer'
-      : (sink === 'download' ? 'Delivered and handed to the peer’s browser as a download' : 'Delivered and discarded by peer');
+    const deliveredDetail = {
+      saved: 'Delivered and saved by peer',
+      download: 'Delivered and handed to the peer’s browser as a download',
+      shown: 'Delivered and shown by peer',
+    }[sink] || 'Delivered and discarded by peer';
     try {
       if (entry.row) {
         entry.row.setStatus('Delivered');
@@ -5663,7 +5826,7 @@ async function handleOutboundControlFrame(frame, type) {
     } catch {}
     if (entry.ledgerTransfer) {
       updateTransferLedgerTransfer(entry.ledgerTransfer, {
-        state: sink === 'saved' ? 'delivered-saved' : (sink === 'download' ? 'delivered-download' : 'delivered-discarded'),
+        state: sink === 'shown' ? 'delivered-text' : `delivered-${sink}`,
         sink,
         detail: deliveredDetail,
       });
@@ -5676,6 +5839,7 @@ async function handleOutboundControlFrame(frame, type) {
       if (sink === 'saved') E2E_STATE.deliveredSavedCount = (E2E_STATE.deliveredSavedCount || 0) + 1;
       if (sink === 'download') E2E_STATE.deliveredDownloadCount = (E2E_STATE.deliveredDownloadCount || 0) + 1;
       if (sink === 'discarded') E2E_STATE.deliveredDiscardCount = (E2E_STATE.deliveredDiscardCount || 0) + 1;
+      if (sink === 'shown') E2E_STATE.deliveredTextCount = (E2E_STATE.deliveredTextCount || 0) + 1;
     }
     renderStateStrip();
   } else {
@@ -5742,6 +5906,7 @@ function createTransport() {
     updateSendButton();
     if (E2E_STATE) E2E_STATE.transportOpen = true;
     startRouteProbe();
+    showSecurityCode(transport);
     // First frame on the channel: the passphrase proof below is bound to both nonces.
     sendLinkHello();
     maybeSendPassphraseHandshake('transport open').catch(() => {});
@@ -5912,6 +6077,7 @@ function beginLinkRecovery({ wasOpen = false } = {}) {
   resetPeerLink();
   transportOpen = false;
   stopRouteProbe();
+  showSecurityCode(null);
   if (E2E_STATE) {
     E2E_STATE.transportOpen = false;
     if (wasOpen) E2E_STATE.linkRecoveries = (E2E_STATE.linkRecoveries || 0) + 1;
@@ -6239,6 +6405,7 @@ const DELIVERED_TEXT = {
   saved: 'The other device confirmed it has the complete file and saved it to its folder.',
   download: 'The other device confirmed it has the complete file and offered it as a download in its browser.',
   discarded: 'The other device received it in test mode and kept nothing.',
+  shown: 'The other device received the message and shows it.',
 };
 
 function describeReceiverRefusal(reason) {
@@ -6260,7 +6427,7 @@ function describeReceiverRefusal(reason) {
   };
 }
 
-async function startOutboundTransfer(entry, { weight, passphrase, markE2E = false, ledgerTransfer = null, resume = null } = {}) {
+async function startOutboundTransfer(entry, { weight, passphrase, markE2E = false, ledgerTransfer = null, resume = null, text = null } = {}) {
   const file = entry && entry.file ? entry.file : entry;
   if (!file || !transport) return false;
 
@@ -6301,14 +6468,16 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
   }
   let sentBytes = 0;
   let lastPct = null;
-  let lastSpeedTs = (globalThis.performance && typeof performance.now === 'function') ? performance.now() : Date.now();
-  let lastSpeedBytes = 0;
+  const speedMeter = new RateMeter();
+  let lastSpeedTs = 0;
   let cancelled = false;
 
   const row = resume && resume.row ? resume.row : addTransferRow({
     direction: 'out',
     title: displayName,
   });
+  if (text !== null) row.setMessage(text);
+  else if (!resume && canPreview(file.type, totalBytes)) row.setThumbnail(file);
 
   const srcReader = (resumeFrom > 0 ? file.slice(resumeFrom) : file).stream().getReader();
   const stream = new ReadableStream({
@@ -6342,14 +6511,12 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
       if (markE2E && E2E_STATE) E2E_STATE.sentBytes = sentBytes;
       if (IS_E2E && E2E_STATE) E2E_STATE.sentTotalBytes += u8.byteLength;
 
-      const now = (globalThis.performance && typeof performance.now === 'function') ? performance.now() : Date.now();
+      const now = performance.now();
       if (now - lastSpeedTs >= 250) {
-        const dt = Math.max(0.001, (now - lastSpeedTs) / 1000);
-        const db = Math.max(0, sentBytes - lastSpeedBytes);
-        const bps = db / dt;
-        row.setSpeed(`${formatBytes(bps)}/s`);
         lastSpeedTs = now;
-        lastSpeedBytes = sentBytes;
+        speedMeter.sample(now, sentBytes);
+        const bps = speedMeter.rate();
+        if (bps > 0) row.setSpeed(`${formatBytes(bps)}/s`);
       }
 
       if (!cancelled && totalBytes > 0) {
@@ -6396,6 +6563,7 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
       size: totalBytes - resumeFrom,
       path: relativePath || null,
       fid: fileId,
+      ...(text !== null ? { kind: 'text' } : null),
       ...(resume ? { off: resumeFrom, total: totalBytes } : null),
       ...(runNow && runNow.runId
         ? { run: runNow.runId, runFiles: runNow.joined, runBytes: runNow.grossBytes }
@@ -6443,7 +6611,8 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
       keyHolder,
       getSentBytes: () => sentBytes,
       // Stage 26: enough to continue this file if the link drops before the receipt.
-      resumeInfo: { fileId, entry, totalBytes, weight, resumeFrom, peerToken },
+      // A message is not continued after a drop; it is short enough to send again.
+      resumeInfo: text === null ? { fileId, entry, totalBytes, weight, resumeFrom, peerToken } : null,
       ackedBytesAtFinish: 0,
       ackTail: null,
     });
@@ -6537,7 +6706,7 @@ async function startOutboundTransfer(entry, { weight, passphrase, markE2E = fals
 
     // Stage 26: cut off by the link, not stopped by anybody. Keep what is needed to
     // continue from the point the receiver confirmed, while this session lasts.
-    if (!cancelled && !cancellationReason && localSender.linkLost
+    if (!cancelled && !cancellationReason && localSender.linkLost && text === null
       && sessionEpoch === startSessionEpoch && activeRoomId) {
       clearOutboundTracking();
       paused = true;
@@ -7003,6 +7172,8 @@ const SILENT_ROW = Object.freeze({
   setProgress() {},
   setCancel() {},
   setActions() {},
+  setMessage() {},
+  setThumbnail() {},
   setOutcome() {},
   destroy() {},
 });
@@ -7236,8 +7407,8 @@ async function handleIncomingSession(session) {
   let bytes = 0;
   let expectedBytes = null;
   let lastPct = null;
-  let lastSpeedTs = (globalThis.performance && typeof performance.now === 'function') ? performance.now() : Date.now();
-  let lastSpeedBytes = 0;
+  const speedMeter = new RateMeter();
+  let lastSpeedTs = 0;
 
   const reader = stream.getReader();
   let writable = null;
@@ -7264,7 +7435,7 @@ async function handleIncomingSession(session) {
   let outputRelativePath = '';
   let metaType = '';
   let memorySink = null;
-  let sinkMode = 'discard'; // 'folder' | 'download' | 'discard'
+  let sinkMode = 'discard'; // 'folder' | 'download' | 'discard' | 'text'
 
   let metaEvent = null;
   // The file this transfer created in the receive folder, until it is complete.
@@ -7274,6 +7445,11 @@ async function handleIncomingSession(session) {
   let resumeFields = null;
   // The run this file belongs to, as the sender stated it (client/tally.js).
   let metaRun = null;
+  // Stage 32: a message is collected here and shown, never written anywhere.
+  let isText = false;
+  let textParts = null;
+  // The file this transfer saved in the receive folder, for its thumbnail.
+  let savedFileHandle = null;
   let baseOffset = 0;
   let totalExpected = null;
   let targetReady = false;
@@ -7377,6 +7553,14 @@ async function handleIncomingSession(session) {
     // Throws if the resume fields contradict each other or the stated size.
     resumeFields = readResumeFields(obj, expectedBytes);
     metaRun = readRunFields(obj);
+
+    // A message joins no run and is never continued after a drop.
+    if (obj.kind === 'text') {
+      if (expectedBytes === null || expectedBytes > TEXT_MAX_BYTES) throw new Error('Message too long');
+      isText = true;
+      resumeFields = null;
+      metaRun = null;
+    }
   }
 
   session.onMeta = (e) => {
@@ -7504,7 +7688,16 @@ async function handleIncomingSession(session) {
       outputName = saveName || DEFAULT_NAME;
       outputRelativePath = saveRelativePath || outputName;
 
-      if (receiveDirHandle && typeof receiveDirHandle.getFileHandle === 'function') {
+      if (isText) {
+        // Shown whatever this device chose for files: nothing is saved.
+        textParts = [];
+        sinkMode = 'text';
+        row.setStatus('Receiving');
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          state: 'receiving',
+          detail: 'Receiving a message',
+        });
+      } else if (receiveDirHandle && typeof receiveDirHandle.getFileHandle === 'function') {
         const target = await resolveReceiveWriteTargetExclusive(receiveDirHandle, id, {
           relativePath: saveRelativePath,
           fallbackName: saveName || DEFAULT_NAME,
@@ -7513,6 +7706,7 @@ async function handleIncomingSession(session) {
         outputName = target.fileName;
         outputRelativePath = target.savedRelativePath || target.fileName;
         const fileHandle = target.fileHandle;
+        savedFileHandle = fileHandle;
         writable = await fileHandle.createWritable();
         row.setTitle(outputRelativePath);
         row.setStatus('Receiving');
@@ -7576,17 +7770,18 @@ async function handleIncomingSession(session) {
       if (E2E_STATE) E2E_STATE.recvBytes = bytes;
       if (IS_E2E && E2E_STATE) E2E_STATE.recvTotalBytes += out.byteLength;
 
-      const now = (globalThis.performance && typeof performance.now === 'function') ? performance.now() : Date.now();
+      const now = performance.now();
       if (now - lastSpeedTs >= 250) {
-        const dt = Math.max(0.001, (now - lastSpeedTs) / 1000);
-        const db = Math.max(0, bytes - lastSpeedBytes);
-        const bps = db / dt;
-        row.setSpeed(`${formatBytes(bps)}/s`);
         lastSpeedTs = now;
-        lastSpeedBytes = bytes;
+        speedMeter.sample(now, bytes);
+        const bps = speedMeter.rate();
+        if (bps > 0) row.setSpeed(`${formatBytes(bps)}/s`);
       }
 
-      if (memorySink) {
+      if (textParts) {
+        if (bytes > TEXT_MAX_BYTES) throw new Error('Message too long');
+        textParts.push(out);
+      } else if (memorySink) {
         // Throws DownloadBudgetExceededError once the shared limit is hit.
         memorySink.write(out);
       } else if (!discard && writable) {
@@ -7660,6 +7855,26 @@ async function handleIncomingSession(session) {
       return;
     }
 
+    if (textParts) {
+      const text = await new Blob(textParts).text();
+      textParts = null;
+      showReceivedMessage(row, text);
+      row.setProgress(100);
+      row.setSpeed('');
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        bytes,
+        state: 'received-text',
+        sink: 'shown',
+        detail: 'Message shown',
+        outcome: 'Message shown',
+      });
+      addActivity('transfer', `Inbound message (${formatBytes(bytes)})`);
+      sessionFinishedTransfers += 1;
+      sendReceiptOnce({ status: 'ok', sink: 'shown', bytes }).catch(() => {});
+      if (E2E_STATE) E2E_STATE.receivedMessages = [...(E2E_STATE.receivedMessages || []), text];
+      return;
+    }
+
     const finalLabel = outputRelativePath || outputName;
     const receiptSink = sinkMode === 'download' ? 'download' : (discard ? 'discarded' : 'saved');
     let outcomeText = discard
@@ -7672,6 +7887,7 @@ async function handleIncomingSession(session) {
       const downloadName = sanitizeFileName(getTransferPathBasename(finalLabel) || finalLabel) || DEFAULT_NAME;
       const offered = offerHeldDownload(row, held, downloadName);
       if (!offered) throw new Error('Could not hand the file to the browser');
+      if (canPreview(metaType, bytes)) row.setThumbnail(offered.url);
       outcomeText = `downloaded -> ${downloadName}`;
       // Received in full; whether the browser has saved it is for the line below to say.
       row.setStatus('Received');
@@ -7681,6 +7897,9 @@ async function handleIncomingSession(session) {
       );
     } else {
       row.setStatus(discard ? 'Checked · test mode' : 'Saved');
+      if (savedFileHandle && canPreview(metaType, bytes)) {
+        savedFileHandle.getFile().then((saved) => row.setThumbnail(saved)).catch(() => {});
+      }
     }
     updateTransferLedgerTransfer(ledgerTransfer, {
       bytes: baseOffset + bytes,
@@ -7841,6 +8060,7 @@ function cleanup() {
   if (E2E_STATE) E2E_STATE.linkBound = false;
   transportOpen = false;
   stopRouteProbe();
+  showSecurityCode(null);
   peerReady = false;
   peerCapabilities = null;
   capabilitiesCompatible = false;
@@ -8211,6 +8431,261 @@ async function handleSendDrop(event) {
   setStatus(`Staged ${entries.length} ${batchLabel} via drop`);
 }
 
+// Stage 32: a message travels like a small file marked as text and is shown on the other
+// device, whatever it chose for files. It does not wait for a free file slot.
+function getMessageGateState(text) {
+  const bytes = _enc.encode(text).byteLength;
+  const gate = getSendGateState({ text: true });
+  if (!gate.enabled) return { enabled: false, reason: gate.reason, bytes };
+  if (!text.trim()) return { enabled: false, idle: true, reason: 'Type a message or paste a link', bytes };
+  if (bytes > TEXT_MAX_BYTES) {
+    return { enabled: false, reason: `Too long for a message (${formatBytes(bytes)}): send it as a file`, bytes };
+  }
+  return { enabled: true, reason: '', bytes };
+}
+
+function renderMessageComposer() {
+  if (!messageInputEl || !sendMessageBtn) return;
+  const gate = getMessageGateState(messageInputEl.value);
+  sendMessageBtn.disabled = !gate.enabled;
+  // What is in the way, once there is something to send.
+  if (messageHintEl) messageHintEl.textContent = gate.enabled || gate.idle ? '' : gate.reason;
+}
+
+async function sendMessage() {
+  if (!messageInputEl) return;
+  const text = messageInputEl.value;
+  const gate = getMessageGateState(text);
+  if (!gate.enabled) {
+    if (gate.reason) setStatus(gate.reason);
+    return;
+  }
+  messageInputEl.value = '';
+  renderMessageComposer();
+  const ledgerEntry = createTransferLedgerEntry({
+    direction: 'out',
+    source: 'text',
+    count: 1,
+    totalBytes: gate.bytes,
+    title: 'Message',
+    detail: 'Sending a message',
+  });
+  const ledgerTransfer = createTransferLedgerTransfer(ledgerEntry, {
+    title: 'Message',
+    totalBytes: gate.bytes,
+    state: 'queued',
+  });
+  const file = new File([text], 'Message', { type: 'text/plain' });
+  // A higher weight takes it past files already moving.
+  await startOutboundTransfer({ file }, {
+    weight: 8,
+    passphrase: getLocalPassphrase(),
+    ledgerTransfer,
+    text,
+  });
+}
+
+// The message is one web address and nothing else: offer to open it.
+function readSingleLink(text) {
+  const value = text.trim();
+  if (!/^https?:\/\/\S+$/i.test(value)) return '';
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function showReceivedMessage(row, text) {
+  row.setMessage(text);
+  row.setStatus('Received');
+  // Replaces the line about where an arriving file goes, set before this was known.
+  row.setOutcome('Shown only here and never saved: it is gone when this tab is closed.', { ok: true });
+  const actions = [{
+    label: 'Copy',
+    title: 'Copy the message',
+    onClick: () => {
+      copyText(text).then((ok) => { if (ok) row.setStatus('Copied'); }).catch(() => {});
+    },
+  }];
+  const link = readSingleLink(text);
+  if (link) {
+    actions.push({
+      label: 'Open link',
+      title: `Open ${link} in a new tab`,
+      onClick: () => window.open(link, '_blank', 'noopener,noreferrer'),
+    });
+  }
+  row.setActions(actions);
+}
+
+// Pasted files (a screenshot, files copied in a file manager) are chosen as if dropped;
+// pasted text outside a text field goes into the message box.
+function handlePaste(event) {
+  if (!transportOpen || !event.clipboardData) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const inField = !!(target && target.closest('input, textarea, [contenteditable]'));
+  const files = Array.from(event.clipboardData.files || []);
+  if (files.length > 0) {
+    if (inField && target !== messageInputEl) return;
+    event.preventDefault();
+    const entries = buildOutboundEntriesFromInput(files, { preferRelativePath: false });
+    clearOutboundPickerValues();
+    setPendingOutboundEntries(entries, 'files');
+    updateSendButton();
+    setStatus(entries.length === 1 ? 'Pasted 1 file: press Send' : `Pasted ${entries.length} files: press Send`);
+    return;
+  }
+  if (inField || !messageInputEl) return;
+  const text = event.clipboardData.getData('text/plain');
+  if (!text) return;
+  event.preventDefault();
+  messageInputEl.value = text;
+  messageInputEl.focus();
+  renderMessageComposer();
+}
+
+if (messageInputEl) {
+  messageInputEl.addEventListener('input', renderMessageComposer);
+  messageInputEl.addEventListener('keydown', (event) => {
+    // Ctrl+Enter or Cmd+Enter sends; Enter alone starts a new line.
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      sendMessage();
+    }
+  });
+}
+if (sendMessageBtn) sendMessageBtn.onclick = () => { sendMessage(); };
+document.addEventListener('paste', handlePaste);
+
+// Stage 32: devices on the same network, while the first screen is open (client/nearby.js).
+const DEVICE_WORDS = { phone: 'Phone', tablet: 'Tablet', computer: 'Computer' };
+
+function nearbyWanted() {
+  return !!(dashboardRequested && !activeRoomId && !ws && !roomEntryInFlight
+    && (!nearbyVisibleEl || nearbyVisibleEl.checked));
+}
+
+function syncNearby() {
+  const asking = nearby.state.asking;
+  // A room being handed over keeps the connection until it has gone.
+  if (nearbyWanted() || (asking && asking.accepted)) nearby.start();
+  else nearby.stop();
+}
+
+function renderNearby(state) {
+  if (!nearbyStatusEl || !nearbyListEl) return;
+  let status;
+  if (nearbyVisibleEl && !nearbyVisibleEl.checked) {
+    status = 'Hidden: devices on this network cannot see this one, and it does not look for them.';
+  } else if (!state.on) {
+    status = 'Looking for devices on this network…';
+  } else if (state.asking) {
+    status = state.asking.accepted
+      ? `${state.asking.name} accepted. Connecting…`
+      : `Waiting for ${state.asking.name} to answer…`;
+  } else {
+    status = state.self ? `This device appears as ${state.self.name}.` : '';
+    if (state.peers.length === 0) status += ' No other device here yet: open Ephera on it, on the same Wi-Fi.';
+  }
+  nearbyStatusEl.textContent = `${state.note} ${status}`.trim();
+
+  const asked = state.asked;
+  if (nearbyRequestEl) nearbyRequestEl.hidden = !asked;
+  if (asked) {
+    nearbyRequestTextEl.textContent = asked.accepted
+      ? `Connecting to ${asked.name}…`
+      : `${asked.name} (${DEVICE_WORDS[asked.device].toLowerCase()}) wants to connect.`;
+    nearbyAcceptBtn.hidden = asked.accepted;
+    nearbyDeclineBtn.hidden = asked.accepted;
+  }
+
+  const busy = !!(state.asking || state.asked);
+  nearbyListEl.replaceChildren(...state.peers.map((peer) => {
+    const waiting = !!(state.asking && state.asking.id === peer.id);
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn nearby-device';
+    button.dataset.id = peer.id;
+    button.disabled = busy;
+    const name = document.createElement('span');
+    name.textContent = peer.name;
+    const kind = document.createElement('span');
+    kind.className = 'nearby-device-kind';
+    kind.textContent = waiting ? 'Waiting for an answer…' : DEVICE_WORDS[peer.device];
+    button.append(name, kind);
+    item.append(button);
+    if (waiting && !state.asking.accepted) {
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn btn-quiet';
+      cancel.dataset.cancel = '';
+      cancel.textContent = 'Cancel';
+      item.append(cancel);
+    }
+    return item;
+  }));
+
+  if (E2E_STATE) {
+    E2E_STATE.nearby = {
+      on: state.on,
+      self: state.self ? state.self.name : '',
+      peers: state.peers.map((p) => p.name),
+      asking: state.asking ? state.asking.name : '',
+      asked: asked ? asked.name : '',
+      note: state.note,
+    };
+  }
+}
+
+function clearPassphraseForNearby() {
+  if (passphraseInput && passphraseInput.value) {
+    passphraseInput.value = '';
+    onPassphraseChanged();
+  }
+}
+
+// The device asked has said yes: make a fresh room and hand it over.
+async function startNearbyRoom() {
+  if (roomIdInput) roomIdInput.value = '';
+  if (roomJoinKeyInput) roomJoinKeyInput.value = '';
+  clearPassphraseForNearby();
+  const room = await createRoom({ generatePassphrase: false });
+  if (room) nearby.handOver(room.roomId, room.roomJoinKey);
+  else nearby.withdraw();
+  syncNearby();
+}
+
+async function joinNearbyRoom({ roomId, roomJoinKey }) {
+  if (roomIdInput) roomIdInput.value = roomId;
+  if (roomJoinKeyInput) roomJoinKeyInput.value = roomJoinKey;
+  clearPassphraseForNearby();
+  await joinRoom();
+}
+
+if (nearbyListEl) {
+  nearbyListEl.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    if (target.closest('[data-cancel]')) {
+      nearby.withdraw();
+      return;
+    }
+    const device = target.closest('button[data-id]');
+    if (device) nearby.ask(device.dataset.id);
+  });
+}
+if (nearbyAcceptBtn) nearbyAcceptBtn.onclick = () => nearby.answer(true);
+if (nearbyDeclineBtn) nearbyDeclineBtn.onclick = () => nearby.answer(false);
+if (nearbyVisibleEl) {
+  nearbyVisibleEl.onchange = () => {
+    syncNearby();
+    renderNearby(nearby.state);
+  };
+}
+
 if (fileInput) fileInput.onchange = handleFileSelectionChange;
 if (folderInput) folderInput.onchange = handleFolderSelectionChange;
 
@@ -8320,8 +8795,10 @@ function beginRoomEntry() {
   return true;
 }
 
-createRoomBtn.onclick = async () => {
-  if (!beginRoomEntry()) return;
+// Returns the room, or null. Nearby devices make one without a passphrase: neither side
+// could have typed it, and the security code shows that nobody is in between.
+async function createRoom({ generatePassphrase = true } = {}) {
+  if (!beginRoomEntry()) return null;
   clearNotice();
   try { await RUNTIME_CONFIG_READY; } catch {}
 
@@ -8340,7 +8817,7 @@ createRoomBtn.onclick = async () => {
   updateJoinLink();
 
   let autoGenerated = false;
-  if (!getLocalPassphrase() && passphraseInput) {
+  if (generatePassphrase && !getLocalPassphrase() && passphraseInput) {
     passphraseInput.value = generateEphemeralPassphrase();
     onPassphraseChanged();
     autoGenerated = true;
@@ -8358,14 +8835,16 @@ createRoomBtn.onclick = async () => {
     // There is now an invite to show: fetch what draws its QR code, so that pressing
     // "Show QR code" does not have to wait for it.
     ensureQrGenerator().catch(() => {});
+    return { roomId, roomJoinKey };
   } catch (err) {
     if (!(err && err.superseded)) handleRoomFailure(err, { creating: true });
+    return null;
   } finally {
     roomEntryInFlight = false;
   }
-};
+}
 
-joinRoomBtn.onclick = async () => {
+async function joinRoom() {
   if (!beginRoomEntry()) return;
   try {
     clearNotice();
@@ -8407,7 +8886,10 @@ joinRoomBtn.onclick = async () => {
   } finally {
     roomEntryInFlight = false;
   }
-};
+}
+
+createRoomBtn.onclick = () => { createRoom(); };
+joinRoomBtn.onclick = () => { joinRoom(); };
 
 // Tell the other device this is a goodbye, so it does not wait for this one to come back
 // (Stage 26). Best effort: the socket is closed right after.

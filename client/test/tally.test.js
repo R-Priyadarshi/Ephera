@@ -6,7 +6,7 @@
  * move the totals, and the text shown for it.
  */
 
-import { RunTally, readRunFields, inboundRunState, describeRun, isRunId } from '../tally.js';
+import { RunTally, readRunFields, inboundRunState, describeRun, isRunId, RateMeter, describeTimeLeft } from '../tally.js';
 
 function eq(actual, expected, message) {
   if (actual !== expected) {
@@ -373,6 +373,42 @@ function testInboundRunState() {
   eq(inboundRunState(tally.snapshot(), { linkDown: true }), 'over', 'and a later drop does not reopen the run');
 }
 
+function testRateAndTimeLeft() {
+  const meter = new RateMeter();
+  eq(meter.rate(), 0, 'no speed before any sample');
+  meter.sample(0, 0);
+  meter.sample(500, 500_000);
+  eq(meter.rate(), 0, 'no speed from half a second');
+  meter.sample(1000, 1_000_000);
+  eq(meter.rate(), 1_000_000, 'a steady megabyte a second');
+  // Five seconds of 2 MB/s push the first, slower second out of the window.
+  for (let t = 1250; t <= 9000; t += 250) meter.sample(t, 1_000_000 + (t - 1000) * 2000);
+  eq(Math.round(meter.rate()), 2_000_000, 'follows a network that speeds up');
+  meter.sample(9250, 10);
+  eq(meter.rate(), 0, 'a smaller total starts over');
+
+  eq(describeTimeLeft(0), '', 'nothing left');
+  eq(describeTimeLeft(Infinity), '', 'no estimate without a speed');
+  eq(describeTimeLeft(4), 'a few seconds left', 'a few seconds');
+  eq(describeTimeLeft(11), '15 s left', 'seconds, rounded up to five');
+  eq(describeTimeLeft(58), 'about 1 min left', 'close to a minute');
+  eq(describeTimeLeft(150), 'about 3 min left', 'minutes');
+  eq(describeTimeLeft(3600), 'about 1 h left', 'an hour');
+  eq(describeTimeLeft(5100), 'about 1 h 25 min left', 'hours and minutes');
+
+  // On the line: speed and time left while it moves; not while paused, nor before a speed is known.
+  const tally = new RunTally({ classify });
+  tally.reset(RUN_A);
+  const only = file(100, 'sending');
+  tally.join(only);
+  only.bytes = 40;
+  tally.touch(only);
+  const line = (opts) => describeRun(tally.snapshot(), { formatBytes: fmt, ...opts }).text;
+  eq(line({ rate: 20 }), '1 file · 40% · 40B of 100B · 20B/s · a few seconds left', 'speed and time left');
+  eq(line({ rate: 20, linkDown: true }), '1 file · 40% · 40B of 100B', 'not while the link is down');
+  eq(line({ rate: 0 }), '1 file · 40% · 40B of 100B', 'not before a speed is known');
+}
+
 export async function runTallyTest() {
   console.log('--- STARTING RUN TALLY TEST ---');
   testRunFields();
@@ -381,5 +417,6 @@ export async function runTallyTest() {
   testReceivingRun();
   testInboundRunState();
   testDescribeEdges();
+  testRateAndTimeLeft();
   console.log('--- RUN TALLY TEST PASSED ---');
 }

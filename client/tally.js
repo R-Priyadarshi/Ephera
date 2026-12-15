@@ -232,12 +232,62 @@ function inboundRunState(snapshot, { linkDown = false } = {}) {
   return 'waiting';
 }
 
+// Speed over the last few seconds: long enough to ride out the bursts of a flow window being
+// refilled, short enough to follow a network that slows down.
+const RATE_WINDOW_MS = 5000;
+// The first moments of a transfer say little about the rest.
+const RATE_MIN_SPAN_MS = 750;
+
+class RateMeter {
+  constructor() {
+    this.samples = [];
+  }
+
+  // `bytes` is a running total; a smaller one means it started over.
+  sample(now, bytes) {
+    const samples = this.samples;
+    const last = samples[samples.length - 1];
+    if (last && bytes < last.bytes) samples.length = 0;
+    samples.push({ at: now, bytes });
+    while (samples.length > 2 && now - samples[1].at >= RATE_WINDOW_MS) samples.shift();
+  }
+
+  // Bytes per second, or 0 while there is too little to go on.
+  rate() {
+    const samples = this.samples;
+    if (samples.length < 2) return 0;
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    const span = last.at - first.at;
+    return span >= RATE_MIN_SPAN_MS ? ((last.bytes - first.bytes) * 1000) / span : 0;
+  }
+
+  reset() {
+    this.samples.length = 0;
+  }
+}
+
+// What a person plans by, not a count that jumps every second.
+function describeTimeLeft(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 10) return 'a few seconds left';
+  const fives = Math.ceil(seconds / 5) * 5;
+  if (fives < 60) return `${fives} s left`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `about ${minutes} min left`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `about ${hours} h ${rest} min left` : `about ${hours} h left`;
+}
+
 /**
  * The one line shown for a run, from its first file on. It sits at the top of the page,
  * away from the rows, so a single file has it too.
  *
  * `settled`: nothing is moving and nothing more is expected.
  * `linkDown`: the connection is being restored.
+ * `rate`: bytes per second lately (a RateMeter's); with it a moving run also gives its speed
+ * and the time left.
  *
  * `parts` are the pieces of `text`; a narrow screen breaks the line between them, not
  * inside one.
@@ -246,6 +296,7 @@ function describeRun(snapshot, {
   direction = 'out',
   settled = false,
   linkDown = false,
+  rate = 0,
   formatBytes = (n) => `${n} B`,
 } = {}) {
   const out = direction !== 'in';
@@ -288,6 +339,12 @@ function describeRun(snapshot, {
   if (snapshot.totalBytes > 0) {
     parts.push(`${formatBytes(snapshot.movedBytes)} of ${formatBytes(snapshot.totalBytes)}`);
   }
+  const remaining = snapshot.totalBytes - snapshot.movedBytes;
+  if (!paused && rate > 0 && remaining > 0) {
+    parts.push(`${formatBytes(rate)}/s`);
+    const left = describeTimeLeft(remaining / rate);
+    if (left) parts.push(left);
+  }
   if (snapshot.failed > 0 && !one) parts.push(`${snapshot.failed} ${missingText}`);
   return {
     visible: true,
@@ -306,4 +363,6 @@ export {
   RunTally,
   inboundRunState,
   describeRun,
+  RateMeter,
+  describeTimeLeft,
 };

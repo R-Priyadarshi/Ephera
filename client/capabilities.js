@@ -30,11 +30,15 @@ export const DEFAULT_FEATURES = Object.freeze([
   // A transfer cut off by a dropped connection continues where it stopped (Stage 26).
   // Optional: with a peer that does not advertise it, an interrupted file is sent again.
   'resume-v1',
+  // A short text travels like a file marked `kind: 'text'` and is shown, never saved
+  // (Stage 32). Optional: a peer that does not advertise it is sent no text.
+  'text-v1',
 ]);
 
 export const FEATURE_FLOW_CONTROL = 'flow-v1';
 export const FEATURE_LINK_BINDING = 'link-binding-v1';
 export const FEATURE_RESUME = 'resume-v1';
+export const FEATURE_TEXT = 'text-v1';
 
 export function peerSupportsFeature(peerCaps, feature) {
   const caps = sanitizeCapabilities(peerCaps);

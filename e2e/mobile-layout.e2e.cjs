@@ -734,7 +734,7 @@ async function runViewport(browser, baseUrl, width) {
         const list = text.querySelector('.overall-parts');
         const kept = Array.from(list.childNodes);
         list.textContent = '';
-        ['999 of 999 files', '100%', '999.9 MB of 999.9 MB', '99 not received'].forEach((figure, i) => {
+        ['999 of 999 files', '100%', '999.9 MB of 999.9 MB', '999.9 MB/s', 'about 99 h 59 min left', '99 not received'].forEach((figure, i) => {
           const part = document.createElement('span');
           part.className = 'overall-part';
           if (i > 0) {

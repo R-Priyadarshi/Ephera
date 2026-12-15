@@ -126,6 +126,10 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/tally.js`
   - Stage 27: `RunTally` and the text of the one line that says how far everything that is
     moving has got, from the first file on (Stage 28). Counters and file ids only.
+    Stage 32: `RateMeter` (bytes per second over five seconds) and `describeTimeLeft`.
+- `client/nearby.js`
+  - Stage 32: `NearbyClient`, the connection that shows devices on the same network while
+    the first screen is open, asks and answers, and hands over or joins a room.
 - `client/route.js`
   - Stage 28: whether a connection is direct or goes through a relay, from the candidate pair
     in use in the connection's own statistics. Candidate types only.
@@ -296,6 +300,9 @@ All tests here run against the real engine stack using loopback transports (fast
     - Optional proxy-aware IP attribution via `TRUST_PROXY=N` (Nth entry from the right of `X-Forwarded-For`)
     - Supports optional strict same-origin Origin policy (`enforceSameOrigin`)
     - Ping/pong keepalive to terminate dead sockets
+- `server/nearby.js`
+  - Stage 32: nearby devices. Groups connections by network address, gives each a made-up
+    name, and passes questions, answers and one room between two devices. Memory only.
 - `server/rooms.js`
   - In-memory room store:
     - Waiting-room TTL (0–1 peer) only

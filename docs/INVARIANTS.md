@@ -298,5 +298,15 @@
   - "Install app" may show only while the browser offers it, never in the HTML, never while a
     room is open, and only where its bar keeps to one row. Pressing it opens the browser's own
     dialog, which Ephera neither imitates nor suppresses
+- Nearby Devices, Messages and Speed (Stage 32):
+  - A message is shown and never saved, joins no run, is not continued after a drop, and is
+    sent only to a peer that advertises `text-v1`; the receiver refuses one that says, or
+    turns out to be, over 64 KB
+  - No thumbnail makes a copy of a file
+  - The security code comes from both devices' certificate fingerprints, has forty bits, and
+    is the same on both screens for one connection
+  - A device's network address is never sent to another device; nearby presence is memory
+    only, while the first screen is open with Visible ticked
+  - Nothing connects nearby unless the device asked accepts, and a room is handed over once
 
 If a behavior is not listed here, it is forbidden.

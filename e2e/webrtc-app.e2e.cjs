@@ -5037,6 +5037,7 @@ async function run() {
         });
       }
       const LIVE = /^(\d+) of (\d+) files · (\d+)% · (.+) of (.+)$/;
+      const SPEED_AND_TIME_LEFT = / · [\d.]+ (?:B|KB|MB|GB|TB)\/s · (?:a few seconds|\d+ s|about \d+ (?:min|h(?: \d+ min)?)) left(?: · |$)/;
       const describe = (state) => JSON.stringify([state.out, state.in]);
 
       try {
@@ -5152,6 +5153,13 @@ async function run() {
 
         console.log(`--- E2E (${label}): both lines count up ---`);
         await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) >= 3, null, { timeout: 40_000 });
+        // Speed and time left join a line once the run has gone on for a moment.
+        for (const [page, key] of [[sender, 'overallOut'], [receiver, 'overallIn']]) {
+          await page.waitForFunction(([k, source]) => {
+            const o = window.__epheraE2E[k];
+            return !!o && new RegExp(source).test(o.text);
+          }, [key, SPEED_AND_TIME_LEFT.source], { timeout: 10_000 });
+        }
         s = await overallState(sender);
         r = await overallState(receiver);
         const midway = {};
@@ -5164,6 +5172,8 @@ async function run() {
           if (side.now !== pct || side.width !== `${pct}%` || side.tone !== 'live') {
             throw new Error(`${who} bar does not match its text: ${JSON.stringify(side)}`);
           }
+          // Seconds in, the line also says how fast and how long.
+          if (!SPEED_AND_TIME_LEFT.test(side.text)) throw new Error(`${who} line mid-way has no speed or time left: ${side.text}`);
           midway[who] = pct;
         }
         if (r.out.shown) throw new Error('The receiver shows a line for files it is not sending');
@@ -5615,6 +5625,318 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: the screen lock is held during transfers only ---`);
     }
 
+    async function runTextMessageScenario() {
+      const label = 'text-message';
+      // Stage 32: a message reaches the other device before it has chosen anything for
+      // files, is shown there and never saved, and goes the other way too. One that is a web
+      // address can be opened. Pasted files are chosen as if dropped; pasted text goes into
+      // the message box.
+      const { host, guest, hostCtx, guestCtx } = await connectPair({ label });
+      const NOTE = 'Hello from Ephera.\nA second line, with ünïcödé and 👋';
+      const LINK = 'https://example.com/path?q=1#top';
+      const SHOWN = 'Shown only here and never saved: it is gone when this tab is closed.';
+      const sendText = async (page, text) => {
+        await page.fill('#message-input', text);
+        await page.waitForFunction(() => !document.getElementById('send-message').disabled, null, { timeout: 10_000 });
+        await page.click('#send-message');
+      };
+      const received = (page, text) => page.waitForFunction(
+        (t) => (window.__epheraE2E.receivedMessages || []).includes(t),
+        text,
+        { timeout: 15_000 },
+      );
+      const rowOf = (page, direction, text) => page.evaluate(({ d, t }) => {
+        const row = Array.from(document.querySelectorAll(`#transfers .transfer-${d}`))
+          .find((r) => r.querySelector('.transfer-message') && r.querySelector('.transfer-message').textContent === t);
+        if (!row) return null;
+        return {
+          status: row.querySelector('.transfer-status').textContent,
+          outcome: row.querySelector('.transfer-outcome').textContent,
+          actions: Array.from(row.querySelectorAll('.transfer-action')).map((b) => b.textContent),
+        };
+      }, { d: direction, t: text });
+
+      try {
+        // Both screens show the same security code, worked out from the connection itself.
+        const codes = [];
+        for (const page of [host, guest]) {
+          const handle = await page.waitForFunction(() => window.__epheraE2E.securityCode || false, null, { timeout: 10_000 });
+          codes.push(await handle.jsonValue());
+        }
+        const onScreen = await guest.evaluate(() => (document.getElementById('security-code').hidden ? '' : document.getElementById('security-code-value').textContent));
+        if (!/^[0-9A-HJKMNP-TV-Z]{4} [0-9A-HJKMNP-TV-Z]{4}$/.test(codes[0]) || codes[0] !== codes[1] || onScreen !== codes[1]) {
+          throw new Error(`Security codes: ${JSON.stringify({ codes, onScreen })}`);
+        }
+
+        const before = await host.evaluate(() => ({
+          peerReady: window.__epheraE2E.peerReady,
+          filesBlocked: document.getElementById('send-file').disabled,
+        }));
+        if (before.peerReady === true || !before.filesBlocked) throw new Error(`Not the starting point this test needs: ${JSON.stringify(before)}`);
+
+        console.log(`--- E2E (${label}): a message goes before the other device has chosen anything for files ---`);
+        await sendText(host, NOTE);
+        await received(guest, NOTE);
+        await host.waitForFunction(() => (window.__epheraE2E.deliveredTextCount || 0) === 1, null, { timeout: 15_000 });
+        const counts = await host.evaluate(() => ({
+          delivered: window.__epheraE2E.deliveredCount || 0,
+          box: document.getElementById('message-input').value,
+        }));
+        if (counts.delivered !== 1 || counts.box !== '') throw new Error(`After sending a message: ${JSON.stringify(counts)}`);
+        const inRow = await rowOf(guest, 'in', NOTE);
+        if (!inRow || inRow.status !== 'Received' || inRow.outcome !== SHOWN || inRow.actions.join() !== 'Copy') throw new Error(`Received message: ${JSON.stringify(inRow)}`);
+        const outRow = await rowOf(host, 'out', NOTE);
+        if (!outRow || outRow.status !== 'Delivered') throw new Error(`Sent message: ${JSON.stringify(outRow)}`);
+
+        console.log(`--- E2E (${label}): a web address comes back the other way and can be opened ---`);
+        // A device that has chosen downloads for files still only shows a message.
+        await host.evaluate(() => document.getElementById('ready-download').click());
+        await sendText(guest, LINK);
+        await received(host, LINK);
+        const linkRow = await rowOf(host, 'in', LINK);
+        if (!linkRow || linkRow.outcome !== SHOWN || linkRow.actions.join() !== 'Copy,Open link') throw new Error(`Received link: ${JSON.stringify(linkRow)}`);
+        const opened = await host.evaluate((t) => {
+          const calls = [];
+          window.open = (...args) => { calls.push(args); return null; };
+          const row = Array.from(document.querySelectorAll('#transfers .transfer-in'))
+            .find((r) => r.querySelector('.transfer-message') && r.querySelector('.transfer-message').textContent === t);
+          Array.from(row.querySelectorAll('.transfer-action')).find((b) => b.textContent === 'Open link').click();
+          return calls;
+        }, LINK);
+        if (JSON.stringify(opened) !== JSON.stringify([[LINK, '_blank', 'noopener,noreferrer']])) throw new Error(`Open link: ${JSON.stringify(opened)}`);
+
+        console.log(`--- E2E (${label}): a pasted screenshot is chosen as a file, pasted text goes into the box ---`);
+        const pasted = await host.evaluate(() => {
+          const paste = (data) => document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+          const files = new DataTransfer();
+          files.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'screenshot.png', { type: 'image/png' }));
+          paste(files);
+          const words = new DataTransfer();
+          words.setData('text/plain', 'pasted words');
+          paste(words);
+          return {
+            summary: document.getElementById('send-selection-summary').textContent,
+            box: document.getElementById('message-input').value,
+          };
+        });
+        if (pasted.summary !== '1 file ready: screenshot.png (8 B).' || pasted.box !== 'pasted words') throw new Error(`Paste: ${JSON.stringify(pasted)}`);
+
+        console.log(`--- E2E (${label}): a message too long for one is stopped before it goes ---`);
+        const tooLong = await host.evaluate(() => {
+          const box = document.getElementById('message-input');
+          box.value = '€'.repeat(30_000);
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+          return {
+            blocked: document.getElementById('send-message').disabled,
+            hint: document.getElementById('message-hint').textContent,
+          };
+        });
+        if (!tooLong.blocked || !tooLong.hint.startsWith('Too long for a message')) throw new Error(`Too long: ${JSON.stringify(tooLong)}`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: messages go both ways, encrypted, shown and not saved ---`);
+    }
+
+    async function runPreviewScenario() {
+      const label = 'previews';
+      // Stage 32: a picture has a thumbnail on both devices: the sender's own file, and on
+      // the receiver the copy it already holds for the download. Nothing else has one, a
+      // file that only claims to be a picture loses it, and Remove takes it away.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label });
+      const DOT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+      const thumbs = (page, direction) => page.evaluate((d) => {
+        const seen = {};
+        for (const row of document.querySelectorAll(`#transfers .transfer-${d}`)) {
+          const img = row.querySelector('.transfer-thumb');
+          seen[row.querySelector('.transfer-title').textContent] = img ? (img.complete ? img.naturalWidth : 'loading') : 'none';
+        }
+        return seen;
+      }, direction);
+      const WANT = { 'dot.png': 1, 'claims-to-be.png': 'none', 'notes.bin': 'none' };
+      try {
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await sender.setInputFiles('#file-input', [
+          { name: 'dot.png', mimeType: 'image/png', buffer: DOT },
+          { name: 'claims-to-be.png', mimeType: 'image/png', buffer: crypto.randomBytes(2048) },
+          { name: 'notes.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(2048) },
+        ]);
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 3, null, { timeout: 20_000 });
+        for (const [who, page, direction] of [['sender', sender, 'out'], ['receiver', receiver, 'in']]) {
+          const deadline = Date.now() + 10_000;
+          let seen = await thumbs(page, direction);
+          while (JSON.stringify(seen) !== JSON.stringify(WANT) && Date.now() < deadline) {
+            await page.waitForTimeout(100);
+            seen = await thumbs(page, direction);
+          }
+          if (JSON.stringify(seen) !== JSON.stringify(WANT)) throw new Error(`${who} thumbnails: ${JSON.stringify(seen)}`);
+        }
+        await receiver.evaluate(() => {
+          const row = Array.from(document.querySelectorAll('#transfers .transfer-in'))
+            .find((r) => r.querySelector('.transfer-title').textContent === 'dot.png');
+          Array.from(row.querySelectorAll('.transfer-action')).find((b) => b.textContent === 'Remove').click();
+        });
+        const after = await thumbs(receiver, 'in');
+        if (after['dot.png'] !== 'none') throw new Error(`Thumbnail kept after Remove: ${JSON.stringify(after)}`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: pictures have thumbnails on both devices, nothing else does ---`);
+    }
+
+    async function runForgedMessageScenario() {
+      const label = 'forged-message';
+      // Stage 32: a message is held in memory until it is shown, so the receiver refuses
+      // one that says it is over 64 KB before taking any of it in, and stops one that says
+      // it is short but keeps coming. Without a passphrase the metadata can be read, so
+      // the sending page rewrites a file's into a message's.
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const secretHash = `#roomJoinKey=${encodeURIComponent(generateRoomJoinKey(label))}`;
+      const senderCtx = await newContext();
+      const receiverCtx = await newContext({ acceptDownloads: true });
+      await senderCtx.addInitScript(CHANNEL_TAP_SCRIPT);
+      const sender = await senderCtx.newPage();
+      const receiver = await receiverCtx.newPage();
+      let downloads = 0;
+      receiver.on('download', () => { downloads += 1; });
+
+      try {
+        await sender.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('clear-passphrase').click());
+        await receiver.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await Promise.all([
+          sender.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+          receiver.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
+        ]);
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await sender.evaluate(() => {
+          window.__e2eTamper = (frame) => {
+            if (frame[0] !== 0x05 || (frame[1] & 0x80) !== 0 || frame[9] !== 0) return frame;
+            const meta = JSON.parse(new TextDecoder().decode(frame.subarray(12)));
+            if (!String(meta.name).startsWith('forged')) return frame;
+            meta.kind = 'text';
+            if (window.__e2eStatedSize) meta.size = window.__e2eStatedSize;
+            delete meta.fid; delete meta.off; delete meta.total;
+            const body = new TextEncoder().encode(JSON.stringify(meta));
+            const out = new Uint8Array(12 + body.length);
+            out.set(frame.subarray(0, 10));
+            out[10] = body.length >> 8;
+            out[11] = body.length & 0xff;
+            out.set(body, 12);
+            return out;
+          };
+        });
+        const refused = async (name, statedSize) => {
+          const before = await receiver.evaluate(() => window.__epheraE2E.recvAbortCount || 0);
+          await sender.evaluate((size) => { window.__e2eStatedSize = size; }, statedSize);
+          await sendOneFile(sender, name, crypto.randomBytes(100 * 1024));
+          await receiver.waitForFunction((n) => (window.__epheraE2E.recvAbortCount || 0) > n, before, { timeout: 20_000 });
+          return receiver.evaluate(() => ({ error: window.__epheraE2E.error, taken: window.__epheraE2E.recvBytes || 0 }));
+        };
+
+        console.log(`--- E2E (${label}): a message that says it is 100 KB is refused before any of it is taken in ---`);
+        const long = await refused('forged-long', 0);
+        if (long.error !== 'Message too long' || long.taken !== 0) throw new Error(`Long message: ${JSON.stringify(long)}`);
+        await sender.waitForFunction(() => document.getElementById('transfers').textContent.includes('Stopped by the other device'), null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): a message that says it is 1 KB but keeps coming is stopped ---`);
+        const endless = await refused('forged-short', 1024);
+        if (endless.error !== 'Message too long') throw new Error(`Endless message: ${JSON.stringify(endless)}`);
+
+        const shown = await receiver.evaluate(() => (window.__epheraE2E.receivedMessages || []).length);
+        if (shown !== 0 || downloads !== 0) throw new Error(`A forged message got through (shown=${shown}, downloads=${downloads})`);
+        if (!(await receiver.evaluate(() => window.__epheraE2E.transportOpen))) throw new Error('The refusals tore the connection down');
+      } finally {
+        try { await senderCtx.close(); } catch {}
+        try { await receiverCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a forged message over 64 KB is refused ---`);
+    }
+
+    async function runNearbyScenario() {
+      const label = 'nearby';
+      // Stage 32: two devices on one network see each other on the first screen. One asks,
+      // the other declines or accepts; accepted, they are connected with nothing typed or
+      // scanned, and both screens show the same security code. Hidden, a device is not seen.
+      const ctxA = await newContext({});
+      const ctxB = await newContext({});
+      const a = await ctxA.newPage();
+      const b = await ctxB.newPage();
+      const state = (page) => page.evaluate(() => window.__epheraE2E.nearby || null);
+      const sees = (page, name) => page.waitForFunction(
+        (n) => { const s = window.__epheraE2E.nearby; return !!s && s.on && (n === null ? s.peers.length === 0 : s.peers.includes(n)); },
+        name,
+        { timeout: 15_000 },
+      );
+      const asked = (page) => page.waitForFunction(() => {
+        const s = window.__epheraE2E.nearby;
+        return !!s && s.asked !== '' && !document.getElementById('nearby-request').hidden;
+      }, null, { timeout: 10_000 });
+      try {
+        for (const page of [a, b]) {
+          await page.goto(`${appBaseUrl}/index.html?e2e=1&dashboard=1`, { waitUntil: 'domcontentloaded' });
+          await page.waitForFunction(() => { const s = window.__epheraE2E.nearby; return !!s && s.on && s.self !== ''; }, null, { timeout: 15_000 });
+        }
+        const nameA = (await state(a)).self;
+        const nameB = (await state(b)).self;
+        await sees(a, nameB);
+        await sees(b, nameA);
+
+        console.log(`--- E2E (${label}): hidden, a device is not seen ---`);
+        await b.uncheck('#nearby-visible');
+        await sees(a, null);
+        await b.check('#nearby-visible');
+        // A new visit to the network: a new name.
+        await b.waitForFunction(() => { const s = window.__epheraE2E.nearby; return !!s && s.on && s.self !== ''; }, null, { timeout: 15_000 });
+        const nameB2 = (await state(b)).self;
+        await sees(a, nameB2);
+
+        console.log(`--- E2E (${label}): asked, the other says no ---`);
+        await a.click('#nearby-list button[data-id]');
+        await asked(b);
+        const request = await b.textContent('#nearby-request-text');
+        if (!request.startsWith(`${nameA} (`)) throw new Error(`Request reads: ${request}`);
+        await b.click('#nearby-decline');
+        await a.waitForFunction((n) => window.__epheraE2E.nearby.note === `${n} said no.`, nameB2, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): asked again, the other says yes, and they are connected ---`);
+        await a.click('#nearby-list button[data-id]');
+        await asked(b);
+        await b.click('#nearby-accept');
+        for (const page of [a, b]) {
+          await page.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 });
+        }
+        const codes = [];
+        for (const page of [a, b]) {
+          const handle = await page.waitForFunction(() => window.__epheraE2E.securityCode || false, null, { timeout: 10_000 });
+          codes.push(await handle.jsonValue());
+        }
+        const passphrases = await Promise.all([a, b].map((page) => page.inputValue('#passphrase')));
+        if (codes[0] !== codes[1] || passphrases.join('') !== '') {
+          throw new Error(`Connected nearby: ${JSON.stringify({ codes, passphrases })}`);
+        }
+        // Out of sight while in a room.
+        const during = await state(b);
+        if (during.on) throw new Error('Still visible nearby while in a room');
+
+        await a.fill('#message-input', 'Hello, nearby');
+        await a.waitForFunction(() => !document.getElementById('send-message').disabled, null, { timeout: 10_000 });
+        await a.click('#send-message');
+        await b.waitForFunction(() => (window.__epheraE2E.receivedMessages || []).includes('Hello, nearby'), null, { timeout: 15_000 });
+      } finally {
+        try { await ctxA.close(); } catch {}
+        try { await ctxB.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: nearby devices find each other and connect when one accepts ---`);
+    }
+
     async function runConnectDeadlineScenario() {
       const label = 'connect-deadline';
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
@@ -5800,6 +6122,10 @@ async function run() {
       await runResumeOtherDeviceScenario();
       await runWakeLockScenario();
       await runOverallProgressScenario();
+      await runTextMessageScenario();
+      await runForgedMessageScenario();
+      await runPreviewScenario();
+      await runNearbyScenario();
       return;
     }
 
@@ -6130,6 +6456,10 @@ async function run() {
     await runResumeOtherDeviceScenario();
     await runWakeLockScenario();
     await runOverallProgressScenario();
+    await runTextMessageScenario();
+    await runForgedMessageScenario();
+    await runPreviewScenario();
+    await runNearbyScenario();
 
     await runScenario({
       label: 'gc-sessions',

@@ -162,6 +162,9 @@ function sanitizeMeta(value) {
     out.runBytes = value.runBytes;
   }
 
+  // Stage 32: a text to show, not a file to save.
+  if (value.kind === 'text') out.kind = 'text';
+
   if (!out.name && !out.type && !Number.isFinite(out.size) && !out.path) return null;
   return out;
 }
@@ -294,6 +297,7 @@ class EpheraSender {
         ...(m.path ? { path: m.path } : null),
         ...(m.fid ? { fid: m.fid } : null),
         ...(Number.isSafeInteger(m.off) ? { off: m.off, total: m.total } : null),
+        ...(m.kind ? { kind: m.kind } : null),
       };
       // The run totals are the first thing to go when the metadata would not fit: the
       // receiver can do without them, not without the name and the size.

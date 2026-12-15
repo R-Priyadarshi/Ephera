@@ -31,6 +31,7 @@
   - Pass Stage 29 front-door regressions (WebRTC `qr-on-demand`; the layout gate's intro, landing, dashboard-link, About, no-JavaScript and page-head checks; the front-door walk of each engine in the cross-browser gate)
   - Pass Stage 30 search regressions (`server/test/static.test.js` search files; the layout gate's search-engine view, dashboard visits before the app, and page-head checks of robots, structured data, `robots.txt`, `sitemap.xml` and the IndexNow key; in the cross-browser gate each engine takes the landing page's HTML over without drawing it again)
   - Pass Stage 31 install regressions (`server/test/static.test.js` app manifest; the layout gate's install checks: the manifest and every picture it names at its size, Chrome's own installability verdict in an ordinary profile, no service worker, and the "Install app" buttons of the landing page and the dashboard at each width, after a press, after an install and with a room open; the manifest link in the page-head check)
+  - Pass Stage 32 regressions (`client/test/tally.test.js` speed and time left; `client/test/metadata.test.js` the message marker; `client/test/nearby.test.js`; the signaling suite's nearby tests; WebRTC `overall-progress`, `text-message` with the security code, `forged-message`, `previews` and `nearby`)
   - Pass the zero-memory scan: `npm run scan`
   - Pass WebRTC E2E: `npm run e2e`
   - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
@@ -108,5 +109,6 @@ NOTE:
 - Logical version name (Stage 29): v0.29.0-front-door-frozen
 - Logical version name (Stage 30): v0.30.0-found-on-the-web-frozen
 - Logical version name (Stage 31): v0.31.0-installable-frozen
+- Logical version name (Stage 32): v0.32.0-nearby-frozen
 - This is a conceptual freeze marker, not a git tag yet
 - Git tagging will occur only when the full app is production-ready

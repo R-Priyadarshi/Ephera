@@ -21,6 +21,7 @@ import { runResumeTest } from './resume.test.js';
 import { runWakeLockTest } from './wake-lock.test.js';
 import { runTallyTest } from './tally.test.js';
 import { runRouteTest } from './route.test.js';
+import { runNearbyTest } from './nearby.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -48,6 +49,7 @@ async function main() {
   await runWakeLockTest();
   await runTallyTest();
   await runRouteTest();
+  await runNearbyTest();
 }
 
 main().catch((err) => {

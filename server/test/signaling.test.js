@@ -1431,6 +1431,158 @@ async function testRoomOpsCooldownSurvivesReconnect() {
   });
 }
 
+// Stage 32: every message a socket gets, taken by type in the order it came. `raw` keeps
+// the text of all of them.
+function inbox(ws) {
+  const queue = [];
+  const waiters = [];
+  const raw = [];
+  ws.on('message', (data) => {
+    raw.push(String(data));
+    let msg;
+    try { msg = JSON.parse(String(data)); } catch { return; }
+    const i = waiters.findIndex((w) => w.type === msg.type);
+    if (i >= 0) waiters.splice(i, 1)[0].resolve(msg);
+    else queue.push(msg);
+  });
+  return {
+    raw,
+    take(type, ms = 2000) {
+      const i = queue.findIndex((m) => m.type === type);
+      if (i >= 0) return Promise.resolve(queue.splice(i, 1)[0]);
+      return withTimeout(new Promise((resolve) => waiters.push({ type, resolve })), ms, `waiting for ${type}`);
+    },
+  };
+}
+
+// The first list of nearby devices that satisfies `ok`.
+async function peersUntil(box, ok) {
+  for (;;) {
+    const { peers } = await box.take('nearby-peers');
+    if (ok(peers)) return peers;
+  }
+}
+
+async function nearbyDevice(url, address, device) {
+  const ws = await openClientWithOptions(url, { headers: { 'X-Forwarded-For': address } });
+  const box = inbox(ws);
+  ws.send(JSON.stringify({ type: 'nearby-join', device }));
+  const you = await box.take('nearby-you');
+  return { ws, box, id: you.id, name: you.name, send: (msg) => ws.send(JSON.stringify(msg)) };
+}
+
+async function testNearbyFindsDevicesOnTheSameNetwork() {
+  await withServer({ trustProxy: true }, async ({ url }) => {
+    const a = await nearbyDevice(url, '203.0.113.20', 'phone');
+    const b = await nearbyDevice(url, '203.0.113.20', 'computer');
+    const c = await nearbyDevice(url, '198.51.100.7', 'toaster');
+    try {
+      assert.notStrictEqual(a.name, b.name, 'two names on one network');
+      assert.ok(/^[A-Z][a-z]+ [A-Z][a-z]+$/.test(a.name), `a name like "Teal Otter": ${a.name}`);
+      assert.deepStrictEqual(await peersUntil(a.box, (p) => p.length === 1), [{ id: b.id, name: b.name, device: 'computer' }]);
+      assert.deepStrictEqual(await peersUntil(b.box, (p) => p.length === 1), [{ id: a.id, name: a.name, device: 'phone' }]);
+      // Another network sees nobody; an unknown kind of device is called a computer.
+      assert.deepStrictEqual(await peersUntil(c.box, () => true), []);
+      const d = await nearbyDevice(url, '198.51.100.7', 'tablet');
+      assert.deepStrictEqual(await peersUntil(d.box, (p) => p.length === 1), [{ id: c.id, name: c.name, device: 'computer' }]);
+      d.ws.close();
+      // Whoever leaves is gone from the others' lists.
+      b.ws.close();
+      assert.deepStrictEqual(await peersUntil(a.box, (p) => p.length === 0), []);
+      // Nobody is ever sent an address.
+      for (const box of [a.box, b.box, c.box, d.box]) {
+        assert.ok(!box.raw.some((text) => text.includes('203.0.113') || text.includes('198.51.100')), 'an address was sent');
+      }
+    } finally {
+      for (const x of [a, b, c]) { try { x.ws.close(); } catch {} }
+    }
+  });
+}
+
+async function testNearbyRequestAndRoomHandover() {
+  await withServer({ trustProxy: true }, async ({ url }) => {
+    const a = await nearbyDevice(url, '203.0.113.30', 'phone');
+    const b = await nearbyDevice(url, '203.0.113.30', 'computer');
+    const c = await nearbyDevice(url, '198.51.100.8', 'phone');
+    const roomJoinKey = makeRoomJoinKey('nearby');
+    try {
+      // Nobody on another network can be asked.
+      c.send({ type: 'nearby-request', to: a.id });
+      assert.strictEqual((await c.box.take('error')).message, 'Not nearby');
+
+      a.send({ type: 'nearby-request', to: b.id });
+      assert.deepStrictEqual(await b.box.take('nearby-request'), { type: 'nearby-request', from: a.id, name: a.name, device: 'phone' });
+      // One question at a time, and no room before an answer.
+      a.send({ type: 'nearby-request', to: b.id });
+      assert.strictEqual((await a.box.take('error')).message, 'Already asking');
+      a.send({ type: 'nearby-room', to: b.id, roomId: 'nearby-room-1', roomJoinKey });
+      assert.strictEqual((await a.box.take('error')).message, 'No such request');
+      // Only the one asked can answer.
+      c.send({ type: 'nearby-answer', to: a.id, accept: true });
+      assert.strictEqual((await c.box.take('error')).message, 'No such request');
+
+      b.send({ type: 'nearby-answer', to: a.id, accept: true });
+      assert.deepStrictEqual(await a.box.take('nearby-answer'), { type: 'nearby-answer', from: b.id, accept: true });
+      a.send({ type: 'nearby-room', to: b.id, roomId: 'nearby-room-1', roomJoinKey });
+      assert.deepStrictEqual(await b.box.take('nearby-room'), { type: 'nearby-room', from: a.id, roomId: 'nearby-room-1', roomJoinKey });
+      // Handed over once.
+      a.send({ type: 'nearby-room', to: b.id, roomId: 'nearby-room-1', roomJoinKey });
+      assert.strictEqual((await a.box.take('error')).message, 'No such request');
+    } finally {
+      for (const x of [a, b, c]) { try { x.ws.close(); } catch {} }
+    }
+  });
+}
+
+async function testNearbyDeclineBusyLapseAndLimits() {
+  await withServer({ trustProxy: true, nearbyRequestTtlMs: 300 }, async ({ url }) => {
+    const a = await nearbyDevice(url, '203.0.113.40', 'phone');
+    const b = await nearbyDevice(url, '203.0.113.40', 'computer');
+    const d = await nearbyDevice(url, '203.0.113.40', 'tablet');
+    try {
+      // Declined: the asker hears no, and may ask again.
+      a.send({ type: 'nearby-request', to: b.id });
+      await b.box.take('nearby-request');
+      b.send({ type: 'nearby-answer', to: a.id, accept: false });
+      assert.deepStrictEqual(await a.box.take('nearby-answer'), { type: 'nearby-answer', from: b.id, accept: false });
+
+      // Busy: while B is being asked, anyone else asking B hears no at once.
+      a.send({ type: 'nearby-request', to: b.id });
+      await b.box.take('nearby-request');
+      d.send({ type: 'nearby-request', to: b.id });
+      assert.deepStrictEqual(await d.box.take('nearby-answer'), { type: 'nearby-answer', from: b.id, accept: false });
+
+      // Unanswered, the request lapses on both sides.
+      assert.strictEqual((await a.box.take('nearby-cancel', 2000)).from, b.id);
+      assert.strictEqual((await b.box.take('nearby-cancel', 2000)).from, a.id);
+
+      // Withdrawn by the asker: the one asked is told.
+      a.send({ type: 'nearby-request', to: b.id });
+      await b.box.take('nearby-request');
+      a.send({ type: 'nearby-cancel', to: b.id });
+      assert.strictEqual((await b.box.take('nearby-cancel')).from, a.id);
+
+      // Six questions a minute, then no more (A has asked three times above).
+      for (let i = 0; i < 3; i++) {
+        a.send({ type: 'nearby-request', to: d.id });
+        await d.box.take('nearby-request');
+        a.send({ type: 'nearby-cancel', to: d.id });
+        await d.box.take('nearby-cancel');
+      }
+      a.send({ type: 'nearby-request', to: d.id });
+      assert.strictEqual((await a.box.take('error')).message, 'Too many requests');
+
+      // The one asked leaves while being asked: the asker is told.
+      d.send({ type: 'nearby-request', to: b.id });
+      await b.box.take('nearby-request');
+      b.ws.close();
+      assert.strictEqual((await d.box.take('nearby-cancel')).from, b.id);
+    } finally {
+      for (const x of [a, b, d]) { try { x.ws.close(); } catch {} }
+    }
+  });
+}
+
 async function runSignalingTestSuite() {
   // Keep output terse; failures will throw.
   await testRelaySignal();
@@ -1471,6 +1623,9 @@ async function runSignalingTestSuite() {
   await testAddressBudgetSparesLightSockets();
   await testTrustProxyIgnoresForgedAddresses();
   await testRoomOpsCooldownSurvivesReconnect();
+  await testNearbyFindsDevicesOnTheSameNetwork();
+  await testNearbyRequestAndRoomHandover();
+  await testNearbyDeclineBusyLapseAndLimits();
 }
 
 module.exports = {

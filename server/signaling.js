@@ -17,6 +17,7 @@ const net = require('net');
 const { WebSocketServer } = require('ws');
 const { randomBytes } = require('crypto');
 const { createRoomStore } = require('./rooms');
+const { createNearby } = require('./nearby');
 
 // A socket the server has refused or kicked gets this long to complete the closing
 // handshake (so the client can read the close code) before the connection is dropped.
@@ -293,6 +294,14 @@ function createSignalingServer(options = {}) {
   const pingIntervalMs = Number.isFinite(options.pingIntervalMs)
     ? Math.max(0, Math.floor(options.pingIntervalMs))
     : DEFAULT_PING_INTERVAL_MS;
+
+  // Stage 32: devices on the same network address see each other (server/nearby.js).
+  const nearby = createNearby({
+    send: safeSend,
+    sanitizeRoomId,
+    sanitizeRoomJoinKey,
+    requestTtlMs: parsePositiveInt(options.nearbyRequestTtlMs ?? process.env.NEARBY_REQUEST_TTL_MS, 30 * 1000, 1),
+  });
 
   const maxConnections = parsePositiveInt(
     options.maxConnections ?? process.env.MAX_CONNECTIONS,
@@ -702,6 +711,7 @@ function createSignalingServer(options = {}) {
       if (cleanedUp) return;
       cleanedUp = true;
       detachFromRoom(socket, state);
+      nearby.leave(socket);
       decrementIpConnections(clientIp);
       admittedConnections = Math.max(0, admittedConnections - 1);
       socketStates.delete(socket);
@@ -1023,6 +1033,30 @@ function createSignalingServer(options = {}) {
           safeSend(socket, { type: 'room-left', roomId: null });
           break;
         }
+
+        case 'nearby-join':
+          nearby.join(socket, clientIp, message.device);
+          break;
+
+        case 'nearby-leave':
+          nearby.leave(socket);
+          break;
+
+        case 'nearby-request':
+          nearby.request(socket, message.to);
+          break;
+
+        case 'nearby-answer':
+          nearby.answer(socket, message.to, message.accept === true);
+          break;
+
+        case 'nearby-room':
+          nearby.room(socket, message.to, message.roomId, message.roomJoinKey);
+          break;
+
+        case 'nearby-cancel':
+          nearby.cancel(socket, message.to);
+          break;
 
         default:
           safeSend(socket, { type: 'error', message: 'Unknown message type' });
