@@ -1904,6 +1904,18 @@ async function run() {
 
       const senderCtx = await newContext();
       const receiverCtx = await newContext();
+      // A page opened from a join link begins to join before it would look for devices
+      // nearby: it is never listed, and opens no socket for it (Firefox logs one cut early).
+      await receiverCtx.addInitScript(() => {
+        window.__nearbySockets = 0;
+        const Native = window.WebSocket;
+        window.WebSocket = class extends Native {
+          constructor(...args) {
+            super(...args);
+            if (/nearby\.js/.test(new Error().stack || '')) window.__nearbySockets += 1;
+          }
+        };
+      });
 
       const sender = await senderCtx.newPage();
       const receiver = await receiverCtx.newPage();
@@ -1981,6 +1993,8 @@ async function run() {
           sender.waitForFunction(() => (document.getElementById('status') || {}).textContent.includes('P2P connected'), null, { timeout: 20_000 }),
           receiver.waitForFunction(() => (document.getElementById('status') || {}).textContent.includes('P2P connected'), null, { timeout: 20_000 }),
         ]);
+        const nearbySockets = await receiver.evaluate(() => window.__nearbySockets);
+        if (nearbySockets !== 0) throw new Error(`The page opened from the join link opened ${nearbySockets} nearby socket(s)`);
 
         // Receiver becomes ready (discard mode). This is still user action, even in auto-join flow.
         await receiver.evaluate(() => {
@@ -1993,6 +2007,9 @@ async function run() {
         await sender.setInputFiles('#file-input', [filePathSingle]);
         await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 20_000 });
         await sender.evaluate(() => document.getElementById('send-file').click());
+        // A device opened from a join link asks before each batch: accept, as a person would.
+        await waitOfferRows(receiver, 'in', (r) => r.length === 1 && r[0].actions.join() === 'Accept,Decline', 'Offer on the joined device', 20_000);
+        await clickOfferAction(receiver, 0, 'Accept');
 
         // Receiver is in test mode, so its row ends on "Checked" and the sender's on "Delivered".
         await receiver.waitForFunction(
@@ -3326,6 +3343,10 @@ async function run() {
 	              }
 	              const entry = files[key];
 	              return {
+	                // As a real handle does: the file as it was last closed.
+	                async getFile() {
+	                  return new File(entry.data ? [entry.data] : [], name);
+	                },
 	                async createWritable() {
 	                  entry.chunks = [];
 	                  entry.size = 0;
@@ -4176,7 +4197,11 @@ async function run() {
 
         const copy = frame.slice();
         if (window.__e2eRecord) window.__e2eSentFrames.push(copy.slice());
-        if (typeof window.__e2eTamper === 'function') {
+        // Stage 33: an offer goes ahead of every batch. The tampering is meant for the files.
+        const offerIds = window.__epheraE2E && window.__epheraE2E.offerTransferIds;
+        const offerFrame = Array.isArray(offerIds) && copy.length >= 9
+          && offerIds.includes(Array.from(copy.subarray(1, 9), (b) => b.toString(16).padStart(2, '0')).join(''));
+        if (typeof window.__e2eTamper === 'function' && !offerFrame) {
           const out = window.__e2eTamper(copy);
           if (out === null) return undefined;
           return originalSend.call(this, out);
@@ -4637,7 +4662,7 @@ async function run() {
 
     function waitRowText(page, direction, text, timeout = 8_000) {
       return page.waitForFunction(
-        ({ d, t }) => Array.from(document.querySelectorAll(`#transfers .transfer-${d}`)).some((r) => r.textContent.includes(t)),
+        ({ d, t }) => Array.from(document.querySelectorAll(`#transfers .transfer-${d}`)).some((r) => !r.hidden && r.textContent.includes(t)),
         { d: direction, t: text },
         { timeout }
       );
@@ -5039,6 +5064,12 @@ async function run() {
       const LIVE = /^(\d+) of (\d+) files · (\d+)% · (.+) of (.+)$/;
       const SPEED_AND_TIME_LEFT = / · [\d.]+ (?:B|KB|MB|GB|TB)\/s · (?:a few seconds|\d+ s|about \d+ (?:min|h(?: \d+ min)?)) left(?: · |$)/;
       const describe = (state) => JSON.stringify([state.out, state.in]);
+      // A batch is offered first; this receiver takes it at once, so its line follows one
+      // round trip after Send.
+      const sendingLine = () => sender.waitForFunction(() => {
+        const o = window.__epheraE2E.overallOut;
+        return !!o && o.label === 'Sending';
+      }, null, { timeout: 5_000 });
 
       try {
         await installFakeFolderPicker(receiver);
@@ -5129,10 +5160,11 @@ async function run() {
           throw new Error(`Receiver line when its only file arrived: ${JSON.stringify(r.in)} (sender: ${s.out.text})`);
         }
 
-        console.log(`--- E2E (${label}): twelve files: the sender knows the total at once, the receiver is told ---`);
+        console.log(`--- E2E (${label}): twelve files: the sender knows the total once they are taken, the receiver is told ---`);
         await sender.setInputFiles('#file-input', files);
         await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
         await sender.evaluate(() => document.getElementById('send-file').click());
+        await sendingLine();
         s = await overallState(sender);
         let m = LIVE.exec(s.out.text);
         if (!s.out.shown || s.out.label !== 'Sending' || !m || m[1] !== '0' || m[2] !== '12') {
@@ -5223,6 +5255,7 @@ async function run() {
         await sender.setInputFiles('#file-input', second);
         await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
         await sender.evaluate(() => document.getElementById('send-file').click());
+        await sendingLine();
         s = await overallState(sender);
         m = LIVE.exec(s.out.text);
         if (s.out.label !== 'Sending' || !m || m[1] !== '0' || m[2] !== '3') {
@@ -5789,6 +5822,513 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: pictures have thumbnails on both devices, nothing else does ---`);
     }
 
+    // Stage 33: the rows of offered batches on one device, as the person sees them.
+    function offerRows(page, direction) {
+      return page.evaluate((d) => Array.from(document.querySelectorAll(`#transfers .transfer-${d}`))
+        .filter((r) => !r.hidden && r.querySelector('.offer'))
+        .map((r) => {
+          const outcome = r.querySelector('.transfer-outcome');
+          return {
+            title: r.querySelector('.transfer-title').textContent,
+            status: r.querySelector('.transfer-status').textContent,
+            outcome: outcome.hidden ? '' : outcome.textContent,
+            names: Array.from(r.querySelectorAll('.offer-name')).map((n) => n.textContent),
+            thumbs: Array.from(r.querySelectorAll('.offer-thumb')).map((i) => (i.complete ? i.naturalWidth : 'loading')),
+            actions: Array.from(r.querySelectorAll('.transfer-action')).map((b) => b.textContent),
+            cancel: !r.querySelector('.transfer-cancel').hidden,
+          };
+        }), direction);
+    }
+
+    async function waitOfferRows(page, direction, test, what, timeout = 10_000) {
+      const deadline = Date.now() + timeout;
+      let rows = await offerRows(page, direction);
+      while (!test(rows) && Date.now() < deadline) {
+        await page.waitForTimeout(100);
+        rows = await offerRows(page, direction);
+      }
+      if (!test(rows)) throw new Error(`${what}: ${JSON.stringify(rows)}`);
+      return rows;
+    }
+
+    function clickOfferAction(page, index, label) {
+      return page.evaluate(({ i, l }) => {
+        const rows = Array.from(document.querySelectorAll('#transfers .transfer-in')).filter((r) => !r.hidden && r.querySelector('.offer'));
+        Array.from(rows[i].querySelectorAll('.transfer-action')).find((b) => b.textContent === l).click();
+      }, { i: index, l: label });
+    }
+
+    async function selectAndSend(page, files) {
+      await page.setInputFiles('#file-input', files);
+      await page.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+      await page.evaluate(() => document.getElementById('send-file').click());
+    }
+
+    function offerCounts(page) {
+      return page.evaluate(() => {
+        const s = window.__epheraE2E;
+        return {
+          made: s.offersMade || 0,
+          received: s.offersReceived || 0,
+          shown: s.offersShown || 0,
+          accepted: s.offersAccepted || 0,
+          declined: s.offersDeclined || 0,
+          withdrawn: s.offersWithdrawn || 0,
+          refused: s.offersRefused || 0,
+          notAccepted: s.notAcceptedCount || 0,
+          outcome: s.lastOfferOutcome || '',
+          delivered: s.deliveredCount || 0,
+          sentBytes: s.sentTotalBytes || 0,
+          recvBytes: s.recvTotalBytes || 0,
+          error: s.error || '',
+        };
+      });
+    }
+
+    async function runOfferScenario() {
+      const label = 'offers';
+      // Stage 33: the receiving device sees each batch first (names, sizes and pictures of
+      // the images) and accepts or declines it. It can choose where the files go right
+      // there, answer with one press once it has chosen, or stop being asked. Nothing is
+      // sent before the answer, a batch can be withdrawn, and only a few wait at once.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&askEachBatch=1' });
+      const DOT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+      const NOTES = crypto.randomBytes(3000);
+      const batch = [
+        { name: 'dot.png', mimeType: 'image/png', buffer: DOT },
+        { name: 'notes.bin', mimeType: 'application/octet-stream', buffer: NOTES },
+        { name: 'dot-again.png', mimeType: 'image/png', buffer: DOT },
+      ];
+      const NAMES = ['dot.png', 'notes.bin', 'dot-again.png'];
+      try {
+        await installFakeFolderPicker(receiver);
+
+        console.log(`--- E2E (${label}): Send is open before the other device has chosen anything ---`);
+        const start = await sender.evaluate(() => ({ peerReady: window.__epheraE2E.peerReady }));
+        if (start.peerReady !== false) throw new Error(`The receiver should not have chosen yet: ${JSON.stringify(start)}`);
+        await selectAndSend(sender, batch);
+
+        console.log(`--- E2E (${label}): the batch is shown with its names and pictures, and nothing is sent ---`);
+        let rows = await waitOfferRows(receiver, 'in', (r) => r.length === 1 && r[0].thumbs.every((t) => t === 112) && r[0].thumbs.length === 2, 'Offer on the receiver');
+        const card = rows[0];
+        if (card.title !== '3 files' || card.names.join() !== NAMES.join() || card.status !== 'Waiting for your answer'
+          || card.actions.join() !== 'Save to a folder,Download,Decline') {
+          throw new Error(`Offer on the receiver: ${JSON.stringify(card)}`);
+        }
+        const guide = await receiver.evaluate(() => document.getElementById('guide-title').textContent);
+        if (guide !== 'Files are waiting for your answer') throw new Error(`Receiver guide: ${guide}`);
+        rows = await waitOfferRows(sender, 'out', (r) => r.length === 1 && r[0].thumbs.length === 2, 'Waiting row on the sender');
+        if (rows[0].status !== 'Waiting for the other device to accept' || !rows[0].cancel) throw new Error(`Waiting row: ${JSON.stringify(rows[0])}`);
+        let counts = [await offerCounts(sender), await offerCounts(receiver)];
+        if (counts[0].sentBytes !== 0 || counts[1].recvBytes !== 0) throw new Error(`Bytes moved before an answer: ${JSON.stringify(counts)}`);
+
+        console.log(`--- E2E (${label}): Decline, and nothing is sent ---`);
+        await clickOfferAction(receiver, 0, 'Decline');
+        rows = await waitOfferRows(sender, 'out', (r) => r.length === 1 && r[0].status === 'Declined', 'Declined on the sender');
+        if (rows[0].outcome !== 'The other device declined these files. Nothing was sent.' || rows[0].cancel) throw new Error(`Declined row: ${JSON.stringify(rows[0])}`);
+        rows = await offerRows(receiver, 'in');
+        if (rows[0].status !== 'Declined' || rows[0].actions.length !== 0) throw new Error(`Declined card: ${JSON.stringify(rows[0])}`);
+        counts = [await offerCounts(sender), await offerCounts(receiver)];
+        if (counts[0].sentBytes !== 0 || counts[1].recvBytes !== 0 || counts[0].outcome !== 'declined') throw new Error(`After declining: ${JSON.stringify(counts)}`);
+
+        console.log(`--- E2E (${label}): the receiver chooses a folder in the offer, and the batch is saved ---`);
+        await selectAndSend(sender, batch);
+        await waitOfferRows(receiver, 'in', (r) => r.length === 2 && r[1].actions.length === 3, 'Second offer');
+        await clickOfferAction(receiver, 1, 'Save to a folder');
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 3, null, { timeout: 20_000 });
+        const saved = await receiver.evaluate(() => window.__epheraFakeFs.list());
+        if (saved.join() !== [...NAMES].sort().join()) throw new Error(`Saved: ${JSON.stringify(saved)}`);
+        if (await receiver.evaluate(() => window.__epheraFakeFs.sha256('notes.bin')) !== crypto.createHash('sha256').update(NOTES).digest('hex')) {
+          throw new Error('notes.bin arrived changed');
+        }
+        rows = await offerRows(receiver, 'in');
+        if (rows.length !== 1) throw new Error(`An accepted offer leaves its place to the files: ${JSON.stringify(rows)}`);
+        if ((await offerRows(sender, 'out')).length !== 1) throw new Error('The accepted batch kept its waiting row on the sender');
+
+        console.log(`--- E2E (${label}): once a folder is chosen, Accept is one press ---`);
+        await selectAndSend(sender, [{ name: 'again.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(1000) }]);
+        rows = await waitOfferRows(receiver, 'in', (r) => r.length === 2, 'Third offer');
+        if (rows[1].title !== 'again.bin' || rows[1].actions.join() !== 'Accept,Decline' || rows[1].outcome !== 'Accepting saves them into “ephera-e2e”.') {
+          throw new Error(`Third offer: ${JSON.stringify(rows[1])}`);
+        }
+        await clickOfferAction(receiver, 1, 'Accept');
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 4, null, { timeout: 20_000 });
+
+        console.log(`--- E2E (${label}): the sender withdraws a batch before the answer ---`);
+        await selectAndSend(sender, [{ name: 'withdraw-me.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(1000) }]);
+        await waitOfferRows(receiver, 'in', (r) => r.length === 2 && r[1].actions.length === 2, 'Offer to withdraw');
+        await waitOfferRows(sender, 'out', (r) => r.length === 2 && r[1].cancel, 'Offer that can be withdrawn');
+        await sender.evaluate(() => {
+          const rows = Array.from(document.querySelectorAll('#transfers .transfer-out')).filter((r) => !r.hidden && r.querySelector('.offer'));
+          rows[rows.length - 1].querySelector('.transfer-cancel').click();
+        });
+        rows = await waitOfferRows(receiver, 'in', (r) => r.length === 2 && r[1].status === 'Withdrawn', 'Withdrawn on the receiver');
+        if (rows[1].actions.length !== 0 || rows[1].outcome !== 'The other device cancelled before anything was sent.') throw new Error(`Withdrawn card: ${JSON.stringify(rows[1])}`);
+        rows = await offerRows(sender, 'out');
+        if (rows[1].status !== 'Cancelled') throw new Error(`Withdrawn on the sender: ${JSON.stringify(rows[1])}`);
+
+        console.log(`--- E2E (${label}): four batches wait at most; a fifth is refused ---`);
+        for (let i = 0; i < 5; i++) {
+          await selectAndSend(sender, [{ name: `wait-${i}.bin`, mimeType: 'application/octet-stream', buffer: crypto.randomBytes(100) }]);
+          await sender.waitForFunction((n) => (window.__epheraE2E.offersMade || 0) === n, 5 + i, { timeout: 10_000 });
+        }
+        rows = await waitOfferRows(sender, 'out', (r) => r.length === 7 && r[6].status === 'Not sent', 'The fifth waiting batch');
+        if (!rows[6].outcome.startsWith('The other device already has several batches waiting')) throw new Error(`Fifth batch: ${JSON.stringify(rows[6])}`);
+        rows = await waitOfferRows(receiver, 'in', (r) => r.length === 6, 'Four waiting batches');
+        const waiting = rows.filter((r) => r.status === 'Waiting for your answer').map((r) => r.title);
+        if (waiting.join() !== 'wait-0.bin,wait-1.bin,wait-2.bin,wait-3.bin') throw new Error(`Waiting: ${JSON.stringify(waiting)}`);
+        for (let i = 2; i < 6; i++) await clickOfferAction(receiver, i, 'Decline');
+        await waitOfferRows(sender, 'out', (r) => r.filter((x) => x.status === 'Declined').length === 5, 'Four more declined');
+
+        console.log(`--- E2E (${label}): with asking turned off, a batch is taken at once ---`);
+        await receiver.evaluate(() => {
+          const box = document.getElementById('ask-each-batch');
+          box.checked = false;
+          box.dispatchEvent(new Event('change'));
+        });
+        const shownBefore = (await offerCounts(receiver)).shown;
+        await selectAndSend(sender, [{ name: 'auto.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(1000) }]);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 5, null, { timeout: 20_000 });
+        counts = [await offerCounts(sender), await offerCounts(receiver)];
+        if (counts[1].shown !== shownBefore || counts[1].received !== 9 || counts[1].error || counts[0].error) {
+          throw new Error(`Taken without asking: ${JSON.stringify(counts)}`);
+        }
+        if ((await offerRows(sender, 'out')).length !== 7) throw new Error('A batch taken at once still showed a waiting row');
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: each batch is shown first, then accepted, declined or withdrawn ---`);
+    }
+
+    async function runForgedOfferScenario() {
+      const label = 'forged-offer';
+      // Stage 33: a device that asks first takes only what it accepted. A file sent without
+      // an offer, under one never made, or swapped for another after the answer is refused,
+      // and so is every file from an older Ephera, which cannot offer, until the receiver
+      // stops asking.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&askEachBatch=1&autoReady=1' });
+      const refusedRow = (page, direction, name) => page.evaluate(({ d, n }) => {
+        const row = Array.from(document.querySelectorAll(`#transfers .transfer-${d}`))
+          .find((r) => !r.querySelector('.offer') && r.querySelector('.transfer-title').textContent === n);
+        return row ? { status: row.querySelector('.transfer-status').textContent, outcome: row.querySelector('.transfer-outcome').textContent } : null;
+      }, { d: direction, n: name });
+      const expectRefused = async (name, notAccepted) => {
+        // Refusals of one batch can land in the same frame, so wait for at least this many.
+        await receiver.waitForFunction((n) => (window.__epheraE2E.notAcceptedCount || 0) >= n, notAccepted, { timeout: 15_000 });
+        const deadline = Date.now() + 15_000;
+        let outRow = await refusedRow(sender, 'out', name);
+        while ((!outRow || outRow.status !== 'Refused · not accepted') && Date.now() < deadline) {
+          await sender.waitForTimeout(100);
+          outRow = await refusedRow(sender, 'out', name);
+        }
+        const inRow = await refusedRow(receiver, 'in', name);
+        if (!inRow || inRow.status !== 'Refused · not accepted' || inRow.outcome !== 'Not part of a batch you accepted, so it was not taken. Nothing was kept.') {
+          throw new Error(`${name} on the receiver: ${JSON.stringify(inRow)}`);
+        }
+        if (!outRow || outRow.status !== 'Refused · not accepted') throw new Error(`${name} on the sender: ${JSON.stringify(outRow)}`);
+      };
+      try {
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): a file sent without an offer ---`);
+        await sender.evaluate(() => { window.__e2eSkipOffer = true; });
+        await selectAndSend(sender, [{ name: 'unasked.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(5000) }]);
+        await expectRefused('unasked.bin', 1);
+
+        console.log(`--- E2E (${label}): a file under an offer that was never made ---`);
+        await sender.evaluate(() => { window.__e2eSkipOffer = 'f'.repeat(32); });
+        await selectAndSend(sender, [{ name: 'made-up.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(5000) }]);
+        await expectRefused('made-up.bin', 2);
+
+        console.log(`--- E2E (${label}): other files than the ones accepted ---`);
+        await sender.evaluate(() => {
+          window.__e2eSkipOffer = undefined;
+          window.__e2eOfferSwap = [
+            new File([new Uint8Array(100)], 'evil.exe'),
+            new File([new Uint8Array(101)], 'innocent.txt'),
+          ];
+        });
+        await selectAndSend(sender, [{ name: 'innocent.txt', mimeType: 'text/plain', buffer: Buffer.alloc(100, 0x61) }]);
+        await waitOfferRows(receiver, 'in', (r) => r.length === 1 && r[0].actions.join() === 'Accept,Decline', 'Offer of innocent.txt');
+        await clickOfferAction(receiver, 0, 'Accept');
+        await expectRefused('evil.exe', 3);
+        await expectRefused('innocent.txt', 4);
+        const counts = [await offerCounts(sender), await offerCounts(receiver)];
+        const refused = await receiver.evaluate(() => window.__epheraE2E.notAcceptedCount || 0);
+        if (refused !== 4 || counts[0].delivered !== 0 || counts[1].error) {
+          throw new Error(`After the refusals: ${refused} refused, ${JSON.stringify(counts)}`);
+        }
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+
+      console.log(`--- E2E (${label}): an older Ephera, which cannot offer ---`);
+      const OLD = 'capabilities-v1,ready-v1,meaning-v1,receipt-v1,receipt-v2,secure-passphrase-v1,flow-v1,link-binding-v1,resume-v1,text-v1';
+      const old = await connectPair({ label: `${label}-old`, hostExtra: `&protoFeatures=${OLD}`, guestExtra: '&askEachBatch=1&autoReady=1' });
+      try {
+        await old.host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        // It neither says it can offer nor does.
+        await old.host.evaluate(() => { window.__e2eSkipOffer = true; });
+        await selectAndSend(old.host, [{ name: 'from-old.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(5000) }]);
+        await old.guest.waitForFunction(() => (window.__epheraE2E.notAcceptedCount || 0) === 1, null, { timeout: 15_000 });
+        const notice = await old.guest.evaluate(() => window.__epheraE2E.notice);
+        if (notice !== 'The other device runs an older Ephera') throw new Error(`Notice: ${notice}`);
+        if ((await offerCounts(old.host)).made !== 0) throw new Error('The older Ephera made an offer');
+
+        await old.guest.evaluate(() => {
+          const box = document.getElementById('ask-each-batch');
+          box.checked = false;
+          box.dispatchEvent(new Event('change'));
+        });
+        await selectAndSend(old.host, [{ name: 'from-old-again.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(5000) }]);
+        await old.host.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 1, null, { timeout: 15_000 });
+      } finally {
+        try { await old.hostCtx.close(); } catch {}
+        try { await old.guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: only what was accepted is taken ---`);
+    }
+
+    async function runVanishedPeerScenario() {
+      const label = 'vanished';
+      // Stage 33: a device that vanishes without closing anything is noticed in seconds.
+      // Here its page crashes: its connections die with it and not a byte more comes, the
+      // way a shut lid or a lost network looks from the other side.
+      const { host, guest, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&autoReady=1&recvDelayMs=20' });
+      try {
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await Promise.all([host, guest].map((p) => p.waitForFunction(() => window.__epheraE2E.liveness === true, null, { timeout: 10_000 })));
+
+        console.log(`--- E2E (${label}): a link with nothing to send stays ---`);
+        await host.waitForTimeout(5_000);
+        for (const p of [host, guest]) {
+          const s = await p.evaluate(() => ({ silent: window.__epheraE2E.silentDrops || 0, open: window.__epheraE2E.transportOpen }));
+          if (s.silent !== 0 || s.open !== true) throw new Error(`An idle link did not stay: ${JSON.stringify(s)}`);
+        }
+
+        console.log(`--- E2E (${label}): the other device vanishes in the middle of a file ---`);
+        await selectAndSend(host, [{ name: 'cut-off.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(24 * MIB) }]);
+        await guest.waitForFunction(() => (window.__epheraE2E.recvBytes || 0) > 2 * 1024 * 1024, null, { timeout: 20_000 });
+        if ((await host.evaluate(() => window.__epheraE2E.silentDrops || 0)) !== 0) throw new Error('A link carrying a file went quiet');
+        const cdp = await guestCtx.newCDPSession(guest);
+        const crashedAt = Date.now();
+        cdp.send('Page.crash').catch(() => {});
+        await host.waitForFunction(() => (window.__epheraE2E.silentDrops || 0) === 1, null, { timeout: 15_000 });
+        const took = Date.now() - crashedAt;
+        const after = await host.evaluate(() => ({
+          recovering: window.__epheraE2E.linkRecoveryActive === true,
+          notice: window.__epheraE2E.notice,
+        }));
+        if (!after.recovering || after.notice !== 'Connection lost. Reconnecting…') throw new Error(`After the other device vanished: ${JSON.stringify(after)}`);
+        // Quiet for 3 s, seen at the next beat: well inside the 10 to 30 s the browser takes.
+        if (took > 6_000) throw new Error(`The vanished device was noticed after ${took} ms`);
+        console.log(`--- E2E (${label}) PASS: noticed ${took} ms after the other device vanished ---`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+    }
+
+    async function runRefusedDescriptionScenario() {
+      const label = 'refused-description';
+      // Stage 33: Chrome 159 on a CI runner once refused a description it had just made.
+      // Here each page's first one is refused the same way, and the two connect anyway, each
+      // on a new peer connection.
+      const initScript = () => {
+        const apply = RTCPeerConnection.prototype.setLocalDescription;
+        let refused = false;
+        RTCPeerConnection.prototype.setLocalDescription = function setLocalDescription(...args) {
+          if (refused) return apply.apply(this, args);
+          refused = true;
+          return Promise.reject(new DOMException('Failed to set local sdp: Fingerprint provided but no identity available.', 'OperationError'));
+        };
+      };
+      const { host, guest, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&autoReady=1', initScript });
+      try {
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 20_000 });
+        for (const page of [host, guest]) {
+          const retries = await page.evaluate(() => window.__epheraE2E.descriptionRetries || 0);
+          if (retries !== 1) throw new Error(`Descriptions made again: ${retries}`);
+        }
+        await selectAndSend(host, [{ name: 'after-retry.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(200 * 1024) }]);
+        await host.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 1, null, { timeout: 20_000 });
+        console.log(`--- E2E (${label}) PASS: a refused description was made again on both devices, and they connected ---`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+    }
+
+    // Stage 33: join codes. The host page makes its room and shows a code; a guest page
+    // opened with no invite at all types it.
+    async function openCodeHost(label, initScript = null) {
+      const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
+      const secretHash = `#roomJoinKey=${encodeURIComponent(generateRoomJoinKey(label))}&passphrase=e2e-passphrase`;
+      const hostCtx = await newContext();
+      if (initScript) await hostCtx.addInitScript(initScript);
+      const host = await hostCtx.newPage();
+      await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+      await host.waitForFunction(() => /^[0-9]{9}$/.test(window.__epheraE2E.joinCode || ''), null, { timeout: 10_000 });
+      const code = await host.evaluate(() => window.__epheraE2E.joinCode);
+      return { host, hostCtx, code };
+    }
+
+    async function openCodeGuest(extra = '', initScript = null) {
+      const guestCtx = await newContext();
+      if (initScript) await guestCtx.addInitScript(initScript);
+      const guest = await guestCtx.newPage();
+      await guest.goto(`${appBaseUrl}/index.html?e2e=1${extra}`, { waitUntil: 'domcontentloaded' });
+      return { guest, guestCtx };
+    }
+
+    async function typeJoinCode(page, text) {
+      await page.fill('#join-code-input', text);
+      await page.click('#join-with-code');
+    }
+
+    function waitNotice(page, title, timeout = 15_000) {
+      return page.waitForFunction((t) => window.__epheraE2E.notice === t, title, { timeout });
+    }
+
+    async function runJoinCodeScenario() {
+      const label = 'join-code';
+      // The guest types the code shown on the host. Only the room number reaches the server;
+      // the two devices check the rest between them, and the host's passphrase comes across.
+      const recordSocket = () => {
+        const send = WebSocket.prototype.send;
+        window.__wsSent = [];
+        WebSocket.prototype.send = function recordedSend(data) {
+          window.__wsSent.push(String(data));
+          return send.call(this, data);
+        };
+      };
+      const { host, hostCtx, code } = await openCodeHost(label, recordSocket);
+      const { guest, guestCtx } = await openCodeGuest('&autoReady=1', recordSocket);
+      try {
+        const shown = await host.textContent('#join-code-value');
+        if (shown !== `${code.slice(0, 3)} ${code.slice(3, 6)} ${code.slice(6)}`) throw new Error(`Code shown as ${shown}`);
+
+        console.log(`--- E2E (${label}): a mistyped code is caught before anything is sent ---`);
+        await typeJoinCode(guest, `${code.slice(0, 4)}${(Number(code[4]) + 1) % 10}${code.slice(5)}`);
+        await guest.waitForFunction(() => document.getElementById('join-code-state').textContent === 'One of the digits looks wrong. Check the code with the other device.', null, { timeout: 5_000 });
+        if (await guest.evaluate(() => window.__wsSent.some((m) => /"join-(code|room)"/.test(m)))) throw new Error('A mistyped code reached the server');
+
+        console.log(`--- E2E (${label}): the right code, typed with spaces as shown ---`);
+        await typeJoinCode(guest, shown);
+        await Promise.all([host, guest].map((p) => p.waitForFunction(() => window.__epheraE2E.joinCodeMatched === 1 && window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 })));
+        if (await guest.inputValue('#passphrase') !== 'e2e-passphrase') throw new Error('The host passphrase did not come across');
+        if (await host.evaluate(() => window.__epheraE2E.joinCode) !== '') throw new Error('The used code is still shown');
+
+        const asked = await guest.evaluate(() => window.__wsSent.map((m) => JSON.parse(m)).filter((m) => m.type === 'join-code'));
+        if (JSON.stringify(asked) !== JSON.stringify([{ type: 'join-code', nameplate: code.slice(0, 3) }])) throw new Error(`Join requests: ${JSON.stringify(asked)}`);
+        // Connection descriptions are full of numbers of their own; nothing else may hold the digits.
+        for (const [name, page] of [['host', host], ['guest', guest]]) {
+          const leaked = await page.evaluate((secret) => window.__wsSent
+            .map((m) => JSON.stringify(JSON.parse(m), (k, v) => (k === 'sdp' || k === 'candidate' ? '' : v)))
+            .filter((m) => m.includes(secret)), code.slice(3));
+          if (leaked.length > 0) throw new Error(`The ${name} sent the code's secret digits to the server: ${leaked[0]}`);
+        }
+
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await selectAndSend(host, [{ name: 'by-code.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(300 * 1024) }]);
+        await host.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 1, null, { timeout: 20_000 });
+        console.log(`--- E2E (${label}) PASS: joined by code; its secret digits never reached the server ---`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+    }
+
+    async function runJoinCodeMismatchScenario() {
+      const label = 'join-code-mismatch';
+      // A new code retires the old one. A code with the right room number and a wrong rest
+      // fails on both devices, nothing is sent, and the code is used up.
+      const { host, hostCtx, code: first } = await openCodeHost(label);
+      const { guest, guestCtx } = await openCodeGuest('&autoReady=1');
+      const { guest: late, guestCtx: lateCtx } = await openCodeGuest();
+      try {
+        await host.click('#new-join-code');
+        await host.waitForFunction((old) => /^[0-9]{9}$/.test(window.__epheraE2E.joinCode || '') && window.__epheraE2E.joinCode !== old, first, { timeout: 10_000 });
+        const code = await host.evaluate(() => window.__epheraE2E.joinCode);
+        await typeJoinCode(late, first);
+        await waitNotice(late, 'No room has that code');
+
+        console.log(`--- E2E (${label}): the right room number with a wrong code ---`);
+        const wrong = await guest.evaluate(async (right) => {
+          const { makeJoinCode } = await import(new URL('join-code.js', location.href).href);
+          let other = right;
+          while (other === right) other = makeJoinCode(right.slice(0, 3));
+          return other;
+        }, code);
+        await typeJoinCode(guest, wrong);
+        await Promise.all([host, guest].map((p) => waitNotice(p, 'The join code did not match')));
+        for (const page of [host, guest]) {
+          const s = await page.evaluate(() => ({
+            failed: window.__epheraE2E.joinCodeFailed,
+            matched: window.__epheraE2E.joinCodeMatched || 0,
+            signaling: window.__epheraE2E.signalingConnected,
+            delivered: window.__epheraE2E.deliveredCount || 0,
+          }));
+          if (s.failed !== 1 || s.matched !== 0 || s.signaling !== false || s.delivered !== 0) throw new Error(`After a wrong code: ${JSON.stringify(s)}`);
+        }
+        if (await guest.inputValue('#passphrase') !== '') throw new Error('A wrong code got the passphrase');
+
+        console.log(`--- E2E (${label}): the code is used up ---`);
+        await late.evaluate(() => { window.__epheraE2E.notice = ''; });
+        await typeJoinCode(late, code);
+        await waitNotice(late, 'No room has that code');
+        console.log(`--- E2E (${label}) PASS: a wrong code failed on both devices and used the code up ---`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+        try { await lateCtx.close(); } catch {}
+      }
+    }
+
+    async function runOfferReconnectScenario() {
+      const label = 'offer-reconnect';
+      // Stage 33: an offer outlives a dropped connection. Answered while the connection is
+      // down, the answer goes once it is back; one the sender withdrew meanwhile is marked
+      // withdrawn when it is not offered again.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestExtra: '&askEachBatch=1' });
+      try {
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): accepted while the connection is down ---`);
+        await selectAndSend(sender, [{ name: 'later.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(64 * 1024) }]);
+        await waitOfferRows(receiver, 'in', (r) => r.length === 1 && r[0].actions.join() === 'Accept,Decline', 'Offer of later.bin');
+        await waitOfferRows(sender, 'out', (r) => r.length === 1, 'Waiting row for later.bin');
+        await sender.evaluate(() => window.__epheraE2E.dropLink());
+        await waitOfferRows(receiver, 'in', (r) => r[0].status === 'Waiting for your answer · connection lost', 'Offer while the connection is down');
+        await waitOfferRows(sender, 'out', (r) => r[0].status === 'Paused · connection lost', 'Waiting row while the connection is down');
+        await clickOfferAction(receiver, 0, 'Accept');
+        await waitOfferRows(receiver, 'in', (r) => r[0].status === 'Accepted · waiting for the connection', 'Accepted while down');
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredDownloadCount || 0) === 1, null, { timeout: 40_000 });
+        if ((await offerRows(receiver, 'in')).length !== 0) throw new Error('The accepted offer kept its row');
+
+        console.log(`--- E2E (${label}): withdrawn while the connection is down ---`);
+        await selectAndSend(sender, [{ name: 'gone.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(1000) }]);
+        await waitOfferRows(receiver, 'in', (r) => r.length === 1 && r[0].actions.length === 2, 'Offer of gone.bin');
+        await waitOfferRows(sender, 'out', (r) => r.length === 1 && r[0].cancel, 'Waiting row for gone.bin');
+        await sender.evaluate(() => window.__epheraE2E.dropLink());
+        await waitOfferRows(sender, 'out', (r) => r[0].status === 'Paused · connection lost', 'gone.bin paused');
+        await sender.evaluate(() => document.querySelector('#transfers .transfer-out .offer').parentElement.querySelector('.transfer-cancel').click());
+        await waitOfferRows(sender, 'out', (r) => r[0].status === 'Cancelled', 'gone.bin cancelled');
+        await receiver.waitForFunction(() => window.__epheraE2E.transportOpen === true && window.__epheraE2E.passphraseVerified === true, null, { timeout: 40_000 });
+        const rows = await waitOfferRows(receiver, 'in', (r) => r[0].status === 'Withdrawn', 'gone.bin withdrawn after the connection came back', 30_000);
+        if (rows[0].outcome !== 'The other device did not offer these again after the connection came back.') throw new Error(`Withdrawn: ${JSON.stringify(rows[0])}`);
+        const counts = [await offerCounts(sender), await offerCounts(receiver)];
+        if (counts[0].delivered !== 1 || counts[1].error || counts[0].error) throw new Error(`At the end: ${JSON.stringify(counts)}`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: an offer outlives a dropped connection ---`);
+    }
+
     async function runForgedMessageScenario() {
       const label = 'forged-message';
       // Stage 32: a message is held in memory until it is shown, so the receiver refuses
@@ -6124,6 +6664,13 @@ async function run() {
       await runOverallProgressScenario();
       await runTextMessageScenario();
       await runForgedMessageScenario();
+      await runOfferScenario();
+      await runForgedOfferScenario();
+      await runOfferReconnectScenario();
+      await runVanishedPeerScenario();
+      await runRefusedDescriptionScenario();
+      await runJoinCodeScenario();
+      await runJoinCodeMismatchScenario();
       await runPreviewScenario();
       await runNearbyScenario();
       return;
@@ -6458,6 +7005,13 @@ async function run() {
     await runOverallProgressScenario();
     await runTextMessageScenario();
     await runForgedMessageScenario();
+    await runOfferScenario();
+    await runForgedOfferScenario();
+    await runOfferReconnectScenario();
+    await runVanishedPeerScenario();
+    await runRefusedDescriptionScenario();
+    await runJoinCodeScenario();
+    await runJoinCodeMismatchScenario();
     await runPreviewScenario();
     await runNearbyScenario();
 

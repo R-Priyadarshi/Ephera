@@ -4,6 +4,7 @@ const net = require('net');
 const WebSocket = require('ws');
 
 const { createSignalingServer, getClientIp, parseTrustedProxyHops } = require('../signaling');
+const { createRoomStore } = require('../rooms');
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -1599,6 +1600,129 @@ async function testNearbyDeclineBusyLapseAndLimits() {
   });
 }
 
+// Stage 33: join codes. The server hands out and checks only the room number.
+async function askRoomCode(ws, label) {
+  ws.send(JSON.stringify({ type: 'room-code' }));
+  return withTimeout(nextJsonMessage(ws), 1000, label);
+}
+
+async function tryJoinCode(ws, nameplate, label) {
+  ws.send(JSON.stringify({ type: 'join-code', nameplate }));
+  return withTimeout(nextJsonMessage(ws), 1000, label);
+}
+
+async function closeAll(sockets) {
+  for (const ws of sockets) { try { ws.close(); } catch {} }
+  await Promise.all(sockets.map((ws) => withTimeout(waitForClose(ws), 1000, 'close')));
+}
+
+async function testJoinCodeWorksOnce() {
+  await withServer({ joinDenyDelayMs: 0 }, async ({ url }) => {
+    const [a, b, c] = await Promise.all([openClient(url), openClient(url), openClient(url)]);
+    const created = await createRoom(a, 'room-code-once', 'create');
+
+    const code = await askRoomCode(a, 'room code');
+    assert.strictEqual(code.type, 'room-code');
+    assert.strictEqual(code.roomId, 'room-code-once');
+    assert.match(code.nameplate, /^[0-9]{3}$/);
+
+    const joined = await tryJoinCode(b, code.nameplate, 'joined by code');
+    assert.strictEqual(joined.type, 'room-joined');
+    assert.strictEqual(joined.roomId, 'room-code-once');
+    assert.strictEqual(joined.roomJoinKey, created.roomJoinKey);
+    assert.strictEqual(joined.peerCount, 2);
+    assert.strictEqual(joined.role, 'peer');
+    const notice = await withTimeout(nextJsonMessage(a), 1000, 'peer joined by code');
+    assert.strictEqual(notice.type, 'peer-joined');
+    assert.strictEqual(notice.peerId, joined.peerId);
+    assert.strictEqual(notice.code, true);
+
+    // Used once, the number is gone; a full room gets no new one, and only its owner asks.
+    assert.strictEqual((await tryJoinCode(c, code.nameplate, 'code used twice')).message, 'Join unavailable');
+    assert.strictEqual((await askRoomCode(a, 'code for a full room')).message, 'Room not waiting');
+    assert.strictEqual((await askRoomCode(b, 'code from the guest')).message, 'Owner privileges required');
+
+    await closeAll([a, b, c]);
+  });
+}
+
+async function testJoinCodeEndsWithItsRoom() {
+  await withServer({ joinDenyDelayMs: 0 }, async ({ url }) => {
+    const [a, b, c, d] = await Promise.all([openClient(url), openClient(url), openClient(url), openClient(url)]);
+
+    // A new number replaces the old one.
+    await createRoom(a, 'room-code-new', 'create a');
+    const first = await askRoomCode(a, 'first code');
+    let second = await askRoomCode(a, 'second code');
+    while (second.nameplate === first.nameplate) second = await askRoomCode(a, 'another code');
+    assert.strictEqual((await tryJoinCode(c, first.nameplate, 'replaced code')).message, 'Join unavailable');
+
+    // A device entering by invite uses the number up, and the owner hears of no code.
+    const created = await createRoom(b, 'room-code-invite', 'create b');
+    const code = await askRoomCode(b, 'code b');
+    d.send(JSON.stringify({ type: 'join-room', roomId: 'room-code-invite', roomJoinKey: created.roomJoinKey }));
+    assert.strictEqual((await withTimeout(nextJsonMessage(d), 1000, 'joined by invite')).type, 'room-joined');
+    const notice = await withTimeout(nextJsonMessage(b), 1000, 'peer joined by invite');
+    assert.strictEqual(notice.type, 'peer-joined');
+    assert.strictEqual(notice.code, undefined);
+    // Still used up once the room is waiting again.
+    const peerLeft = withTimeout(nextJsonMessage(b), 1000, 'peer left');
+    d.send(JSON.stringify({ type: 'leave-room' }));
+    assert.strictEqual((await withTimeout(nextJsonMessage(d), 1000, 'left')).type, 'room-left');
+    assert.strictEqual((await peerLeft).type, 'peer-left');
+    assert.strictEqual((await tryJoinCode(c, code.nameplate, 'code after invite')).message, 'Join unavailable');
+
+    // A room that ends takes its number with it.
+    a.close();
+    await withTimeout(waitForClose(a), 1000, 'close a');
+    await sleep(50);
+    assert.strictEqual((await tryJoinCode(c, second.nameplate, 'code of a gone room')).message, 'Join unavailable');
+
+    for (const bad of ['12', '123456789', '12a', ' 123', 123, null]) {
+      assert.strictEqual((await tryJoinCode(c, bad, `bad code ${bad}`)).message, 'Invalid code');
+    }
+    assert.strictEqual((await askRoomCode(c, 'code outside a room')).message, 'Not in a room');
+
+    await closeAll([b, c, d]);
+  });
+}
+
+async function testJoinCodeCostsMore() {
+  await withServer({ maxRoomOpsPerIpPerWindow: 25, roomOpsCooldownMs: 60_000, joinDenyDelayMs: 0 }, async ({ url }) => {
+    const a = await openClient(url);
+    assert.strictEqual((await tryJoinCode(a, '000', 'first try')).message, 'Join unavailable');
+    assert.strictEqual((await tryJoinCode(a, '001', 'second try')).message, 'Join unavailable');
+    const third = await tryJoinCode(a, '002', 'third try');
+    assert.strictEqual(third.message, 'Too many room operations; retry later');
+    assert.ok(third.retryAfterMs > 0);
+    await closeAll([a]);
+  });
+}
+
+function testNameplatesGrowWhenCrowded() {
+  const store = createRoomStore({ waitingTtlMs: 0 });
+  const seen = new Set();
+  for (let i = 0; i < 500; i++) {
+    store.createRoom(`r${i}`);
+    const nameplate = store.assignNameplate(`r${i}`);
+    assert.match(nameplate, /^[0-9]{3}$/);
+    assert.ok(!seen.has(nameplate));
+    seen.add(nameplate);
+  }
+  store.createRoom('r500');
+  assert.match(store.assignNameplate('r500'), /^[0-9]{4}$/);
+  assert.strictEqual(store.assignNameplate('no-such-room'), null);
+
+  const n0 = store.getRoom('r0').nameplate;
+  assert.strictEqual(store.claimNameplate(n0).id, 'r0');
+  assert.strictEqual(store.claimNameplate(n0), null);
+  assert.strictEqual(store.getRoom('r0').nameplate, null);
+  const n1 = store.getRoom('r1').nameplate;
+  store.destroyRoom('r1');
+  assert.strictEqual(store.claimNameplate(n1), null);
+  store.destroyAll();
+}
+
 async function runSignalingTestSuite() {
   // Keep output terse; failures will throw.
   await testRelaySignal();
@@ -1642,6 +1766,10 @@ async function runSignalingTestSuite() {
   await testNearbyFindsDevicesOnTheSameNetwork();
   await testNearbyRequestAndRoomHandover();
   await testNearbyDeclineBusyLapseAndLimits();
+  await testJoinCodeWorksOnce();
+  await testJoinCodeEndsWithItsRoom();
+  await testJoinCodeCostsMore();
+  testNameplatesGrowWhenCrowded();
 }
 
 module.exports = {

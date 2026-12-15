@@ -16,10 +16,10 @@ See `ZERO_MEMORY_MANIFESTO.md` for the non-negotiable constraints, and `docs/ARC
 
 ## How It Is Used
 
-1. **Device A** opens the site, presses **Create a room**, and sends the invite (link, QR code, or link and passphrase together).
-2. **Device B** opens the link, pastes the invite, or scans the code. If the link did not carry the passphrase, B is asked for it.
+1. **Device A** opens the site and presses **Create a room**. It shows a join code, such as 427 913 802, and the invite (link, QR code, or link and passphrase together).
+2. **Device B** types the join code under **Join a room**, opens the link, pastes the invite, or scans the QR code. A join code brings the passphrase with it; if a link did not carry it, B is asked for it.
 3. **Device B** chooses how to receive: **Save to a folder**, **Download when finished**, or **Test only**.
-4. **Device A** chooses files and presses **Send**. Each file shows as *delivered* once B confirms it has all of it.
+4. **Device A** chooses files and presses **Send**. B sees their names, sizes and pictures first, and accepts or declines the batch (or unticks **Ask me before each batch of files**). Each file shows as *delivered* once B confirms it has all of it.
 
 On the same Wi-Fi, devices with Ephera open find each other under **Nearby devices**: tap one, the other accepts, and they are connected without a link; both screens show the same security code. Text and links go as messages, a pasted screenshot is sent as a file, pictures show thumbnails, and the line at the top gives the speed and the time left.
 
@@ -95,7 +95,7 @@ Environment variables:
 - `MAX_ROOM_OPS_PER_IP_PER_WINDOW` (optional per-IP `create-room`/`join-room` attempt budget; default `120`)
 - `ROOM_OPS_WINDOW_MS` (optional room-op budget window; default `60000`)
 - `ROOM_OPS_COOLDOWN_MS` (optional per-IP cooldown after room-op budget is exceeded; default `30000`)
-- `MAX_OWNER_OPS_PER_IP_PER_WINDOW` (optional per-IP owner-op budget for `rotate-room-join-key` / `close-room`; default `60`)
+- `MAX_OWNER_OPS_PER_IP_PER_WINDOW` (optional per-IP owner-op budget for `room-code` / `rotate-room-join-key` / `close-room`; default `120`)
 - `OWNER_OPS_WINDOW_MS` (optional owner-op budget window; default `60000`)
 - `OWNER_OPS_COOLDOWN_MS` (optional per-IP cooldown after owner-op budget is exceeded; default `30000`)
 - `JOIN_DENY_DELAY_MS` (optional delay for `join-room` denial shaping; default `120`; miss/full return `Join unavailable`)

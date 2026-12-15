@@ -15,6 +15,47 @@ const BUFFER_HIGH_WATERMARK = 4 * 1024 * 1024;
 // Resume sending when buffer drops below this threshold
 const BUFFER_LOW_THRESHOLD = 2 * 1024 * 1024;
 
+// Stage 33: a device that vanishes without closing anything (lid shut, network gone) is
+// noticed after LIVENESS_QUIET_MS without a byte from it, not after the 10 to 30 seconds
+// the browser takes. A beat goes out every LIVENESS_BEAT_MS and the other device's
+// connection answers each one at once, so a link that works is never that quiet. Bytes
+// count, not frames: a 64 KB frame on a slow link arrives over seconds.
+const LIVENESS_BEAT_MS = 1000;
+const LIVENESS_QUIET_MS = 3000;
+
+/**
+ * Whether the other device is still there, from the bytes received over each candidate
+ * pair. More on any pair since the last sample, and it is. A pair the browser drops takes
+ * its count with it, which is why pairs are compared one by one and never summed.
+ */
+class LinkLiveness {
+  constructor(now) {
+    this._pairs = new Map();
+    this._heardAt = now;
+  }
+
+  // `pairs`: candidate pair id → bytes received. False once nothing new has come for
+  // LIVENESS_QUIET_MS.
+  sample(pairs, now) {
+    for (const [id, bytes] of pairs) {
+      if (bytes > (this._pairs.get(id) || 0)) {
+        this._heardAt = now;
+        break;
+      }
+    }
+    this._pairs = pairs;
+    return now - this._heardAt < LIVENESS_QUIET_MS;
+  }
+}
+
+function receivedBytesByPair(report) {
+  const pairs = new Map();
+  report.forEach((s) => {
+    if (s.type === 'candidate-pair' && Number.isFinite(s.bytesReceived)) pairs.set(s.id, s.bytesReceived);
+  });
+  return pairs;
+}
+
 const DEFAULT_ICE_SERVERS = Object.freeze([
   Object.freeze({ urls: 'stun:stun.l.google.com:19302' }),
 ]);
@@ -75,10 +116,20 @@ class EpheraTransport {
     // Stage 5-ish hardening: ICE candidates can arrive before remoteDescription.
     // Queue in memory only; drained as soon as remoteDescription is set.
     this._pendingIce = [];
+    // Every candidate the other device sent, for a peer connection that has to start over.
+    this._remoteIce = [];
+    this._descriptionRetries = 0;
 
     // Stage 5: transient disconnect is normal on some networks.
     // Avoid immediate teardown; allow recovery before destroy.
     this._iceBadTimer = null;
+
+    // Stage 33: the beat and the watch for silence (startLiveness).
+    this._beatTimer = null;
+    this._beatBusy = false;
+    this._liveness = null;
+    // Set when the link ended because nothing came from the other device.
+    this.wentSilent = false;
   }
 
   /* ---------------- Event API ---------------- */
@@ -133,32 +184,63 @@ class EpheraTransport {
 
   /* ---------------- Session Lifecycle ---------------- */
 
+  // How many refused descriptions were made again (_startOver) since this was last asked.
+  takeDescriptionRetries() {
+    const n = this._descriptionRetries;
+    this._descriptionRetries = 0;
+    return n;
+  }
+
   async createOffer({ iceRestart = false } = {}) {
-    this._initPeerConnection();
-    // Only the offerer creates the DataChannel. Never create multiple channels.
-    if (!this.channel) this._createDataChannel();
-
-    const offer = await this.pc.createOffer({ iceRestart: !!iceRestart });
-    await this.pc.setLocalDescription(offer);
-
-    return offer;
+    for (let attempt = 1; ; attempt += 1) {
+      const fresh = !this.pc;
+      this._initPeerConnection();
+      // Only the offerer creates the DataChannel. Never create multiple channels.
+      if (!this.channel) this._createDataChannel();
+      try {
+        const offer = await this.pc.createOffer({ iceRestart: !!iceRestart });
+        await this.pc.setLocalDescription(offer);
+        return offer;
+      } catch (err) {
+        if (!fresh || attempt > 1 || this.destroyed) throw err;
+        this._startOver();
+      }
+    }
   }
 
   async handleOffer(offer) {
-    this._initPeerConnection();
+    for (let attempt = 1; ; attempt += 1) {
+      const fresh = !this.pc;
+      this._initPeerConnection();
 
-    this.pc.ondatachannel = (e) => {
-      this.channel = e.channel;
-      this._bindChannel();
-    };
+      this.pc.ondatachannel = (e) => {
+        this.channel = e.channel;
+        this._bindChannel();
+      };
 
-    await this.pc.setRemoteDescription(offer);
-    await this._drainPendingIce();
+      // An offer this browser cannot read fails here, and would again: not retried.
+      await this.pc.setRemoteDescription(offer);
+      await this._drainPendingIce();
+      try {
+        const answer = await this.pc.createAnswer();
+        await this.pc.setLocalDescription(answer);
+        return answer;
+      } catch (err) {
+        if (!fresh || attempt > 1 || this.destroyed) throw err;
+        this._startOver();
+      }
+    }
+  }
 
-    const answer = await this.pc.createAnswer();
-    await this.pc.setLocalDescription(answer);
-
-    return answer;
+  // Chrome 159 on a CI runner once refused a description it had just made itself
+  // ("Fingerprint provided but no identity available"), for no reason a page can see.
+  // A peer connection that does that before it was ever used is replaced and the step
+  // made again, once, with every candidate the other device has sent so far. A connection
+  // in use (an ICE restart) is never replaced.
+  _startOver() {
+    this._descriptionRetries += 1;
+    this._closePeerConnection();
+    this._pendingIce = this._remoteIce.slice();
   }
 
   async handleAnswer(answer) {
@@ -170,6 +252,7 @@ class EpheraTransport {
   async addIceCandidate(candidate) {
     if (this.destroyed) return;
     if (!candidate) return;
+    if (this._remoteIce.length < 512) this._remoteIce.push(candidate);
 
     // Candidate can arrive before pc exists or before remoteDescription is set.
     if (!this.pc || !this.pc.remoteDescription) {
@@ -285,6 +368,36 @@ class EpheraTransport {
     });
   }
 
+  /**
+   * Starts the beat and the watch for silence (Stage 33). `beat` is a frame the other
+   * device has said it takes. A browser that does not count bytes per candidate pair gets
+   * no watch; the slower signs below still end a dead link there.
+   */
+  startLiveness(beat) {
+    if (this.destroyed || this._beatTimer || !(beat instanceof Uint8Array)) return;
+    this._liveness = new LinkLiveness(performance.now());
+    this._beatTimer = setInterval(() => { this._beat(beat); }, LIVENESS_BEAT_MS);
+  }
+
+  async _beat(beat) {
+    if (this.destroyed || this._beatBusy || !this.pc || !this.channel || this.channel.readyState !== 'open') return;
+    this._beatBusy = true;
+    try {
+      this.channel.send(beat);
+      const pairs = receivedBytesByPair(await this.pc.getStats());
+      if (this.destroyed || pairs.size === 0) return;
+      if (!this._liveness.sample(pairs, performance.now())) {
+        this.wentSilent = true;
+        this._emit('close');
+        this.destroy();
+      }
+    } catch {
+      // A send that fails ends the channel by itself, and stats that fail prove nothing.
+    } finally {
+      this._beatBusy = false;
+    }
+  }
+
   /* ---------------- Cleanup ---------------- */
 
   destroy() {
@@ -294,6 +407,10 @@ class EpheraTransport {
     if (this._iceBadTimer) {
       clearTimeout(this._iceBadTimer);
       this._iceBadTimer = null;
+    }
+    if (this._beatTimer) {
+      clearInterval(this._beatTimer);
+      this._beatTimer = null;
     }
 
     // Release pending backpressure wait.
@@ -314,6 +431,30 @@ class EpheraTransport {
       }
     }
 
+    this._closePeerConnection();
+
+    this.signaling = null;
+    this.onSend = null;
+    this.onChunk = null;
+    this.onOpen = null;
+    this.onClose = null;
+    this.onError = null;
+    this.onState = null;
+
+    this._listeners.open.clear();
+    this._listeners.close.clear();
+    this._listeners.error.clear();
+    this._listeners.chunk.clear();
+    this._listeners.state.clear();
+
+    this._pendingIce.length = 0;
+    this._remoteIce.length = 0;
+  }
+
+  /* ---------------- Internals ---------------- */
+
+  // Closes the channel and the peer connection without a word to anybody listening.
+  _closePeerConnection() {
     if (this.channel) {
       try {
         this.channel.onopen = null;
@@ -335,25 +476,7 @@ class EpheraTransport {
       } catch {}
       this.pc = null;
     }
-
-    this.signaling = null;
-    this.onSend = null;
-    this.onChunk = null;
-    this.onOpen = null;
-    this.onClose = null;
-    this.onError = null;
-    this.onState = null;
-
-    this._listeners.open.clear();
-    this._listeners.close.clear();
-    this._listeners.error.clear();
-    this._listeners.chunk.clear();
-    this._listeners.state.clear();
-
-    this._pendingIce.length = 0;
   }
-
-  /* ---------------- Internals ---------------- */
 
   _initPeerConnection() {
     if (this.pc) return;
@@ -643,4 +766,4 @@ class EpheraTransport {
   }
 }
 
-export { EpheraTransport, DEFAULT_ICE_SERVERS };
+export { EpheraTransport, DEFAULT_ICE_SERVERS, LinkLiveness, LIVENESS_QUIET_MS };

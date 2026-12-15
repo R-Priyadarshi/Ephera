@@ -39,12 +39,16 @@ const DEFAULT_MAX_MESSAGES_PER_IP_PER_WINDOW = 1200;
 const DEFAULT_MAX_ROOM_OPS_PER_IP_PER_WINDOW = 120;
 const DEFAULT_ROOM_OPS_WINDOW_MS = 60 * 1000;
 const DEFAULT_ROOM_OPS_COOLDOWN_MS = 30 * 1000;
-const DEFAULT_MAX_OWNER_OPS_PER_IP_PER_WINDOW = 60;
+// Every room asks for a join code once (Stage 33), so this matches the room budget.
+const DEFAULT_MAX_OWNER_OPS_PER_IP_PER_WINDOW = 120;
 const DEFAULT_OWNER_OPS_WINDOW_MS = 60 * 1000;
 const DEFAULT_OWNER_OPS_COOLDOWN_MS = 30 * 1000;
 const DEFAULT_JOIN_DENY_DELAY_MS = 120;
 const DEFAULT_JOIN_KEY_BYTES = 24;
 const DEFAULT_PEER_ID_BYTES = 12;
+// Room numbers for join codes are few, so trying one costs as much as this many other room
+// operations: at the default budget an address can try twelve a minute.
+const JOIN_CODE_COST = 10;
 
 function parseAllowedOrigins(value) {
   if (typeof value !== 'string') return null;
@@ -80,6 +84,11 @@ function sanitizeRoomJoinKey(value) {
   if (s.length < 16 || s.length > 128) return null;
   if (!/^[A-Za-z0-9_-]+$/.test(s)) return null;
   return s;
+}
+
+// The room number at the start of a join code (Stage 33).
+function sanitizeNameplate(value) {
+  return typeof value === 'string' && /^[0-9]{3,8}$/.test(value) ? value : null;
 }
 
 function generateRoomJoinKey() {
@@ -545,7 +554,7 @@ function createSignalingServer(options = {}) {
     return state.count > maxMessagesPerIpPerWindow;
   }
 
-  function consumeRoomOpBudget(ip) {
+  function consumeRoomOpBudget(ip, cost = 1) {
     const now = Date.now();
     let state = ipRoomOps.get(ip);
     if (!state) {
@@ -570,7 +579,7 @@ function createSignalingServer(options = {}) {
       state.cooldownUntil = 0;
     }
 
-    state.count += 1;
+    state.count += cost;
     if (state.count > maxRoomOpsPerIpPerWindow) {
       state.count = 0;
       state.windowStartedAt = now;
@@ -644,6 +653,60 @@ function createSignalingServer(options = {}) {
       safeSend(socket, payload);
     }, joinDenyDelayMs);
     try { t.unref(); } catch {}
+  }
+
+  // The room this socket owns, once the owner-operation budget is charged. Otherwise the
+  // socket is told why, and the answer is null.
+  function ownedRoom(socket, state, ip) {
+    const budget = consumeOwnerOpBudget(ip);
+    if (!budget.ok) {
+      safeSend(socket, { type: 'error', message: 'Too many owner operations; retry later', retryAfterMs: budget.retryAfterMs });
+      return null;
+    }
+
+    if (!state.currentRoomId) {
+      safeSend(socket, { type: 'error', message: 'Not in a room' });
+      return null;
+    }
+
+    const room = rooms.getRoom(state.currentRoomId);
+    if (!room) {
+      state.currentRoomId = null;
+      safeSend(socket, { type: 'error', message: 'Room not found' });
+      return null;
+    }
+
+    if (!room.ownerPeerId || room.ownerPeerId !== state.peerId) {
+      safeSend(socket, { type: 'error', message: 'Owner privileges required' });
+      return null;
+    }
+    return room;
+  }
+
+  // Seats a socket in a room it may enter, and tells the device already there. viaCode
+  // says it came with a join code, which that device then has to check.
+  function admitToRoom(socket, state, room, viaCode) {
+    rooms.joinRoom(room.id, socket, state.peerId);
+    state.currentRoomId = room.id;
+
+    safeSend(socket, {
+      type: 'room-joined',
+      roomId: room.id,
+      peerCount: room.peers.size,
+      roomJoinKey: room.joinKey,
+      peerId: state.peerId,
+      roomOwnerPeerId: room.ownerPeerId || null,
+      role: (room.ownerPeerId && room.ownerPeerId === state.peerId) ? 'owner' : 'peer',
+    });
+
+    const notice = {
+      type: 'peer-joined',
+      roomId: room.id,
+      peerId: state.peerId,
+      roomOwnerPeerId: room.ownerPeerId || null,
+    };
+    if (viaCode) notice.code = true;
+    for (const peer of rooms.getPeers(room.id, socket)) safeSend(peer, notice);
   }
 
   // Sockets that passed the admission checks below and have not closed yet. Refused and
@@ -905,54 +968,63 @@ function createSignalingServer(options = {}) {
             return;
           }
 
-          rooms.joinRoom(roomId, socket, state.peerId);
-          state.currentRoomId = roomId;
+          admitToRoom(socket, state, room, false);
+          break;
+        }
 
-          safeSend(socket, {
-            type: 'room-joined',
-            roomId: room.id,
-            peerCount: room.peers.size,
-            roomJoinKey: room.joinKey,
-            peerId: state.peerId,
-            roomOwnerPeerId: room.ownerPeerId || null,
-            role: (room.ownerPeerId && room.ownerPeerId === state.peerId) ? 'owner' : 'peer',
-          });
+        // Stage 33: the owner of a waiting room asks for a room number to begin a join
+        // code with. A new one replaces the old, which stops working.
+        case 'room-code': {
+          const room = ownedRoom(socket, state, clientIp);
+          if (!room) return;
 
-          const peers = rooms.getPeers(roomId, socket);
-          for (const peer of peers) {
-            safeSend(peer, {
-              type: 'peer-joined',
-              roomId,
-              peerId: state.peerId,
-              roomOwnerPeerId: room.ownerPeerId || null,
-            });
+          if (room.peers.size > 1) {
+            safeSend(socket, { type: 'error', message: 'Room not waiting' });
+            return;
           }
+
+          const nameplate = rooms.assignNameplate(room.id);
+          if (!nameplate) {
+            safeSend(socket, { type: 'error', message: 'Server busy' });
+            return;
+          }
+          safeSend(socket, { type: 'room-code', roomId: room.id, nameplate });
+          break;
+        }
+
+        // A device enters a room by its number. The rest of the code is checked by the
+        // two devices between them; the server never sees it.
+        case 'join-code': {
+          const budget = consumeRoomOpBudget(clientIp, JOIN_CODE_COST);
+          if (!budget.ok) {
+            safeSend(socket, { type: 'error', message: 'Too many room operations; retry later', retryAfterMs: budget.retryAfterMs });
+            return;
+          }
+
+          if (state.currentRoomId) {
+            safeSend(socket, { type: 'error', message: 'Already in a room' });
+            return;
+          }
+
+          const nameplate = sanitizeNameplate(message.nameplate);
+          if (!nameplate) {
+            safeSend(socket, { type: 'error', message: 'Invalid code' });
+            return;
+          }
+
+          const room = rooms.claimNameplate(nameplate);
+          if (!room || room.peers.size >= maxPeersPerRoom) {
+            sendJoinUnavailable(socket);
+            return;
+          }
+
+          admitToRoom(socket, state, room, true);
           break;
         }
 
         case 'rotate-room-join-key': {
-          const budget = consumeOwnerOpBudget(clientIp);
-          if (!budget.ok) {
-            safeSend(socket, { type: 'error', message: 'Too many owner operations; retry later', retryAfterMs: budget.retryAfterMs });
-            return;
-          }
-
-          if (!state.currentRoomId) {
-            safeSend(socket, { type: 'error', message: 'Not in a room' });
-            return;
-          }
-
-          const room = rooms.getRoom(state.currentRoomId);
-          if (!room) {
-            state.currentRoomId = null;
-            safeSend(socket, { type: 'error', message: 'Room not found' });
-            return;
-          }
-
-          if (!room.ownerPeerId || room.ownerPeerId !== state.peerId) {
-            safeSend(socket, { type: 'error', message: 'Owner privileges required' });
-            return;
-          }
+          const room = ownedRoom(socket, state, clientIp);
+          if (!room) return;
 
           let nextJoinKey = null;
           if (message.roomJoinKey !== undefined) {
@@ -981,28 +1053,8 @@ function createSignalingServer(options = {}) {
         }
 
         case 'close-room': {
-          const budget = consumeOwnerOpBudget(clientIp);
-          if (!budget.ok) {
-            safeSend(socket, { type: 'error', message: 'Too many owner operations; retry later', retryAfterMs: budget.retryAfterMs });
-            return;
-          }
-
-          if (!state.currentRoomId) {
-            safeSend(socket, { type: 'error', message: 'Not in a room' });
-            return;
-          }
-
-          const room = rooms.getRoom(state.currentRoomId);
-          if (!room) {
-            state.currentRoomId = null;
-            safeSend(socket, { type: 'error', message: 'Room not found' });
-            return;
-          }
-
-          if (!room.ownerPeerId || room.ownerPeerId !== state.peerId) {
-            safeSend(socket, { type: 'error', message: 'Owner privileges required' });
-            return;
-          }
+          const room = ownedRoom(socket, state, clientIp);
+          if (!room) return;
 
           const roomId = room.id;
           const peers = Array.from(room.peers);

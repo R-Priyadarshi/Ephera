@@ -162,8 +162,11 @@ function sanitizeMeta(value) {
     out.runBytes = value.runBytes;
   }
 
-  // Stage 32: a text to show, not a file to save.
-  if (value.kind === 'text') out.kind = 'text';
+  // Stage 32: a text to show, not a file to save. Stage 33: an offer of a batch of files,
+  // to be accepted or declined (client/offer.js).
+  if (value.kind === 'text' || value.kind === 'offer') out.kind = value.kind;
+  // Stage 33: the accepted offer a file is sent under, or the offer itself.
+  if (typeof value.offer === 'string' && /^[0-9a-f]{32}$/.test(value.offer)) out.offer = value.offer;
 
   if (!out.name && !out.type && !Number.isFinite(out.size) && !out.path) return null;
   return out;
@@ -298,6 +301,7 @@ class EpheraSender {
         ...(m.fid ? { fid: m.fid } : null),
         ...(Number.isSafeInteger(m.off) ? { off: m.off, total: m.total } : null),
         ...(m.kind ? { kind: m.kind } : null),
+        ...(m.offer ? { offer: m.offer } : null),
       };
       // The run totals are the first thing to go when the metadata would not fit: the
       // receiver can do without them, not without the name and the size.
@@ -713,6 +717,7 @@ class EpheraSender {
 
 export {
   EpheraSender,
+  sanitizeMeta,
   MSG_START,
   MSG_CHUNK,
   MSG_END,

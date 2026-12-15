@@ -22,6 +22,11 @@ const MSG_META = 0x05;
 // back to its sender: [type(1)] [transferId(8)] [ackedChunks(4)].
 const MSG_ACK = 0x06;
 const ACK_FRAME_BYTES = 13;
+// Stage 33: a beat, sent once a second so that a device that vanishes is noticed in
+// seconds (transport.js startLiveness): [type(1)] and eight bytes, zero when sent and not
+// read. Only to a device whose capabilities say it takes one.
+const MSG_ALIVE = 0x07;
+const ALIVE_FRAME_BYTES = 9;
 
 // Keep META bounded; the sender caps at 2048 bytes (plaintext) + tag.
 const MAX_META_BYTES = 4096;
@@ -89,6 +94,12 @@ function encodeAckFrame(transferId, ackedChunks) {
   msg[10] = (ackedChunks >>> 16) & 0xff;
   msg[11] = (ackedChunks >>> 8) & 0xff;
   msg[12] = ackedChunks & 0xff;
+  return msg;
+}
+
+function encodeAliveFrame() {
+  const msg = new Uint8Array(ALIVE_FRAME_BYTES);
+  msg[0] = MSG_ALIVE;
   return msg;
 }
 
@@ -206,6 +217,11 @@ class EpheraReceiver {
         };
         break;
 
+      case MSG_ALIVE:
+        // It has arrived, which is all it is for.
+        if (frame.byteLength !== ALIVE_FRAME_BYTES) this._fail('alive frame has the wrong length');
+        return;
+
       case MSG_META: {
         if (frame.byteLength < 12) {
           this._fail('meta frame too short');
@@ -301,6 +317,8 @@ export {
   MSG_ABORT,
   MSG_META,
   MSG_ACK,
+  MSG_ALIVE,
   encodeAckFrame,
+  encodeAliveFrame,
   decodeAckedChunks,
 };

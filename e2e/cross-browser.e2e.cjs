@@ -4,8 +4,9 @@
  *
  * Every other E2E suite drives Chrome on both ends. This one puts a different
  * engine on each side (Chromium, Firefox, WebKit) and drives the real UI the
- * way a person does: create a room, open the invite link on the other device,
- * wait until both sides say "Verified", pick "Download when finished", send
+ * way a person does: create a room, open the invite link on the other device
+ * (or, in every other pairing, type the join code it shows), wait until both
+ * sides say "Verified", pick "Download when finished", send
  * files in both directions, and compare the SHA-256 of what the browser
  * downloaded with what was sent.
  *
@@ -244,6 +245,13 @@ async function sendAndVerify({ label, from, to, files }) {
   const startedAt = Date.now();
   try {
     await from.locator('#send-file').click();
+    // The receiving device asks before each batch. It lists what is coming, names intact,
+    // and a click takes it, in every engine.
+    const accept = to.locator('#transfers').getByRole('button', { name: 'Accept', exact: true });
+    await accept.waitFor({ state: 'visible', timeout: 30_000 });
+    const listed = await to.locator('#transfers .transfer-in .offer-name').allTextContents();
+    assert.deepStrictEqual(listed.slice().sort(), files.map((file) => file.name).sort(), `${label}: the offer listed ${JSON.stringify(listed)}`);
+    await accept.click();
     await from.waitForFunction(
       (expected) => (document.querySelector('#transfers').textContent.match(/offered it as a download/g) || []).length >= expected,
       deliveredBefore + files.length,
@@ -417,8 +425,8 @@ async function runFrontDoor({ baseUrl, engine }) {
   console.log(`PASS ${label}: intro opens by itself, landing page and QR code are fetched when needed`);
 }
 
-async function runPair({ baseUrl, host, joiner }) {
-  const label = `${host.name} -> ${joiner.name}`;
+async function runPair({ baseUrl, host, joiner, byCode }) {
+  const label = `${host.name} -> ${joiner.name} ${byCode ? 'by code' : 'by link'}`;
   const hostContext = await host.browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
   const joinContext = await joiner.browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
   const hostErrors = [];
@@ -429,16 +437,25 @@ async function runPair({ baseUrl, host, joiner }) {
   watchErrors(joinPage, joinErrors);
 
   try {
-    // 1. Host creates a room and makes the link sufficient on its own.
+    // 1. Host creates a room.
     await hostPage.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'domcontentloaded' });
     await hostPage.locator('#launchpad-host').click();
     await hostPage.locator('#invite-card').waitFor({ state: 'visible', timeout: 15_000 });
-    await hostPage.locator('#include-passphrase-link').check();
-    await hostPage.waitForFunction(() => /passphrase=/.test(document.querySelector('#join-link').value), null, { timeout: 10_000 });
-    const joinLink = await hostPage.locator('#join-link').inputValue();
 
-    // 2. The other device opens the link. Nothing else is typed anywhere.
-    await joinPage.goto(joinLink, { waitUntil: 'domcontentloaded' });
+    if (byCode) {
+      // 2. The other device types the join code: two engines' X25519 and connection
+      //    certificates have to agree, and the passphrase comes across with the code.
+      await hostPage.waitForFunction(() => /^[0-9]{3} [0-9]{3} [0-9]{3}$/.test(document.querySelector('#join-code-value').textContent), null, { timeout: 10_000 });
+      const code = await hostPage.locator('#join-code-value').textContent();
+      await joinPage.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'domcontentloaded' });
+      await joinPage.locator('#join-code-input').fill(code);
+      await joinPage.locator('#join-with-code').click();
+    } else {
+      // 2. The link alone is enough: the other device opens it and types nothing.
+      await hostPage.locator('#include-passphrase-link').check();
+      await hostPage.waitForFunction(() => /passphrase=/.test(document.querySelector('#join-link').value), null, { timeout: 10_000 });
+      await joinPage.goto(await hostPage.locator('#join-link').inputValue(), { waitUntil: 'domcontentloaded' });
+    }
     try {
       await Promise.all([
         hostPage.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Verified'), null, { timeout: CONNECT_TIMEOUT_MS }),
@@ -551,11 +568,12 @@ async function main() {
 
     // Every ordered pair of different engines, so each one is exercised both
     // as the device that creates the room and as the one that joins it.
+    // The second pairing of two engines joins by code, so each engine does both.
     let ran = 0;
-    for (const host of engines) {
-      for (const joiner of engines) {
+    for (const [hostIndex, host] of engines.entries()) {
+      for (const [joinerIndex, joiner] of engines.entries()) {
         if (host === joiner) continue;
-        await runPair({ baseUrl, host, joiner });
+        await runPair({ baseUrl, host, joiner, byCode: hostIndex > joinerIndex });
         ran += 1;
       }
     }

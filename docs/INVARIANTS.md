@@ -310,5 +310,20 @@
   - Behind Cloudflare the address is the visitor's, from `CF-Connecting-IP`, and that header is
     read only when the entry a trusted proxy gives is one of Cloudflare's addresses
   - Nothing connects nearby unless the device asked accepts, and a room is handed over once
+- Offers, Vanished Devices and Join Codes (Stage 33):
+  - When the receiving device asks before each batch, nothing of a batch is sent before it
+    accepts the offer, and only the files an accepted offer lists are let in
+  - A beat is sent only to a peer that advertises `alive-v1`; three seconds with no byte
+    received on any candidate pair end the connection, and a browser without per-pair counts
+    is not watched
+  - A peer connection that was never used and fails to make its own description is replaced
+    once; nothing else is retried that way
+  - Only a join code's room number reaches the server, and a room number works once
+  - A join code is checked by CPace bound to both certificates and both greetings of the
+    connection; nothing is sent or taken before the codes match, and a mismatch ends the
+    session on both devices
+  - A verified device answers a passphrase proof from a device still proving itself
+  - A page looks for devices nearby only once it has started, so a page opened from an
+    invite link is never listed
 
 If a behavior is not listed here, it is forbidden.

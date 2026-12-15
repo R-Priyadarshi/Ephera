@@ -2,6 +2,31 @@
 
 ## 2026-12-16
 
+### Accept each batch, join codes, and a lost device noticed in seconds (Stage 33)
+
+- **Accept or decline each batch.** Before anything is sent, the receiving device sees the
+  names and sizes of the files, with small pictures of the images, and accepts or declines.
+  Only the files it accepted can come in. Untick "Ask me before each batch of files" to take
+  every batch once you have chosen how to receive. The sending device shows the batch as
+  waiting for the other device, with Cancel, and an offer survives a dropped connection.
+- **Join codes.** The device that made the room shows a code such as 427 913 802, to read out
+  and type on the other device under Join a room. The server only ever sees the first three
+  digits. The two devices check the rest between them with CPace, a password-authenticated key
+  exchange bound to their connection, so nobody can test guesses against a recording, and a
+  server in the middle gets one guess, which both screens report. A code works once; a
+  mistyped digit is caught before anything is sent; the passphrase comes across with the code.
+- **A device that vanishes is noticed in seconds.** A lid closed or a network lost used to
+  take the browser about 17 seconds to notice. Each device now sends a small beat every
+  second, and three seconds of silence start the reconnection: measured at 4 seconds.
+- **A connection the browser refuses to describe is made again.** Chrome 158 and 159 once
+  refused a description they had just made ("Fingerprint provided but no identity
+  available"). The connection is now made again, once, on a new one.
+- **The passphrase check always finishes.** A passphrase typed late could leave one device
+  waiting for good if its proof came too early. A verified device now answers a device that is
+  still proving itself.
+- **A page opened from an invite link is not listed nearby.** For a moment while it started,
+  before it joined, it used to show on devices nearby on the same network.
+
 ### Nearby devices, messages and speed (Stage 32)
 
 - **Nearby devices.** On the same network, devices with Ephera's first screen open see each

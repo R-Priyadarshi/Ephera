@@ -338,7 +338,7 @@ async function assertLandingContent(page, label, { example = false } = {}) {
   assert.strictEqual(await page.locator('.how-guide-body .how-steps .how-step-card').count(), 7, `${label}: seven cards in the guide`);
   assert.strictEqual(await page.locator('.how-manual-card').count(), 9, `${label}: nine chapters in the guide`);
   assert.strictEqual(await page.locator('.how-manual-card[open]').count(), 0, `${label}: chapters start folded`);
-  assert.strictEqual(await page.locator('.how-fix-grid article').count(), 8, `${label}: eight fixes in the guide`);
+  assert.strictEqual(await page.locator('.how-fix-grid article').count(), 10, `${label}: ten fixes in the guide`);
 }
 
 // Text that leaves the card it sits in, or is squeezed into a sliver one word wide, is a
@@ -651,6 +651,11 @@ async function runViewport(browser, baseUrl, width) {
       await peer.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Passphrase needed'), null, { timeout: 10_000 });
       await assertVisible(peer, ['#security-card', '#passphrase', '#receive-card', '#send-card', '#transfers-card'], `peer needs passphrase ${width}px`);
       assertLayout(await readLayout(peer, 'dashboard'), `peer needs passphrase ${width}px`);
+      // A reason that does block sending is in the warning colour.
+      await peer.waitForFunction(() => {
+        const el = document.querySelector('#send-gate-reason');
+        return el.textContent === 'Enter the passphrase used by the other device' && el.classList.contains('send-gate-reason-warn');
+      }, null, { timeout: 10_000 });
 
       // Typed, not pasted: this is the path a person actually takes.
       await peer.locator('#passphrase').pressSequentially(passphrase, { delay: 8 });
@@ -688,6 +693,12 @@ async function runViewport(browser, baseUrl, width) {
       const downloads = [];
       peer.on('download', (download) => downloads.push(download.suggestedFilename()));
       await page.locator('#send-file').click();
+      // The peer asks before each batch: the offer has to fit this width, and a tap takes it.
+      const accept = peer.locator('#transfers').getByRole('button', { name: 'Accept', exact: true });
+      await accept.waitFor({ state: 'visible', timeout: 15_000 });
+      await assertVisible(peer, ['#transfers .offer', '#transfers .offer-names'], `peer offered a batch ${width}px`);
+      assertLayout(await readLayout(peer, 'dashboard'), `peer offered a batch ${width}px`);
+      await accept.click();
       await page.waitForFunction(
         () => (document.querySelector('#transfers').textContent.match(/offered it as a download/g) || []).length === 2,
         null,
@@ -767,14 +778,15 @@ async function runViewport(browser, baseUrl, width) {
       if (width <= 430) assert(longLine.lines >= 2, `peer ${width}px: a long overall line was expected to wrap: ${JSON.stringify(longLine)}`);
 
       // Nothing is wrong when no file is chosen, so that line is not in the warning colour.
-      // A reason that does block sending keeps it.
-      const hint = (device) => device.evaluate(() => {
-        const el = document.querySelector('#send-gate-reason');
-        return { text: el.textContent, warn: el.classList.contains('send-gate-reason-warn') };
-      });
-      assert.deepStrictEqual(await hint(page), { text: 'Choose at least one file to send', warn: false }, `host send hint ${width}px`);
-      const blocked = await hint(peer);
-      assert(blocked.warn && /Waiting for the other device/.test(blocked.text), `peer send hint ${width}px: ${JSON.stringify(blocked)}`);
+      // The host has not said where files go, but it is asked before each batch, so that
+      // does not hold the peer back either.
+      for (const [who, device] of [['host', page], ['peer', peer]]) {
+        const hint = await device.evaluate(() => {
+          const el = document.querySelector('#send-gate-reason');
+          return { text: el.textContent, warn: el.classList.contains('send-gate-reason-warn') };
+        });
+        assert.deepStrictEqual(hint, { text: 'Choose at least one file to send', warn: false }, `${who} send hint ${width}px`);
+      }
 
       // The footer says what resume does, not what was true before it.
       const footer = (await page.locator('.footer').textContent()).replace(/\s+/g, ' ');

@@ -926,6 +926,39 @@ body.body-shell-dashboard {
   object-fit: cover;
 }
 
+/* Stage 33: the join code, read out on one device and typed on the other. */
+.join-code-entry,
+.join-code-box {
+  display: grid;
+  gap: 6px;
+}
+
+.join-code-box {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.join-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.join-code-value {
+  font-family: var(--font-mono);
+  font-size: clamp(1.6rem, 6vw, 2.1rem);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+#join-code-input {
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+}
+
 /* ---------- Step 2: invite ---------- */
 
 .invite-grid {
@@ -1332,6 +1365,80 @@ details[open] > summary::before {
   background: var(--surface-top);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Stage 33: what an offered batch holds, and a batch waiting for this device's answer. */
+.transfer-in:has(> .offer) {
+  border-color: var(--line-strong);
+}
+
+.offer {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.offer-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.offer-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--surface-top);
+}
+
+.offer-names {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.offer-names li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.offer-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.offer-size {
+  flex: none;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.offer-rest > summary {
+  width: max-content;
+  max-width: 100%;
+  padding: 10px 0;
+  font-size: 0.85rem;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.offer-rest > .offer-names {
+  max-height: 16em;
+  overflow: auto;
+}
+
+.offer-note {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-dim);
 }
 
 .transfer-meta {

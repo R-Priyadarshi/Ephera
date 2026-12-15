@@ -9,12 +9,21 @@
  * - Process death = total amnesia
  */
 
+const { randomInt } = require('crypto');
+
 const DEFAULT_WAITING_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+// Stage 33: a room still waiting for its guest can have a short number, the first digits
+// of a join code read out loud. The rest of the code never reaches the server. Numbers get
+// a digit longer while half of the shorter ones are taken, so a random pick is rarely in use.
+const NAMEPLATE_MIN_DIGITS = 3;
+const NAMEPLATE_MAX_TRIES = 64;
 
 function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
   const WAITING_TTL_MS = Number.isFinite(waitingTtlMs) ? Math.max(0, waitingTtlMs) : DEFAULT_WAITING_TTL_MS;
 
   const rooms = new Map();
+  const nameplates = new Map();
 
   function armWaitingTtl(room) {
     if (!room) return;
@@ -60,6 +69,7 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
       peers: new Set(),
       peerIds: new Map(),
       waitingTimer: null,
+      nameplate: null,
     };
 
     rooms.set(roomId, room);
@@ -71,6 +81,8 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
     const room = rooms.get(roomId);
     if (!room) return null;
 
+    // Whoever enters the room, by code or by invite, uses up its number.
+    releaseNameplate(room);
     room.peers.add(socket);
     if (typeof peerId === 'string' && peerId) {
       room.peerIds.set(socket, peerId);
@@ -134,6 +146,7 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
     if (!room) return;
 
     disarmWaitingTtl(room);
+    releaseNameplate(room);
 
     for (const peer of room.peers) {
       try {
@@ -151,6 +164,38 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
 
   function getRoom(roomId) {
     return rooms.get(roomId);
+  }
+
+  function releaseNameplate(room) {
+    if (!room.nameplate) return;
+    nameplates.delete(room.nameplate);
+    room.nameplate = null;
+  }
+
+  // A new number for the room, in place of any it had. Null when none is free.
+  function assignNameplate(roomId) {
+    const room = rooms.get(roomId);
+    if (!room) return null;
+    releaseNameplate(room);
+
+    let digits = NAMEPLATE_MIN_DIGITS;
+    while (nameplates.size * 2 >= 10 ** digits) digits += 1;
+    for (let i = 0; i < NAMEPLATE_MAX_TRIES; i++) {
+      const nameplate = String(randomInt(10 ** digits)).padStart(digits, '0');
+      if (nameplates.has(nameplate)) continue;
+      nameplates.set(nameplate, room);
+      room.nameplate = nameplate;
+      return nameplate;
+    }
+    return null;
+  }
+
+  // A number works once: it is gone as soon as anyone uses it, right or wrong.
+  function claimNameplate(nameplate) {
+    const room = nameplates.get(nameplate);
+    if (!room) return null;
+    releaseNameplate(room);
+    return room;
   }
 
   function getPeers(roomId, excludeSocket) {
@@ -183,6 +228,8 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
     destroyRoom,
     getRoom,
     getPeers,
+    assignNameplate,
+    claimNameplate,
     countRooms,
     destroyAll,
   };

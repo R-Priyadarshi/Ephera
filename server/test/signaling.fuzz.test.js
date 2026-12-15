@@ -233,6 +233,10 @@ function makeFuzzPayload(op, rng, token) {
       return { kind: 'buffer', data: Buffer.from([0xde, 0xad, 0xbe, 0xef, pickInt(rng, 0, 255)]) };
     case 11:
       return { kind: 'text', data: 'x'.repeat(72 * 1024) }; // intentionally above maxPayloadBytes in fuzz server
+    case 12:
+      return { kind: 'json', data: { type: 'room-code' } };
+    case 13:
+      return { kind: 'json', data: { type: 'join-code', nameplate: pickInt(rng, 0, 1) ? String(pickInt(rng, 0, 999)).padStart(3, '0') : token } };
     default:
       return { kind: 'json', data: { type: 'join-room', roomId: `x-${token}`, roomJoinKey: 'bad' } };
   }
@@ -262,6 +266,8 @@ async function testSeededMalformedTraffic(cfg) {
     maxConnectionsPerIp: Math.max(128, cfg.clients + 16),
     maxMessagesPerWindow: Math.max(500, cfg.roundsPerClient + 100),
     maxMessagesPerIpPerWindow: Math.max(5000, (cfg.clients * cfg.roundsPerClient) + 1000),
+    // All clients share one address; the room budget is tested by the stress suite.
+    maxRoomOpsPerIpPerWindow: 1_000_000,
     maxPayloadBytes: 64 * 1024,
     joinDenyDelayMs: 0,
   }, async ({ server, url }) => {
@@ -286,7 +292,7 @@ async function testSeededMalformedTraffic(cfg) {
       const ws = sockets[c];
       for (let r = 0; r < cfg.roundsPerClient; r++) {
         if (ws.readyState !== WebSocket.OPEN) break;
-        const op = pickInt(rng, 0, 12);
+        const op = pickInt(rng, 0, 14);
         const token = `${c}-${r}-${pickInt(rng, 0, 1_000_000)}`;
         const payload = makeFuzzPayload(op, rng, token);
         try {

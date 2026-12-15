@@ -47,6 +47,8 @@ It relays connection metadata between peers so they can establish direct peer-to
 | `leave-room` | Removes peer and destroys room if empty |
 | `rotate-room-join-key` | Owner-only: rotates room admission key in RAM and notifies current peers |
 | `close-room` | Owner-only: closes room membership (without persistence) and notifies current peers |
+| `room-code` | Owner-only, while the room waits: gives it a new random number for a join code and frees the previous one |
+| `join-code` | Joins the waiting room that holds that number, which is then used up; only the number reaches the server |
 
 ---
 
@@ -80,15 +82,15 @@ two dev runners):
 - Per-IP message-rate limiter:
   - `MAX_MESSAGES_PER_IP_PER_WINDOW` (default 1200)
   - Uses the same `MESSAGE_RATE_WINDOW_MS`
-- Per-IP room operation throttle (`create-room`/`join-room`):
+- Per-IP room operation throttle (`create-room`/`join-room`/`join-code`; a `join-code` counts as 10):
   - `MAX_ROOM_OPS_PER_IP_PER_WINDOW` (default 120)
   - `ROOM_OPS_WINDOW_MS` (default 60000)
   - `ROOM_OPS_COOLDOWN_MS` (default 30000)
-- Per-IP owner operation throttle (`rotate-room-join-key`/`close-room`):
-  - `MAX_OWNER_OPS_PER_IP_PER_WINDOW` (default 60)
+- Per-IP owner operation throttle (`room-code`/`rotate-room-join-key`/`close-room`):
+  - `MAX_OWNER_OPS_PER_IP_PER_WINDOW` (default 120)
   - `OWNER_OPS_WINDOW_MS` (default 60000)
   - `OWNER_OPS_COOLDOWN_MS` (default 30000)
-- Join denial shaping (`join-room` miss/full):
+- Join denial shaping (`join-room` and `join-code` miss/full):
   - `JOIN_DENY_DELAY_MS` (default 120)
   - Both missing-room and full-room joins return `Join unavailable`
 - Ephemeral room admission auth:
@@ -100,6 +102,7 @@ two dev runners):
   - Owner-only controls:
     - `rotate-room-join-key` (non-owner -> `Owner privileges required`)
     - `close-room` (non-owner -> `Owner privileges required`)
+    - `room-code` (non-owner -> `Owner privileges required`)
   - Owner departure transfers ownership to a remaining peer deterministically (if any)
 - Client join-link secret hygiene:
   - Join links carry `roomJoinKey` (and optional passphrase) in URL fragment (`#...`), not query params

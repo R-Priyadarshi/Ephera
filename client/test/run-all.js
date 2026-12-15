@@ -22,6 +22,11 @@ import { runWakeLockTest } from './wake-lock.test.js';
 import { runTallyTest } from './tally.test.js';
 import { runRouteTest } from './route.test.js';
 import { runNearbyTest } from './nearby.test.js';
+import { runOfferTest } from './offer.test.js';
+import { runLivenessTest } from './liveness.test.js';
+import { runTransportStartOverTest } from './transport.start-over.test.js';
+import { runCpaceTest } from './cpace.test.js';
+import { runJoinCodeTest } from './join-code.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -50,6 +55,11 @@ async function main() {
   await runTallyTest();
   await runRouteTest();
   await runNearbyTest();
+  await runOfferTest();
+  await runLivenessTest();
+  await runTransportStartOverTest();
+  await runCpaceTest();
+  await runJoinCodeTest();
 }
 
 main().catch((err) => {

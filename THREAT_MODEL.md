@@ -75,6 +75,8 @@
 - File names, types or sizes: metadata travels peer-to-peer only (and encrypted in passphrase mode)
 - The passphrase: it is never sent to the server. In an invite link it lives in the URL fragment,
   which browsers do not transmit
+- A join code's secret digits (Stage 33): the server hands out and sees only the room number at
+  the start of the code
 - Decrypted payload or metadata in **passphrase mode** (AES-256-GCM), unless the passphrase leaks
 
 **Data at risk:**
@@ -97,6 +99,9 @@
   count as proof (Stage 25, see 2.4)
 - A MITM also cannot cut a file short, replay an earlier transfer, rename a file or fake a
   delivery receipt without being noticed (see 2.5). What it can always do is stop the transfer
+- A device that joins by code is checked with CPace bound to the connection's certificates
+  (2.6). A MITM gets one guess at the code's five secret digits, and a wrong guess ends the
+  session on both screens and spends the code
 
 ---
 
@@ -187,6 +192,9 @@ announced during setup, which passes through the signaling server (see 1.3).
   room-op and owner-op budgets with cooldowns (Stages 12, 13, 19)
 - Join failures look identical whether the room is missing, full or the key is wrong, and are
   delayed (Stage 14); join keys carry 192 bits of entropy (Stage 15)
+- Join codes (Stage 33): `room-code` is an owner operation and `join-code` costs ten room
+  operations, so one address can try twelve room numbers a minute. A room number is gone once
+  used, so trying numbers can spend other people's codes but never opens a session (2.6)
 - Same-origin WebSocket policy by default on the app server (`server/serve.js`); the standalone
   signaling server needs `ENFORCE_SAME_ORIGIN=1` or `ALLOWED_ORIGINS`
 
@@ -275,6 +283,27 @@ passphrase.
 | Make a device show "Verified" | Needs the passphrase (2.4) |
 | Stop a transfer or the whole connection | Always possible; both devices say so |
 | Guess a weak passphrase offline from a recorded proof | Possible. PBKDF2 slows it; a generated passphrase (96 bits) puts it out of reach |
+
+### 2.6 Join codes (Stage 33)
+
+A join code such as 427 913 802 is a three-digit room number from the server, five secret
+digits drawn on the device that shows it, and a check digit. Five digits are far too few for a
+passphrase, so a code is never used as one: the two devices check it with CPace
+(draft-irtf-cfrg-cpace-21, X25519 and SHA-512), a password-authenticated key exchange.
+
+- Each device sends one share. A recording of both shares lets nobody test guesses offline: the
+  only way to try a code is to take part in a run, one guess per run.
+- The run is bound to both DTLS certificate fingerprints of the connection and to both link
+  greetings. A relay in the middle has its own certificate on each side, so the two runs it
+  sits between never agree; it can only run CPace itself, with one guess.
+- Both devices send a seal under the key the run gives. A seal that does not open ends the
+  session on both devices ("The join code did not match"). Until a seal has opened nothing is
+  sent and anything received is refused, and the host's seal is what carries its passphrase.
+- A room number works once: anyone who enters the room uses it up. Someone who guesses a
+  waiting room's number first (an address can try twelve a minute) takes the seat, fails the
+  check with probability 99,999 in 100,000, and spends that code; the host sees the mismatch
+  and makes a new one.
+- The check digit only catches typing mistakes; it is public and adds no secrecy.
 
 ---
 

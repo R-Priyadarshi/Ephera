@@ -130,6 +130,16 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/nearby.js`
   - Stage 32: `NearbyClient`, the connection that shows devices on the same network while
     the first screen is open, asks and answers, and hands over or joins a room.
+- `client/offer.js`
+  - Stage 33: the offer a batch is announced with (names, sizes, small pictures), read with
+    hard limits, and `OfferAdmission`, which lets in only the files an accepted offer lists.
+- `client/cpace.js`
+  - Stage 33: CPace (draft-irtf-cfrg-cpace-21, X25519 and SHA-512), with the draft's test
+    vectors in `client/test/cpace.test.js`. X25519 from WebCrypto; Elligator 2 here, in
+    constant time.
+- `client/join-code.js`
+  - Stage 33: join codes: made, shown, read back with a check digit, and the inputs both
+    devices give CPace for one connection (`joinCodeRun`).
 - `client/route.js`
   - Stage 28: whether a connection is direct or goes through a relay, from the candidate pair
     in use in the connection's own statistics. Candidate types only.
@@ -174,6 +184,9 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     - `sendStream(readable, { weight })` streams framed messages fairly across concurrent producers
     - ICE candidate queueing to tolerate early candidate arrival
     - Deterministic teardown on close/error
+    - Stage 33: `LinkLiveness` and `startLiveness` (a beat each second; three seconds with no
+      byte received on any candidate pair close the connection), and a peer connection that
+      fails to make its own first description is made again, once
 - `client/sender.js`
   - Protocol framing for outbound transfers:
     - `START -> META? -> CHUNK* -> END` (or `ABORT`)
@@ -187,6 +200,7 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     - Parses incoming framed messages
     - Emits session events (start/chunk/end/abort/meta/ack) without owning session lifecycle
     - `encodeAckFrame()` for Stage 22 flow-control acknowledgements
+    - `MSG_ALIVE` and `encodeAliveFrame()` for the Stage 33 beat
 - `client/session/SessionManager.js`
   - Routes decoded events to per-transfer sessions by `transferId`
   - Owns session creation/removal and channel-death semantics (abort all)
@@ -295,6 +309,7 @@ All tests here run against the real engine stack using loopback transports (fast
     - Enforces ephemeral room admission auth (`roomJoinKey`) for joins
     - Mints ephemeral per-connection `peerId` and tracks in-room owner identity (`ownerPeerId`)
     - Enforces owner-only room controls (`rotate-room-join-key`, `close-room`) with deterministic owner transfer on owner leave
+    - Stage 33: `room-code` (a room number for a waiting room's join code, owner only) and `join-code` (enter a room by its number, ten room operations' worth)
     - Enforces per-IP owner-op abuse throttle (`MAX_OWNER_OPS_PER_IP_PER_WINDOW`, `OWNER_OPS_WINDOW_MS`, `OWNER_OPS_COOLDOWN_MS`)
     - Enforces per-socket message-rate caps (`MAX_MESSAGES_PER_WINDOW`, `MESSAGE_RATE_WINDOW_MS`)
     - Optional proxy-aware IP attribution via `TRUST_PROXY=N` (Nth entry from the right of `X-Forwarded-For`)
@@ -307,6 +322,8 @@ All tests here run against the real engine stack using loopback transports (fast
   - In-memory room store:
     - Waiting-room TTL (0–1 peer) only
     - Room destroyed when empty
+    - Stage 33: room numbers for join codes (`assignNameplate`, `claimNameplate`), one per
+      waiting room, gone when used, when anyone enters the room, or when it ends
     - Active rooms (2 peers) are not killed by an absolute timer
 - `server/index.js`
   - CLI entrypoint for signaling-only server (intentionally silent).

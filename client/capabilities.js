@@ -33,12 +33,25 @@ export const DEFAULT_FEATURES = Object.freeze([
   // A short text travels like a file marked `kind: 'text'` and is shown, never saved
   // (Stage 32). Optional: a peer that does not advertise it is sent no text.
   'text-v1',
+  // A batch of files is offered first and sent once the receiving device accepts it; that
+  // device then takes only what it accepted (Stage 33). Optional: a peer that does not
+  // advertise it is sent files as before, once it has chosen where they go.
+  'offer-v1',
+  // A beat each second, MSG_ALIVE, so that a device that vanishes is noticed in seconds
+  // (Stage 33). Optional: a peer that does not advertise it is sent no beat.
+  'alive-v1',
+  // Join codes, checked with CPace over reserved-domain META frames (Stage 33). Those
+  // frames go only to a peer that advertises this, or that has sent one itself.
+  'code-v1',
 ]);
 
 export const FEATURE_FLOW_CONTROL = 'flow-v1';
 export const FEATURE_LINK_BINDING = 'link-binding-v1';
 export const FEATURE_RESUME = 'resume-v1';
 export const FEATURE_TEXT = 'text-v1';
+export const FEATURE_OFFER = 'offer-v1';
+export const FEATURE_ALIVE = 'alive-v1';
+export const FEATURE_CODE = 'code-v1';
 
 export function peerSupportsFeature(peerCaps, feature) {
   const caps = sanitizeCapabilities(peerCaps);

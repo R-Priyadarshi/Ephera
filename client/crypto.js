@@ -410,6 +410,8 @@ export {
   createLinkNonce,
   isLinkNonce,
   sameBytes,
+  compareBytes,
+  concatBytes,
   deriveLinkSecret,
   deriveTransferKey,
   deriveAesGcmKey,

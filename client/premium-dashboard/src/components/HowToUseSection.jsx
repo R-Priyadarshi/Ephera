@@ -14,25 +14,27 @@ const quickSteps = [
     details: [
       'On Device A, press Create a room. Ephera generates a room ID, a join key and an encryption passphrase in that tab\'s memory.',
       'Creating a room sends no file. It only tells the server that two browsers want to meet.',
-      'The screen now shows the invite and the passphrase, and waits for Device B.'
+      'The screen now shows a join code, the invite and the passphrase, and waits for Device B.'
     ]
   },
   {
     title: 'Send the invite',
     short: 'Give Device B what it needs to get in.',
     details: [
-      'Press Copy link and send it to the other person, or press Show QR code and let them scan it.',
+      'Read the join code out to the other person, or send it in a message. It works once, and once Device B has typed it, the passphrase comes across by itself.',
+      'Or press Copy link and send it, or press Show QR code and let them scan it.',
       'The link does not contain the passphrase unless you tick the box under it. Without that box, send the passphrase separately (Copy, in the Passphrase card), ideally through a different app.',
       'Copy link and passphrase together puts everything into one message. It is the quickest option; use it when you trust the channel you send it through.'
     ]
   },
   {
     title: 'Device B joins',
-    short: 'Open the link, paste the invite, or scan the code.',
+    short: 'Type the code, open the link, paste the invite, or scan the QR code.',
     details: [
-      'Opening the invite link joins straight away. Otherwise paste the invite into Join a room and press Join, or press Scan QR code.',
+      'Type the join code under Join a room and press Join, or open the invite link, which joins straight away. Otherwise paste the invite into Join a room and press Join, or press Scan QR code.',
+      'A digit typed wrong is caught at once. The two devices then check the code between them; the server only ever sees its first three digits. If it is not the code shown, both screens say so and nothing is sent.',
       'The two browsers now look for a direct route to each other. This normally takes a few seconds.',
-      'If the link did not include the passphrase, Device B is asked for it. Type or paste it into the Passphrase box; the Verify step turns green on both devices as soon as the two match.'
+      'A join code brings the passphrase along. If a link did not include it, Device B is asked for it. Type or paste it into the Passphrase box; the Verify step turns green on both devices as soon as the two match.'
     ]
   },
   {
@@ -41,7 +43,7 @@ const quickSteps = [
     details: [
       'Save to a folder writes each file straight to disk as it arrives. It is the best choice for large files and is offered in Chrome and Edge on a computer.',
       'Download when finished works in every browser, phones included. The file is held in the tab\'s memory until it is complete and is then handed to the browser as a normal download. The size limit is shown on the button.',
-      'Test only receives and checks the files and keeps nothing. Until Device B picks one of the three, Send stays locked on Device A.'
+      'Test only receives and checks the files and keeps nothing. Files sent before Device B has picked one wait for it to choose.'
     ]
   },
   {
@@ -50,7 +52,7 @@ const quickSteps = [
     details: [
       'Drop files into the Send box, or press Choose files or Choose a folder.',
       'If Send is still grey, the line directly under it says exactly what is missing.',
-      'Press Send. A line at the top of the page shows how far everything has got, and each file has its own row under Transfers, with progress, speed and a Cancel button.'
+      'Press Send. Device B sees the names, sizes and pictures first, and presses Accept or Decline. A line at the top of the page then shows how far everything has got, and each file has its own row under Transfers, with progress, speed and a Cancel button.'
     ]
   },
   {
@@ -66,8 +68,8 @@ const quickSteps = [
 
 const threeSteps = [
   ['Create a room', 'On the first device, press Start a transfer and then Create a room. Nothing is sent yet.'],
-  ['Open the invite on the other device', 'Send the link, let the other device scan the QR code, or on the same Wi-Fi tap it under Nearby devices. The two browsers connect by themselves.'],
-  ['Choose files and press Send', 'The other device chooses where they go. A bar at the top shows how far everything has got.']
+  ['Open the invite on the other device', 'On the other device, type the join code the first one shows, open the link or scan the QR code; or on the same Wi-Fi, tap it under Nearby devices. The two browsers connect by themselves.'],
+  ['Choose files and press Send', 'The other device sees them first, accepts them and chooses where they go. A bar at the top shows how far everything has got.']
 ];
 
 const goodToKnow = [
@@ -84,11 +86,12 @@ const manualChapters = [
     title: 'Every way to bring in the second device',
     intro: 'An invite is a temporary ticket. It names the room and proves that the joining device was invited.',
     items: [
+      ['Join code', 'A short row of digits at the top of the invite, such as 427 913 802, to read out or send. Type it under Join a room on the other device. Only the first three digits reach the server; the two devices check the rest between them, so a wrong code shows on both screens and nothing is sent. A code works once, and only while its room waits. New code replaces it.'],
       ['Invite link', 'Copy link copies it, and Share opens the device share sheet where the browser has one. Opening the link joins immediately. The secret parts sit after the # in the address, which browsers never send to a server, and Ephera removes them from the address bar as soon as it has read them.'],
       ['Passphrase in the link', 'Off by default. Tick the box under the link to include it, so that opening the link is all the other device has to do. Anyone who gets that link can then join and decrypt, so only do this over a channel you trust.'],
       ['Copy link and passphrase together', 'One block of text holding the room ID, the join key, the link and the passphrase. Paste it into Join a room on the other device.'],
       ['Show QR code', 'Draws the invite on this screen only; Hide QR code removes it again. The code includes the passphrase, so show it only to the person you are sending to.'],
-      ['Join a room', 'Accepts a pasted invite, a pasted link, or Ephera\'s JSON invite format. Paste reads the clipboard when the browser allows it. A wrong or out-of-date invite is refused with an explanation, and you can simply try again.'],
+      ['Join a room', 'Accepts a join code, a pasted invite, a pasted link, or Ephera\'s JSON invite format. Paste reads the clipboard when the browser allows it. A wrong or out-of-date invite is refused with an explanation, and you can simply try again.'],
       ['Scan QR code', 'Uses the camera to read the code on the other screen and joins as soon as it is recognised. Stop camera switches the camera off. QR from a picture reads a screenshot or a photo instead.'],
       ['Nearby devices', 'On the same network, devices with Ephera\'s first screen open see each other, under names made up for this visit. Tap one to ask it to connect; nothing happens until it accepts. Untick Visible to stay out of sight. Nearby devices connect without a passphrase, so check that the security code is the same on both screens.']
     ]
@@ -118,6 +121,7 @@ const manualChapters = [
       ['Download when finished', 'For browsers that cannot write into a folder, and for phones. The file is collected in the tab\'s memory and then offered as an ordinary download. Save again repeats the download; Remove frees the memory. Everything held is released when you leave the room.'],
       ['Size limit in download mode', 'Shown on the button and sized to the device. A file that does not fit is refused before it starts, and the sender is told why.'],
       ['Test only', 'Receives and verifies the files, then keeps nothing. Handy for checking that two devices can reach each other.'],
+      ['Ask me before each batch of files', 'Ticked at first. Each batch the other device sends shows its names, sizes and pictures here before anything of it is sent: Accept lets in exactly those files, Decline refuses them, and the sender is told. Untick it to take every batch once you have chosen how to receive.'],
       ['Stop', 'Every incoming row can be stopped. The sender is told and stops sending; a partial file is never reported as received.'],
       ['A slow device is fine', 'The receiver tells the sender how quickly it can take data, so a slow disk or a slow phone slows the transfer down instead of breaking it.']
     ]
@@ -131,9 +135,10 @@ const manualChapters = [
       ['Choose files', 'Selects one or many files. Each one is its own transfer, so one failing never pretends the rest failed too.'],
       ['Choose a folder', 'Selects every file inside a folder and keeps the folder layout. Browsers that cannot report the layout send the files flat instead.'],
       ['Drop zone', 'Drop files or folders onto it, or tap it to open the file picker. A new selection replaces the previous one.'],
-      ['When Send unlocks', 'Both devices are connected and run compatible versions, the passphrases match, the receiver has chosen how to receive, and at least one file is chosen. The line under Send names whatever is still missing.'],
+      ['When Send unlocks', 'Both devices are connected and run compatible versions, the passphrases match, and at least one file is chosen. The receiver can choose how to receive before or after you press Send. The line under Send names whatever is still missing.'],
       ['Sending priority', 'Under Advanced, from 1 to 10. When several files move at once, a higher value gets more turns. It does not make the connection itself faster.'],
       ['Cancel', 'Stops that file for good and tells the other device. A cancelled file does not continue; choose it again to send it from the first byte.'],
+      ['Waiting for the other device to accept', 'Shown on a batch until the other device answers. Cancel takes the offer back, and Declined means the other device refused it; either way nothing was sent. A dropped connection does not lose an offer: it is answered once the two devices are connected again.'],
       ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say Delivered.'],
       ['Messages', 'Type or paste text or a link under Send and press Send message, or Ctrl+Enter. It goes as soon as the devices are connected, even before the other one has chosen how to receive files, and is shown there with Copy, and Open link when it is a web address. A message is never saved.'],
       ['Paste', 'Pasting a screenshot, or files copied elsewhere, chooses them for sending as if they had been dropped.'],
@@ -192,6 +197,7 @@ const manualChapters = [
       ['Delivered', 'The receiver confirmed it has the complete file. The line under it says what the receiver did with it: saved it to its folder, or offered it as a download in its browser.'],
       ['Delivered in test mode', 'The receiver took the whole file and kept nothing. That is success for a test, not proof of a saved copy.'],
       ['Refused', 'The file was too large for the receiver\'s download mode. Nothing was kept. Ask them to switch to Save to a folder.'],
+      ['Declined', 'The other device declined the batch. Nothing was sent.'],
       ['Stopped or disconnected', 'A file that is stopped ends as a failure, with a message saying what happened. A dropped connection pauses its files instead, and they continue once the two devices are connected again. Nothing is left pretending to run.'],
       ['Retry', 'Connect again if needed, let the receiver choose how to receive, choose the file again, and send. Only a file cut off by a dropped connection continues by itself, while both tabs stay open; anything else starts again from the first byte.'],
       ['Closing the page', 'Ends the session and frees everything it held. If a transfer is still running, the browser asks you to confirm first.']
@@ -214,9 +220,11 @@ const manualChapters = [
 ];
 
 const fixes = [
-  ['Send is grey', 'Read the line under Send. Usually the other device has not chosen how to receive yet, the passphrases differ, or no file is chosen.'],
+  ['Send is grey', 'Read the line under Send. Usually the devices are not connected yet, the passphrases differ, or no file is chosen.'],
   ['"Save to a folder" is missing', 'This browser cannot write into folders. Choose Download when finished, or use Chrome or Edge on a computer for very large files.'],
   ['Could not join that room', 'Paste the whole invite exactly as it was sent, use the newest one if the join key was changed, and check that the room\'s creator still has their tab open.'],
+  ['No room has that code', 'Check the digits with the other device. A code works once, and only while its room waits, so ask for a new one if it was already used.'],
+  ['The join code did not match', 'The code typed was not the one shown, so nothing was sent and the room closed. Create a room again for a new code.'],
   ['The passphrases do not match', 'Both boxes must hold exactly the same text, every dash included. Press Show on both devices and compare.'],
   ['The camera does not start', 'Allow camera access when the browser asks, keep the whole code in view, or use QR from a picture or paste the invite instead.'],
   ['It never connects', 'Turn off any VPN and try a different network on one of the devices. The public site has a small relay for networks that block direct connections; when its monthly allowance is used up, such networks cannot connect until it renews.'],
@@ -228,6 +236,7 @@ const glossary = [
   ['Room', 'A temporary meeting place for two browsers.'],
   ['Room ID', 'The name of that temporary room.'],
   ['Join key', 'The secret ticket needed to enter the room.'],
+  ['Join code', 'A short row of digits that lets the other device in, once. The server sees only its first three.'],
   ['Signaling', 'The introduction service that helps two browsers find each other.'],
   ['P2P', 'Peer to peer: one browser talks directly to the other.'],
   ['STUN', 'A helper that lets browsers discover a direct route through routers.'],

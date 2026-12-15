@@ -84,6 +84,14 @@ class SessionManager {
         this.onRefuse = null;
 
         /**
+         * Optional callback invoked when an ABORT names no transfer in progress here: one
+         * that has already ended, or none at all. The transfer id is a view into the frame.
+         *
+         * (transferId: Uint8Array) => void
+         */
+        this.onStrayAbort = null;
+
+        /**
          * Optional callback invoked when a new session is created.
          * (Used by app.js / meaning.js)
          *
@@ -140,7 +148,7 @@ class SessionManager {
                 break;
 
             case MSG_ABORT:
-                this._handleAbort(hi, lo);
+                this._handleAbort(hi, lo, transferId);
                 break;
 
             case MSG_META:
@@ -192,6 +200,7 @@ class SessionManager {
         this._ended.clear();
         this.onSession = null;
         this.onRefuse = null;
+        this.onStrayAbort = null;
     }
 
     /* ---------- Internal Handlers ---------- */
@@ -291,9 +300,17 @@ class SessionManager {
         this._deleteSession(hi, lo);
     }
 
-    _handleAbort(hi, lo) {
+    _handleAbort(hi, lo, transferId) {
         const session = this._getSession(hi, lo);
-        if (!session) return;
+        if (!session) {
+            // Stage 33: the sender withdrawing an offer that has already arrived in full.
+            if (this.onStrayAbort) {
+                try {
+                    this.onStrayAbort(transferId);
+                } catch {}
+            }
+            return;
+        }
 
         session.handleAbort('aborted by sender');
 
