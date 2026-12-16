@@ -21,6 +21,8 @@ See `ZERO_MEMORY_MANIFESTO.md` for the non-negotiable constraints, and `docs/ARC
 3. **Device B** chooses how to receive: **Save to a folder**, **Download when finished**, or **Test only**.
 4. **Device A** chooses files and presses **Send**. B sees their names, sizes and pictures first, and accepts or declines the batch (or unticks **Ask me before each batch of files**). Each file shows as *delivered* once B confirms it has all of it.
 
+**Several devices at once.** Once a device is connected, **Add a device** (above **Send**) shows the invite and a new code for one more, up to eight. Files and messages go to the devices ticked in the list, each one accepts or declines its own batch and can send back, and **Remove** takes a device out of the room. Guests connect only to the device that made the room, never to each other; each connection has its own security code.
+
 On the same Wi-Fi, devices with Ephera open find each other under **Nearby devices**: tap one, the other accepts, and they are connected without a link; both screens show the same security code. Text and links go as messages, a pasted screenshot is sent as a file, pictures show thumbnails, and the line at the top gives the speed and the time left.
 
 Ephera can also be installed as an app (Chrome or Edge on a computer, Chrome on Android, Safari's Add to Home Screen or Add to Dock): it opens in a window of its own, on the dashboard, and is otherwise the website. Nothing is stored on the device. `npm run build:app-images` redraws its icons and the screenshots that `client/manifest.webmanifest` names.

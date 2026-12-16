@@ -1344,6 +1344,23 @@ details[open] > summary::before {
   overflow-wrap: anywhere;
 }
 
+/* Stage 34: which device a row is with, once there is more than one. */
+.transfer-device {
+  display: none;
+  flex: none;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-soft);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.multi-device .transfer-device {
+  display: inline-block;
+}
+
 .transfer-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1897,4 +1914,89 @@ details[open] > summary::before {
 .noscript span {
   max-width: 44ch;
   color: var(--text-soft);
+}
+
+/* Stage 34: the devices a session is with and, on a host with several, which of them a
+   send goes to. */
+.devices {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.devices-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.device-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--tap);
+  padding: 8px 6px 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--inset);
+}
+
+.device-pick {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.device-pick input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.device-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.device-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.device-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+
+.device-remove {
+  flex: none;
+}
+
+.device[data-tone="ok"] .device-status {
+  color: var(--ok);
+}
+
+.device-code b {
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-weight: 400;
+  letter-spacing: 0.04em;
 }

@@ -33,6 +33,7 @@
   - Pass Stage 31 install regressions (`server/test/static.test.js` app manifest; the layout gate's install checks: the manifest and every picture it names at its size, Chrome's own installability verdict in an ordinary profile, no service worker, and the "Install app" buttons of the landing page and the dashboard at each width, after a press, after an install and with a room open; the manifest link in the page-head check)
   - Pass Stage 32 regressions (`client/test/tally.test.js` speed and time left; `client/test/metadata.test.js` the message marker; `client/test/nearby.test.js`; the signaling suite's nearby tests and the visitor's address behind Cloudflare; WebRTC `overall-progress`, `text-message` with the security code, `forged-message`, `previews` and `nearby`)
   - Pass Stage 33 regressions (`client/test/offer.test.js`, `liveness.test.js`, `transport.start-over.test.js`, `cpace.test.js` with the draft's test vectors, `join-code.test.js` with a relay in the middle; the signaling suite's join code tests; WebRTC `offers`, `forged-offer`, `offer-reconnect`, `vanished`, `refused-description`, `join-code` and `join-code-mismatch`; the layout gate's offer on a phone; the cross-browser pairings by code)
+  - Pass Stage 34 regressions (the signaling suite's seat, removal, host key and session marker tests and the fuzzer's seat, removal and addressed-signal messages; WebRTC `several-devices`: four devices by invite and by code, a wrong code from one, sending to all and to the ticked ones, a decline, a reply, a leave and a removal; every single-guest scenario unchanged)
   - Pass the zero-memory scan: `npm run scan`
   - Pass WebRTC E2E: `npm run e2e`
   - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
@@ -112,5 +113,6 @@ NOTE:
 - Logical version name (Stage 31): v0.31.0-installable-frozen
 - Logical version name (Stage 32): v0.32.0-nearby-frozen
 - Logical version name (Stage 33): v0.33.0-offers-and-codes-frozen
+- Logical version name (Stage 34): v0.34.0-several-devices-frozen
 - This is a conceptual freeze marker, not a git tag yet
 - Git tagging will occur only when the full app is production-ready

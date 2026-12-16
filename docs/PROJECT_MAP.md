@@ -149,6 +149,12 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     when a room is created and the second when someone scans (`loadVendorScript`).
 - `client/app.js`
   - Wiring between the engine, signaling and the page:
+    - Stage 34: `createPeerLink()` holds one connection to one other device: its transport,
+      checks, transfers, offers and what continues them after a drop. A guest has one; the
+      device that made the room has one in `links` per device, routed by `from` and `peerId`
+      (`linkOfPeer()`, `linkForArrival()`), and ends one with `endLink()`. Seats, the device
+      list, the Send gate across ticked devices: `requestSeats()`, `renderDevices()`,
+      `getPageSendGate()`
     - `getGuide()` / `renderExperience()`: the single "what to do next" line, the four steps, and
       which cards are on screen
     - `showNotice()`: plain-language explanation whenever a session ends or a join fails
@@ -310,6 +316,7 @@ All tests here run against the real engine stack using loopback transports (fast
     - Mints ephemeral per-connection `peerId` and tracks in-room owner identity (`ownerPeerId`)
     - Enforces owner-only room controls (`rotate-room-join-key`, `close-room`) with deterministic owner transfer on owner leave
     - Stage 33: `room-code` (a room number for a waiting room's join code, owner only) and `join-code` (enter a room by its number, ten room operations' worth)
+    - Stage 34: `room-seats` and `remove-peer` (owner only), signals between the owner and one guest (`to`, `from`), a `hostKey` that keeps a room for its owner, and a guest's `sid` passed on to the owner
     - Enforces per-IP owner-op abuse throttle (`MAX_OWNER_OPS_PER_IP_PER_WINDOW`, `OWNER_OPS_WINDOW_MS`, `OWNER_OPS_COOLDOWN_MS`)
     - Enforces per-socket message-rate caps (`MAX_MESSAGES_PER_WINDOW`, `MESSAGE_RATE_WINDOW_MS`)
     - Optional proxy-aware IP attribution via `TRUST_PROXY=N` (Nth entry from the right of `X-Forwarded-For`)
@@ -324,7 +331,8 @@ All tests here run against the real engine stack using loopback transports (fast
     - Room destroyed when empty
     - Stage 33: room numbers for join codes (`assignNameplate`, `claimNameplate`), one per
       waiting room, gone when used, when anyone enters the room, or when it ends
-    - Active rooms (2 peers) are not killed by an absolute timer
+    - Active rooms (2 peers, or the seats their owner added) are not killed by an absolute timer
+    - Stage 34: `seats` and `hostKey` on a room; a room with a host key waits for its owner
 - `server/index.js`
   - CLI entrypoint for signaling-only server (intentionally silent).
 - `server/serve.js`

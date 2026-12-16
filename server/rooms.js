@@ -62,10 +62,17 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
     const ownerPeerId = (options && typeof options.ownerPeerId === 'string' && options.ownerPeerId)
       ? options.ownerPeerId
       : null;
+    // Stage 34: a secret only the device that made the room holds. With it, a host that has
+    // added seats stays the owner when it drops out, and is the owner again when it comes back.
+    const hostKey = (options && typeof options.hostKey === 'string' && options.hostKey) ? options.hostKey : null;
     const room = {
       id: roomId,
       joinKey,
       ownerPeerId,
+      hostKey,
+      // How many devices the owner lets in, itself included (Stage 34); null: the server's
+      // default.
+      seats: null,
       peers: new Set(),
       peerIds: new Map(),
       waitingTimer: null,
@@ -81,8 +88,6 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
     const room = rooms.get(roomId);
     if (!room) return null;
 
-    // Whoever enters the room, by code or by invite, uses up its number.
-    releaseNameplate(room);
     room.peers.add(socket);
     if (typeof peerId === 'string' && peerId) {
       room.peerIds.set(socket, peerId);
@@ -113,7 +118,11 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
     room.peerIds.delete(socket);
 
     let ownerChanged = false;
-    if (leftPeerId && room.ownerPeerId === leftPeerId && room.peers.size > 0) {
+    if (leftPeerId && room.ownerPeerId === leftPeerId && room.hostKey && room.seats > 2) {
+      // A host with several devices dropped out: the room waits for it instead of passing to
+      // a guest, which must never connect to the other guests. A room of two passes as before.
+      room.ownerPeerId = null;
+    } else if (leftPeerId && room.ownerPeerId === leftPeerId && room.peers.size > 0) {
       const nextOwnerSocket = room.peers.values().next().value || null;
       const nextOwnerPeerId = nextOwnerSocket ? (room.peerIds.get(nextOwnerSocket) || null) : null;
       room.ownerPeerId = nextOwnerPeerId;
@@ -190,6 +199,11 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
     return null;
   }
 
+  function releaseRoomNameplate(roomId) {
+    const room = rooms.get(roomId);
+    if (room) releaseNameplate(room);
+  }
+
   // A number works once: it is gone as soon as anyone uses it, right or wrong.
   function claimNameplate(nameplate) {
     const room = nameplates.get(nameplate);
@@ -230,6 +244,7 @@ function createRoomStore({ waitingTtlMs = DEFAULT_WAITING_TTL_MS } = {}) {
     getPeers,
     assignNameplate,
     claimNameplate,
+    releaseRoomNameplate,
     countRooms,
     destroyAll,
   };

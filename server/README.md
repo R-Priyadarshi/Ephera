@@ -41,14 +41,16 @@ It relays connection metadata between peers so they can establish direct peer-to
 
 | Action | Description |
 |--------|-------------|
-| `create-room` | Creates an ephemeral room in memory, mints `peerId`, returns `roomJoinKey` and owner role |
-| `join-room` | Adds a peer only when `roomJoinKey` matches; returns ephemeral `peerId` + owner state |
-| `signal` | Relays opaque signaling data to peers |
+| `create-room` | Creates an ephemeral room in memory, mints `peerId`, returns `roomJoinKey` and owner role. An optional `hostKey` keeps the room for its owner across a reconnect |
+| `join-room` | Adds a peer only when `roomJoinKey` matches; returns ephemeral `peerId` + owner state. With the room's `hostKey`, the owner that dropped out is the owner again; a guest may name its session with `sid`, which only the owner hears |
+| `signal` | Relays opaque signaling data between the owner and a guest, never between guests: the owner names the guest with `to`, a guest's goes to the owner, and each arrives with `from` |
 | `leave-room` | Removes peer and destroys room if empty |
 | `rotate-room-join-key` | Owner-only: rotates room admission key in RAM and notifies current peers |
 | `close-room` | Owner-only: closes room membership (without persistence) and notifies current peers |
 | `room-code` | Owner-only, while the room waits: gives it a new random number for a join code and frees the previous one |
 | `join-code` | Joins the waiting room that holds that number, which is then used up; only the number reaches the server |
+| `room-seats` | Owner-only: how many devices the room holds, the owner included (2 to 9, never fewer than are in it). One more lets another device in; its invite and a code work until the seat is taken or taken back |
+| `remove-peer` | Owner-only: a guest's seat goes, and the guest with it if it is still in the room (it is told `room-removed`) |
 
 ---
 
@@ -69,7 +71,7 @@ two dev runners):
 
 ## Hardening Defaults
 
-- Max 2 peers per room
+- 2 devices per room, unless its owner adds seats (`room-seats`), up to 9 (`maxSeatsPerRoom`)
 - WebSocket `maxPayload` cap (default 256KB)
 - Optional Origin allowlist via `ALLOWED_ORIGINS` (comma-separated) or `*` to allow all
 - Ping/pong keepalive to clean up half-open sockets (no telemetry)
@@ -86,7 +88,7 @@ two dev runners):
   - `MAX_ROOM_OPS_PER_IP_PER_WINDOW` (default 120)
   - `ROOM_OPS_WINDOW_MS` (default 60000)
   - `ROOM_OPS_COOLDOWN_MS` (default 30000)
-- Per-IP owner operation throttle (`room-code`/`rotate-room-join-key`/`close-room`):
+- Per-IP owner operation throttle (`room-code`/`room-seats`/`remove-peer`/`rotate-room-join-key`/`close-room`):
   - `MAX_OWNER_OPS_PER_IP_PER_WINDOW` (default 120)
   - `OWNER_OPS_WINDOW_MS` (default 60000)
   - `OWNER_OPS_COOLDOWN_MS` (default 30000)
@@ -102,8 +104,11 @@ two dev runners):
   - Owner-only controls:
     - `rotate-room-join-key` (non-owner -> `Owner privileges required`)
     - `close-room` (non-owner -> `Owner privileges required`)
-    - `room-code` (non-owner -> `Owner privileges required`)
-  - Owner departure transfers ownership to a remaining peer deterministically (if any)
+    - `room-code`, `room-seats`, `remove-peer` (non-owner -> `Owner privileges required`)
+  - Owner departure transfers ownership to a remaining peer deterministically (if any), unless the
+    room was created with a `hostKey`: then it waits for its owner, a seat is kept for it, and its
+    return with the key makes it the owner again and tells it which guests are there
+  - A guest's arrival and departure are told to the owner only; guests never hear of each other
 - Client join-link secret hygiene:
   - Join links carry `roomJoinKey` (and optional passphrase) in URL fragment (`#...`), not query params
   - URL fragments are not sent to HTTP/WebSocket servers, reducing accidental secret exposure in access logs

@@ -648,27 +648,57 @@ const receiveChipEl = document.getElementById('receive-chip');
 const receiveCopyEl = document.getElementById('receive-copy');
 const sendChipEl = document.getElementById('send-chip');
 const askEachBatchInput = document.getElementById('ask-each-batch');
+const devicesEl = document.getElementById('devices');
+const devicesLabelEl = document.getElementById('devices-label');
+const deviceListEl = document.getElementById('device-list');
+const addDeviceBtn = document.getElementById('add-device');
+const withdrawSeatBtn = document.getElementById('withdraw-seat');
+const inviteEyebrowEl = document.getElementById('invite-eyebrow');
+const sendEyebrowEl = document.getElementById('send-eyebrow');
 
 /* ---------- State ---------- */
 
 let ws = null;
-let transport = null;
-let receiver = null;
-let sessionManager = null;
-let transportOpen = false;
-let peerReady = false;
-// Stage 33: the other device has said where it stands (its session, its crypto mode and
-// whether it has chosen where files go). Nothing is sent to it before.
-let peerStateKnown = false;
-let peerCapabilities = null;
-let capabilitiesCompatible = false;
-let compatibilityReason = 'Protocol negotiation pending';
-let peerCryptoMode = 'none'; // 'none' | 'passphrase'
-let peerMeaning = null;
+
+// Stage 34: the device that made a room can let more devices in, one seat at a time, and
+// holds a connection (createPeerLink below) to each; a guest has one, to the host.
+const DEFAULT_ROOM_SEATS = 2;
+const MAX_ROOM_SEATS = 9;
+const DEVICE_NAME_MAX = 40;
+
+// This device as the others list it: its kind and browser, from the user agent. Nothing in
+// it tells one person's phone from another's.
+const LOCAL_DEVICE_NAME = (() => {
+  const ua = String(navigator.userAgent || '');
+  let kind = 'Computer';
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) kind = 'iPad';
+  else if (/iPhone|iPod/.test(ua)) kind = 'iPhone';
+  else if (/Android/.test(ua)) kind = /Mobile/.test(ua) ? 'Android phone' : 'Android tablet';
+  else if (/CrOS/.test(ua)) kind = 'Chromebook';
+  else if (/Windows/.test(ua)) kind = 'Windows PC';
+  else if (/Macintosh/.test(ua)) kind = 'Mac';
+  else if (/Linux/.test(ua)) kind = 'Linux PC';
+  let browser = '';
+  if (/Edg(?:A|iOS)?\//.test(ua)) browser = 'Edge';
+  else if (/OPR\//.test(ua)) browser = 'Opera';
+  else if (/SamsungBrowser\//.test(ua)) browser = 'Samsung Internet';
+  else if (/Firefox\/|FxiOS\//.test(ua)) browser = 'Firefox';
+  else if (/Chrome\/|CriOS\//.test(ua)) browser = 'Chrome';
+  else if (/Safari\//.test(ua)) browser = 'Safari';
+  return browser ? `${kind} · ${browser}` : kind;
+})();
+
+// The connection to the other device, replaced, not reset, when a session ends. A host with
+// several devices has one in `links` for each, and `link` is the one the page shows: the
+// first, or one that is connected while the first is not.
+let link = createPeerLink();
+let links = [link];
+// Devices the room holds, this one included, as this device last asked for or was told.
+let roomSeats = DEFAULT_ROOM_SEATS;
+// The secret that keeps the device that made the room its owner across a reconnect.
+let hostKey = null;
 let localReady = false;
 let isInitiator = false;
-let restartInFlight = false;
-let restartTimer = null;
 let receiveDirHandle = null; // FileSystemDirectoryHandle (optional)
 // What happens to bytes received while "ready": 'folder' streams to disk,
 // 'download' collects in bounded memory and hands the browser a download,
@@ -676,7 +706,6 @@ let receiveDirHandle = null; // FileSystemDirectoryHandle (optional)
 let receiveSinkMode = 'discard';
 // Stage 33: ask before each batch of files is sent here (the Receive box's checkbox).
 let askEachBatch = !IS_E2E || E2E_ASK_EACH_BATCH;
-let pendingIce = [];
 
 // Download mode (Stage 23): one byte budget for everything held in memory.
 // The test-only override can make the budget smaller, never larger: it comes from the
@@ -687,44 +716,23 @@ const downloadBudget = new DownloadBudget(
 );
 const heldDownloads = new Set(); // { release(), url }
 
-// The peer proved (by sending a handshake frame) that it uses a passphrase,
-// even if its crypto mode has not been announced over signaling yet.
-let peerHandshakeSeen = false;
-
-// Stage 33 join codes (see "Join codes" below). The code this device shows, as
-// { code, claimed }: claimed once a device has come into the room with it.
+// Stage 33 join codes (see "Join codes" below). The code this device shows, as { code },
+// until a device comes into the room with it; that device's connection then holds it.
 let hostJoinCode = null;
 // The code typed on this device, until it is checked.
 let typedJoinCode = null;
-// This connection's check of the code.
-let codeExchange = null;
 // Whether this browser can check codes at all (X25519 in WebCrypto); null until known.
 let joinCodesUsable = null;
-
-// Guidance timers: purely presentational, RAM only, cleared on cleanup.
-let connectSlow = false;
-let connectSlowTimer = null;
-let cryptoCheckSlow = false;
-let cryptoCheckTimer = null;
 let sessionFinishedTransfers = 0;
 let liveTransferCount = 0;
 let securityPromptShown = false;
 // The encryption card folds to one line once both devices are verified; true while the
 // person has opened it again.
 let securityExpanded = false;
-// How the two devices reach each other: 'direct', 'relay' (through a TURN server) or ''
-// while it is not known. Read from the connection's own statistics (client/route.js).
-let connectionRoute = '';
-let routeProbeTimer = null;
-let routeProbeToken = 0;
 
 let iceServersOverride = null;
 let runtimeIceServers = null;
 let iceRelayOnly = false;
-
-let passphraseVerified = false;
-let handshakeLastSentAt = 0;
-let handshakeSending = false;
 
 let diagnosticsEnabled = false;
 let diagnosticsTimer = null;
@@ -739,11 +747,8 @@ let signalingReconnectNotBefore = 0;
 // Bumped by cleanup(). Asynchronous work that began in an earlier session compares it
 // and stands down instead of acting on the session that replaced it.
 let sessionEpoch = 0;
-// Bumped whenever the peer link is built or torn down, for work tied to one transport.
-let linkEpoch = 0;
 // True from the press on Create/Join until that attempt has succeeded or failed.
 let roomEntryInFlight = false;
-let connectDeadlineTimer = null;
 let activeRoomJoinKey = null;
 let localPeerId = null;
 let roomOwnerPeerId = null;
@@ -755,46 +760,15 @@ let inviteQrRequest = 0;
 let qrCameraStream = null;
 let qrScanTimer = null;
 let qrScanInFlight = false;
-
-// Allow multiple concurrent outbound transfers (Stage 3/4 engine supports this).
-const activeSenders = new Set();
 let pendingOutboundEntries = [];
 let pendingOutboundSource = 'none'; // 'none' | 'files' | 'folder'
 let sendDropzoneDragDepth = 0;
-
-// Track outbound transfers by transferId so we can:
-// - abort sending if the receiver requests it (peer ABORT)
-// - mark "delivered" when the receiver sends a receipt META
-const outboundTransfers = new Map(); // Map<string(hexId), { row, sender, receiptTimer, delivered }>
-// Stage 33 (client/offer.js): batches offered and not answered yet, both ways; which
-// transfer carried each offer here, so a withdrawal finds it; the files let in, so one cut
-// off can continue; and the last few ABORTs that named no transfer here.
-const outboundOffers = new Map(); // offer id → { entries, row, sender, ... }
-const inboundOffers = new Map(); // offer id → { state, offer, admission, row, reply, ... }
-const inboundOfferByTransfer = new Map(); // transfer id (hex) → offer id
-const admittedFiles = new Map(); // file id → { offerId, name, size }
-const strayAborts = [];
-let offerReaskTimer = null;
-let legacyRefusalNoticeShown = false;
-
-// Stage 26: transfers cut off by a dropped connection (client/resume.js). All of it
-// lives in this tab's memory and is let go of after RESUME_HOLD_MS or by cleanup().
-const outboundResumables = new Map(); // fileId -> what is needed to continue sending
-const inboundPartials = new Map(); // fileId -> the half-received file, still open
-const inboundCompleted = new Map(); // fileId -> { totalBytes, sink, expiresAt }
-let linkRecoveryActive = false;
-// Set when the other device announced it is leaving; reset by cleanup().
-let peerLeftDeliberately = false;
 // A random marker each page makes for a session and sends with its "ready" message. A
 // transfer is only ever continued to the device that showed the same marker before the
 // drop: somebody else who joins the room in the meantime is sent nothing that was not sent
 // to them on purpose. It travels through the signaling server, so it is no defence against
 // that server; it tells two devices apart, it does not authenticate them.
 let localSessionToken = createFileId();
-let peerSessionToken = '';
-let linkRecoveryTimer = null;
-let recoveryOfferTimer = null;
-let resumeScheduled = false;
 
 // Keep the screen on while a transfer runs or waits to resume (client/wake-lock.js).
 const transferWakeLock = new TransferWakeLock({
@@ -822,7 +796,7 @@ let inboundRunGraceTimer = null;
 let inboundRunGraceOver = false;
 
 function syncTransferWakeLock() {
-  const busy = hasLiveTransfers() || outboundResumables.size > 0 || inboundPartials.size > 0;
+  const busy = hasLiveTransfers() || links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0);
   transferWakeLock.setActive(busy);
   if (E2E_STATE) {
     E2E_STATE.wakeLockWanted = busy;
@@ -838,7 +812,6 @@ const ACTIVITY_LIMIT = 240;
 const activityEntries = [];
 let activitySeq = 0;
 let lastStatusText = '';
-let lastIceState = null;
 const TRANSFER_LEDGER_LIMIT = 40;
 const transferLedgerEntries = [];
 let transferLedgerSeq = 0;
@@ -1396,7 +1369,7 @@ function clearInboundRunGrace() {
 // The receiving side cannot see what the sender still has queued. It goes by what the
 // sender stated, and gives up on files that do not start.
 function isInboundRunSettled(snap) {
-  const state = inboundRunState(snap, { linkDown: linkRecoveryActive });
+  const state = inboundRunState(snap, { linkDown: allLinksDown() });
   if (state === 'over') return true;
   if (state === 'running') {
     clearInboundRunGrace();
@@ -1455,7 +1428,7 @@ function renderOverallProgress() {
   const outSnap = outboundTally.snapshot();
   const inSnap = inboundTally.snapshot();
   // Bytes that waited out a dropped link would read as a burst of speed once it is back.
-  if (linkRecoveryActive) {
+  if (allLinksDown()) {
     outboundRate.reset();
     inboundRate.reset();
   } else {
@@ -1466,14 +1439,14 @@ function renderOverallProgress() {
   const outView = describeRun(outSnap, {
     direction: 'out',
     settled: outSnap.open === 0,
-    linkDown: linkRecoveryActive,
+    linkDown: allLinksDown(),
     rate: outboundRate.rate(),
     formatBytes,
   });
   const inView = describeRun(inSnap, {
     direction: 'in',
     settled: isInboundRunSettled(inSnap),
-    linkDown: linkRecoveryActive,
+    linkDown: allLinksDown(),
     rate: inboundRate.rate(),
     formatBytes,
   });
@@ -2401,22 +2374,22 @@ async function collectDiagnosticsSnapshot(forTransport) {
     v: 1,
     ts: new Date().toISOString(),
     app: {
-      transportOpen: !!transportOpen,
-      peerReady: !!peerReady,
+      transportOpen: !!link.transportOpen,
+      peerReady: !!link.peerReady,
       isSecureContext: !!window.isSecureContext,
       hasDirectoryPicker: typeof window.showDirectoryPicker === 'function',
       localCryptoMode: getLocalCryptoMode(),
-      peerCryptoMode,
+      peerCryptoMode: link.peerCryptoMode,
       localProtocolVersion: LOCAL_CAPABILITIES.protocolVersion,
       localMinProtocolVersion: LOCAL_CAPABILITIES.minSupported,
-      peerProtocolVersion: peerCapabilities ? peerCapabilities.protocolVersion : null,
-      peerMinProtocolVersion: peerCapabilities ? peerCapabilities.minSupported : null,
-      capabilitiesCompatible: !!capabilitiesCompatible,
-      compatibilityReason,
+      peerProtocolVersion: link.peerCapabilities ? link.peerCapabilities.protocolVersion : null,
+      peerMinProtocolVersion: link.peerCapabilities ? link.peerCapabilities.minSupported : null,
+      capabilitiesCompatible: !!link.capabilitiesCompatible,
+      compatibilityReason: link.compatibilityReason,
       iceRelayOnly: !!iceRelayOnly,
       iceServersCount: Array.isArray(getIceServers()) ? getIceServers().length : 0,
       turnRelayConfigured: hasTurnIceServer(getIceServers()),
-      route: connectionRoute || 'unknown',
+      route: link.connectionRoute || 'unknown',
     },
   };
 
@@ -2513,11 +2486,11 @@ async function updateDiagnosticsNow() {
   if (diagnosticsInFlight) return;
   diagnosticsInFlight = true;
 
-  const t = transport;
+  const t = link.transport;
   try {
     const snap = await collectDiagnosticsSnapshot(t);
     // Avoid rendering stats from a stale transport after reconnect.
-    if (t !== transport) return;
+    if (t !== link.transport) return;
     const text = JSON.stringify(snap, null, 2);
     setDiagnosticsText(text);
   } catch {
@@ -2556,33 +2529,9 @@ function getLocalCryptoMode() {
   return getLocalPassphrase() ? 'passphrase' : 'none';
 }
 
-function getAdvertisedReadyValue() {
-  return !!localReady && !!capabilitiesCompatible;
-}
-
-function sendReadySignal() {
-  sendApp('ready', { value: getAdvertisedReadyValue(), cryptoMode: getLocalCryptoMode(), sid: localSessionToken });
-}
-
-function evaluateCapabilitiesCompatibilityState() {
-  const result = evaluateCapabilityCompatibility(LOCAL_CAPABILITIES, peerCapabilities);
-  capabilitiesCompatible = !!result.ok;
-  compatibilityReason = result && typeof result.reason === 'string'
-    ? result.reason
-    : 'Protocol negotiation pending';
-
-  if (E2E_STATE) {
-    E2E_STATE.capabilitiesCompatible = capabilitiesCompatible;
-    E2E_STATE.compatibilityReason = compatibilityReason;
-    E2E_STATE.peerProtocolVersion = peerCapabilities ? peerCapabilities.protocolVersion : null;
-  }
-
-  return result;
-}
-
-function sendLocalCapabilities(reason = '') {
+function sendLocalCapabilities(reason = '', to = null) {
   try {
-    sendApp('capabilities', LOCAL_CAPABILITIES);
+    sendApp('capabilities', LOCAL_CAPABILITIES, to);
     if (reason) {
       addActivity('conn', `Sent capabilities (${reason}) v${LOCAL_CAPABILITIES.protocolVersion}`);
     } else {
@@ -2591,58 +2540,6 @@ function sendLocalCapabilities(reason = '') {
   } catch {
     // Signaling may be down; caller handles reconnect path.
   }
-}
-
-// `ignoreFiles`: is the link ready for transfers at all, whether or not files are chosen
-// (used to continue interrupted transfers).
-function getSendGateState({ ignoreFiles = false, text = false } = {}) {
-  const localMode = getLocalCryptoMode();
-  const modeOk = peerCryptoMode === localMode;
-  const passOk = localMode !== 'passphrase' || passphraseVerified;
-  const fileCount = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
-
-  if (!transportOpen) {
-    return { enabled: false, reason: 'Waiting for the other device to connect', localMode, modeOk, passOk, fileCount };
-  }
-  if (!peerCapabilities) {
-    const pendingReason = compatibilityReason && compatibilityReason !== 'Protocol negotiation pending'
-      ? compatibilityReason
-      : 'Checking that both devices run compatible versions';
-    return { enabled: false, reason: pendingReason, localMode, modeOk, passOk, fileCount };
-  }
-  if (!capabilitiesCompatible) {
-    return { enabled: false, reason: compatibilityReason || 'Protocol incompatible with peer', localMode, modeOk, passOk, fileCount };
-  }
-  if (heldJoinCode()) {
-    return { enabled: false, reason: 'Checking the join code', localMode, modeOk, passOk, fileCount };
-  }
-  if (localMode === 'none' && peerUsesPassphrase()) {
-    return { enabled: false, reason: 'Enter the passphrase used by the other device', localMode, modeOk, passOk, fileCount };
-  }
-  if (!peerAcceptsFiles() && !text) {
-    return { enabled: false, reason: 'Waiting for the other device to choose what to do with incoming files', localMode, modeOk, passOk, fileCount };
-  }
-  if (!modeOk) {
-    const reason = localMode === 'passphrase'
-      ? 'The other device has not entered the passphrase yet'
-      : 'Enter the passphrase used by the other device';
-    return { enabled: false, reason, localMode, modeOk, passOk, fileCount };
-  }
-  if (!passOk) {
-    return { enabled: false, reason: 'Checking that both devices have the same passphrase', localMode, modeOk, passOk, fileCount };
-  }
-  if (text) {
-    if (!peerSupportsText()) {
-      return { enabled: false, reason: 'The other device runs an older Ephera: reload it there to send messages', localMode, modeOk, passOk, fileCount };
-    }
-    return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
-  }
-  if (!ignoreFiles && fileCount < 1) {
-    // Nothing is in the way: there is simply nothing chosen yet.
-    return { enabled: false, idle: true, reason: 'Choose at least one file to send', localMode, modeOk, passOk, fileCount };
-  }
-
-  return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
 }
 
 function setSendGateReason(gate) {
@@ -2772,17 +2669,17 @@ function renderPreflight() {
  */
 function renderFlowGuide(gate) {
   if (!E2E_STATE) return;
-  const g = gate || getSendGateState();
+  const g = gate || getPageSendGate();
 
   const stepDone = [
     !!activeRoomId,
-    !!activeRoomId && !!transportOpen,
-    !!activeRoomId && !!transportOpen && peerAcceptsFiles(),
+    !!activeRoomId && !!link.transportOpen,
+    !!activeRoomId && !!link.transportOpen && link.peerAcceptsFiles(),
     !!activeRoomId
-      && !!transportOpen
-      && peerAcceptsFiles()
-      && !!peerCapabilities
-      && !!capabilitiesCompatible
+      && !!link.transportOpen
+      && link.peerAcceptsFiles()
+      && !!link.peerCapabilities
+      && !!link.capabilitiesCompatible
       && !!(g && g.modeOk)
       && !!(g && g.passOk),
     !!(g && g.enabled),
@@ -2798,22 +2695,22 @@ function renderFlowGuide(gate) {
 
 function renderQuickSummary(gate) {
   if (!E2E_STATE) return;
-  const g = gate || getSendGateState();
+  const g = gate || getPageSendGate();
 
   let text = 'Create or join a room to start.';
-  if (activeRoomId && !transportOpen) {
+  if (activeRoomId && !link.transportOpen) {
     text = 'Waiting for P2P connection.';
-  } else if (activeRoomId && transportOpen && !peerAcceptsFiles()) {
+  } else if (activeRoomId && link.transportOpen && !link.peerAcceptsFiles()) {
     text = 'Waiting for peer ready signal.';
-  } else if (activeRoomId && transportOpen && (!peerCapabilities || !capabilitiesCompatible)) {
-    text = compatibilityReason && compatibilityReason !== 'Protocol negotiation pending'
-      ? compatibilityReason
+  } else if (activeRoomId && link.transportOpen && (!link.peerCapabilities || !link.capabilitiesCompatible)) {
+    text = link.compatibilityReason && link.compatibilityReason !== 'Protocol negotiation pending'
+      ? link.compatibilityReason
       : 'Waiting for protocol negotiation.';
-  } else if (activeRoomId && transportOpen && g && !g.modeOk) {
+  } else if (activeRoomId && link.transportOpen && g && !g.modeOk) {
     text = g.reason || 'Crypto mode mismatch.';
-  } else if (activeRoomId && transportOpen && g && !g.passOk) {
+  } else if (activeRoomId && link.transportOpen && g && !g.passOk) {
     text = g.reason || 'Verifying passphrase.';
-  } else if (activeRoomId && transportOpen && g && g.fileCount < 1) {
+  } else if (activeRoomId && link.transportOpen && g && g.fileCount < 1) {
     text = 'Choose files or a folder to enable Send.';
   } else if (g && g.enabled) {
     text = 'Ready to send.';
@@ -2824,7 +2721,7 @@ function renderQuickSummary(gate) {
 }
 
 function renderTransferBay(gate) {
-  const g = gate || getSendGateState();
+  const g = gate || getPageSendGate();
   const folderUploadCapable = detectSenderFolderUploadCapable();
 
   renderSendDropzone(g);
@@ -2838,7 +2735,7 @@ function renderLaunchpad() {
   const signalingOpen = !!(ws && ws.readyState === WebSocket.OPEN);
   const signalingBusy = !!(ws && ws.readyState === WebSocket.CONNECTING);
 
-  const inSession = !!(activeRoomId || transportOpen || signalingOpen || signalingBusy);
+  const inSession = !!(activeRoomId || link.transportOpen || signalingOpen || signalingBusy);
   if (launchpadHostBtn) launchpadHostBtn.disabled = inSession || !!createRoomBtn.disabled;
   if (launchpadJoinBtn) launchpadJoinBtn.disabled = inSession || !!joinRoomBtn.disabled;
   if (applyInvitePackageBtn) applyInvitePackageBtn.disabled = inSession;
@@ -2870,24 +2767,24 @@ function getLocalOnboardingRole() {
 }
 
 function renderRoleOnboardingHint(gate) {
-  const g = gate || getSendGateState();
+  const g = gate || getPageSendGate();
   const role = getLocalOnboardingRole();
 
   let text = 'Role hint: create a room to become owner, or join as peer.';
-  if (role === 'owner' && !transportOpen) {
+  if (role === 'owner' && !link.transportOpen) {
     text = 'Owner hint: share the join link/key and wait for peer connection.';
-  } else if (role === 'peer' && !transportOpen) {
+  } else if (role === 'peer' && !link.transportOpen) {
     text = 'Peer hint: joined room, waiting for owner offer.';
-  } else if (role === 'owner' && transportOpen && !peerAcceptsFiles()) {
+  } else if (role === 'owner' && link.transportOpen && !link.peerAcceptsFiles()) {
     text = 'Owner hint: ask peer to click Ready (Discard) or Pick Receive Folder.';
-  } else if (role === 'peer' && transportOpen && !peerAcceptsFiles()) {
+  } else if (role === 'peer' && link.transportOpen && !link.peerAcceptsFiles()) {
     text = 'Peer hint: set your receive mode, then wait for owner send.';
-  } else if ((role === 'owner' || role === 'peer') && transportOpen && (!peerCapabilities || !capabilitiesCompatible)) {
+  } else if ((role === 'owner' || role === 'peer') && link.transportOpen && (!link.peerCapabilities || !link.capabilitiesCompatible)) {
     const base = role === 'owner'
       ? 'Owner hint: protocol/crypto gate must pass before sending.'
       : 'Peer hint: protocol/crypto verification in progress.';
-    text = compatibilityReason && compatibilityReason !== 'Protocol negotiation pending'
-      ? `${base} ${compatibilityReason}`
+    text = link.compatibilityReason && link.compatibilityReason !== 'Protocol negotiation pending'
+      ? `${base} ${link.compatibilityReason}`
       : base;
   } else if (role === 'owner' && g && g.enabled) {
     text = 'Owner hint: ready to send. You can rotate key or close room.';
@@ -3119,7 +3016,7 @@ function renderShellView({ inRoom = false, channelLive = false, signalingOpen = 
 
 function requestDashboardView() {
   dashboardRequested = true;
-  renderProductMode(getSendGateState());
+  renderProductMode(getPageSendGate());
   scrollViewportToTop();
 }
 
@@ -3127,7 +3024,7 @@ function requestDashboardView() {
 function landingViewBlocked() {
   const signalingOpen = !!(ws && ws.readyState === WebSocket.OPEN);
   const inRoom = !!activeRoomId;
-  const channelLive = !!(inRoom && transportOpen);
+  const channelLive = !!(inRoom && link.transportOpen);
   return inRoom || channelLive || signalingOpen;
 }
 
@@ -3155,27 +3052,27 @@ async function requestLandingView() {
   }
 
   dashboardRequested = false;
-  renderProductMode(getSendGateState());
+  renderProductMode(getPageSendGate());
   scrollViewportToTop();
 }
 
 function renderProductMode(gate) {
-  const g = gate || getSendGateState();
+  const g = gate || getPageSendGate();
   const signalingOpen = !!(ws && ws.readyState === WebSocket.OPEN);
   const inRoom = !!activeRoomId;
-  const channelLive = !!(inRoom && transportOpen);
+  const channelLive = !!(inRoom && link.transportOpen);
   const cockpitReady = !!(
     channelLive
-    && peerAcceptsFiles()
-    && peerCapabilities
-    && capabilitiesCompatible
+    && link.peerAcceptsFiles()
+    && link.peerCapabilities
+    && link.capabilitiesCompatible
     && g
     && g.modeOk
     && g.passOk
   );
 
   let mode = 'onboarding';
-  if (inRoom && !transportOpen) mode = 'session';
+  if (inRoom && !link.transportOpen) mode = 'session';
   else if (channelLive && !cockpitReady) mode = 'channel';
   else if (cockpitReady) mode = 'cockpit';
 
@@ -3269,18 +3166,8 @@ function describeRoomFailure(message, { creating = false, code = false } = {}) {
   };
 }
 
-// A file that has gone out is still on its way until the other device has confirmed it
-// (or the wait for its confirmation is over).
-function hasUnconfirmedOutbound() {
-  for (const entry of outboundTransfers.values()) {
-    // An offer waiting for its answer is not a transfer (Stage 33).
-    if (entry && !entry.delivered && !entry.offer) return true;
-  }
-  return false;
-}
-
 function hasLiveTransfers() {
-  return liveTransferCount > 0 || hasUnconfirmedOutbound();
+  return liveTransferCount > 0 || links.some((l) => l.hasUnconfirmedOutbound());
 }
 
 /* ---------- Direct or through a relay (client/route.js) ---------- */
@@ -3290,40 +3177,12 @@ function hasLiveTransfers() {
 const ROUTE_PROBE_DELAYS_MS = [1500, 3500];
 const ROUTE_RECHECK_MS = 15000;
 
-async function probeConnectionRoute() {
-  const probed = transport;
-  const token = routeProbeToken;
-  const pc = probed && probed.pc ? probed.pc : null;
-  if (!pc || typeof pc.getStats !== 'function') return;
-
-  let route = '';
-  try {
-    const report = await pc.getStats();
-    const byId = new Map();
-    report.forEach((v) => {
-      if (v && typeof v.id === 'string') byId.set(v.id, v);
-    });
-    route = readConnectionRoute(byId);
-  } catch {
-    return;
-  }
-
-  // The connection this was read from is gone.
-  if (token !== routeProbeToken || probed !== transport || !transportOpen) return;
-  if (route === connectionRoute) return;
-  connectionRoute = route;
-  if (E2E_STATE) E2E_STATE.route = route;
-  if (route) addActivity('conn', route === 'relay' ? 'Route: through a relay' : 'Route: direct');
-  renderExperience();
-}
-
 // Stage 32: a code both screens show while the connection runs straight between them. It is
 // worked out from the two devices' connection certificates, so whoever introduced them
 // cannot sit in between without the codes differing. Forty bits: a middleman has to give the
 // joining device a certificate before it learns that device's, so it can only search one
 // side, for one particular code in about a trillion.
 const SECURITY_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-let securityCodeEpoch = 0;
 
 function readCertificateFingerprint(description) {
   const sdp = description && typeof description.sdp === 'string' ? description.sdp : '';
@@ -3354,83 +3213,10 @@ async function deriveSecurityCode(pc) {
 }
 
 function renderSecurityCode(code) {
-  if (securityCodeEl) securityCodeEl.hidden = !code;
+  // With several devices, each line of the device list shows its own code instead.
+  if (securityCodeEl) securityCodeEl.hidden = !code || (multiDevice() && links.length > 1);
   if (securityCodeValueEl) securityCodeValueEl.textContent = code;
   if (E2E_STATE) E2E_STATE.securityCode = code;
-}
-
-// A new connection has new certificates, and a new code.
-function showSecurityCode(link) {
-  const epoch = ++securityCodeEpoch;
-  if (!link) {
-    renderSecurityCode('');
-    return;
-  }
-  deriveSecurityCode(link.pc)
-    .then((code) => { if (epoch === securityCodeEpoch) renderSecurityCode(code); })
-    .catch(() => {});
-}
-
-function startRouteProbe() {
-  stopRouteProbe();
-  const token = routeProbeToken;
-  let step = 0;
-  const tick = () => {
-    routeProbeTimer = null;
-    if (token !== routeProbeToken || !transportOpen) return;
-    probeConnectionRoute().catch(() => {});
-    const delay = step < ROUTE_PROBE_DELAYS_MS.length ? ROUTE_PROBE_DELAYS_MS[step] : ROUTE_RECHECK_MS;
-    step += 1;
-    routeProbeTimer = setTimeout(tick, delay);
-  };
-  tick();
-}
-
-// The connection is gone, and what was known about its route with it.
-function stopRouteProbe() {
-  routeProbeToken += 1;
-  if (routeProbeTimer) {
-    clearTimeout(routeProbeTimer);
-    routeProbeTimer = null;
-  }
-  connectionRoute = '';
-  if (E2E_STATE) E2E_STATE.route = '';
-}
-
-function peerUsesPassphrase() {
-  return peerCryptoMode === 'passphrase' || peerHandshakeSeen;
-}
-
-/**
- * Where the session stands on the passphrase, from this device's point of view.
- */
-function getSecurityState() {
-  // Stage 33: the code a device came in with is checked before anything else.
-  if (transportOpen && heldJoinCode()) return { key: 'code', label: 'Checking the join code…', tone: 'wait' };
-
-  const localMode = getLocalCryptoMode();
-
-  if (localMode === 'passphrase') {
-    if (!transportOpen) return { key: 'set', label: 'On', tone: 'ok' };
-    if (passphraseVerified) return { key: 'verified', label: 'Verified on both devices', tone: 'ok' };
-    if (peerStateKnown && peerCryptoMode === 'none') return { key: 'peer-missing', label: 'Other device has none', tone: 'wait' };
-    if (cryptoCheckSlow) return { key: 'mismatch', label: 'Not matching yet', tone: 'bad' };
-    return { key: 'checking', label: 'Checking…', tone: 'wait' };
-  }
-
-  if (transportOpen && peerUsesPassphrase()) return { key: 'needed', label: 'Passphrase needed', tone: 'bad' };
-  if (!transportOpen) return { key: 'off', label: 'Off', tone: '' };
-  return { key: 'plain', label: 'No passphrase', tone: 'wait' };
-}
-
-function isSessionVerified(security) {
-  const sec = security || getSecurityState();
-  return !!(
-    transportOpen
-    && peerCapabilities
-    && capabilitiesCompatible
-    && (sec.key === 'verified' || sec.key === 'plain')
-  );
 }
 
 function getGuide(g, security) {
@@ -3444,9 +3230,9 @@ function getGuide(g, security) {
     };
   }
 
-  if (!transportOpen) {
-    if (linkRecoveryActive) {
-      const paused = outboundResumables.size + inboundPartials.size;
+  if (!link.transportOpen) {
+    if (link.linkRecoveryActive) {
+      const paused = link.outboundResumables.size + link.inboundPartials.size;
       return {
         title: 'Connection lost. Reconnecting…',
         detail: paused > 0
@@ -3454,10 +3240,10 @@ function getGuide(g, security) {
           : 'Keep this page open on both devices. They connect again by themselves, for up to two minutes.',
       };
     }
-    if (transport) {
+    if (link.transport) {
       return {
         title: 'Connecting the two devices…',
-        detail: connectSlow
+        detail: link.connectSlow
           ? 'This is taking longer than usual. Strict firewalls, VPNs and some mobile networks block direct connections. If it does not connect, try a different network on one of the devices.'
           : 'Finding a direct route between the two browsers. This normally takes a few seconds.',
       };
@@ -3474,13 +3260,13 @@ function getGuide(g, security) {
     };
   }
 
-  if (!peerCapabilities) {
+  if (!link.peerCapabilities) {
     return { title: 'Connected. Checking compatibility…', detail: 'Making sure both devices speak the same version of the transfer protocol.' };
   }
-  if (!capabilitiesCompatible) {
+  if (!link.capabilitiesCompatible) {
     return {
       title: 'These two devices cannot talk to each other yet',
-      detail: `${compatibilityReason || 'The protocol versions do not match'}. Reload the page on both devices so they run the same version.`,
+      detail: `${link.compatibilityReason || 'The protocol versions do not match'}. Reload the page on both devices so they run the same version.`,
     };
   }
 
@@ -3513,14 +3299,14 @@ function getGuide(g, security) {
   }
 
   // Stage 33: a batch waiting for an answer, on either device.
-  const asked = countPendingInboundOffers();
+  const asked = link.countPendingInboundOffers();
   if (asked > 0) {
     return {
       title: asked === 1 ? 'Files are waiting for your answer' : `${asked} batches of files are waiting for your answer`,
       detail: 'The other device wants to send files. See what they are under Transfers, then accept or decline.',
     };
   }
-  const waiting = countWaitingOutboundOffers();
+  const waiting = link.countWaitingOutboundOffers();
   if (waiting > 0 && !hasLiveTransfers()) {
     return {
       title: 'Waiting for the other device to accept',
@@ -3528,7 +3314,7 @@ function getGuide(g, security) {
     };
   }
 
-  if (hasLiveTransfers() || outboundOffers.size > waiting) {
+  if (hasLiveTransfers() || link.outboundOffers.size > waiting) {
     return {
       title: 'Transferring…',
       detail: 'Keep this tab open on both devices until every file shows as delivered. If the connection drops, a file continues from where it stopped once the two devices are connected again.',
@@ -3538,20 +3324,20 @@ function getGuide(g, security) {
   if (g && g.enabled) {
     return {
       title: staged === 1 ? 'Ready to send 1 file' : `Ready to send ${staged} files`,
-      detail: peerSupportsOffers()
+      detail: link.peerSupportsOffers()
         ? 'Press Send. The other device sees what is coming and accepts it, then the files go straight there.'
         : 'Press Send. The files go straight to the other device.',
     };
   }
 
-  if (staged > 0 && !peerAcceptsFiles()) {
+  if (staged > 0 && !link.peerAcceptsFiles()) {
     return {
       title: 'Waiting for the other device',
       detail: 'They need to choose what to do with incoming files, in the Receive box on their screen. Send unlocks as soon as they do.',
     };
   }
 
-  if (peerReady) {
+  if (link.peerReady) {
     return {
       title: sessionFinishedTransfers > 0 ? 'Done. Send more, or leave the room' : 'The other device is ready',
       detail: 'Choose the files you want to send, then press Send.',
@@ -3587,11 +3373,11 @@ function setChip(el, text, tone = '') {
 }
 
 function renderExperience(gate) {
-  const g = gate || getSendGateState();
+  const g = gate || getPageSendGate();
   const signalingOpen = !!(ws && ws.readyState === WebSocket.OPEN);
   const inRoom = !!activeRoomId;
-  const security = getSecurityState();
-  const verified = isSessionVerified(security);
+  const security = link.getSecurityState();
+  const verified = link.isSessionVerified(security);
   const guide = getGuide(g, security);
 
   // Guide
@@ -3603,7 +3389,7 @@ function renderExperience(gate) {
   // Stepper
   const steps = [
     [stepRoomEl, inRoom],
-    [stepConnectEl, inRoom && transportOpen],
+    [stepConnectEl, inRoom && link.transportOpen],
     [stepVerifyEl, verified],
     [stepTransferEl, verified && sessionFinishedTransfers > 0 && !hasLiveTransfers()],
   ];
@@ -3617,25 +3403,35 @@ function renderExperience(gate) {
   let pillState = 'offline';
   let pillLabel = 'Not connected';
   let pillMeta = 'Start a room or join one';
-  if (inRoom && !transportOpen) {
+  if (inRoom && !link.transportOpen) {
     pillState = 'waiting';
-    pillLabel = transport ? 'Connecting…' : (isInitiator ? 'Waiting for the other device' : 'Waiting for the host');
+    pillLabel = link.transport ? 'Connecting…' : (isInitiator ? 'Waiting for the other device' : 'Waiting for the host');
     pillMeta = signalingOpen ? 'Room is open' : 'Reconnecting to the server…';
-    if (linkRecoveryActive) {
+    if (link.linkRecoveryActive) {
       pillLabel = 'Reconnecting…';
       pillMeta = signalingOpen ? 'The room is still open' : 'Reconnecting to the server…';
     }
-  } else if (transportOpen && !verified) {
+  } else if (link.transportOpen && !verified) {
     pillState = security.key === 'needed' || security.key === 'mismatch' ? 'trouble' : 'checking';
     pillLabel = 'Connected';
     pillMeta = security.key === 'needed' ? 'Passphrase needed' : 'Checking security…';
-  } else if (transportOpen) {
+  } else if (link.transportOpen) {
     pillState = security.key === 'verified' ? 'secure' : 'open';
     // Said only when it is known: a relayed session is not a direct one.
-    pillLabel = connectionRoute === 'relay'
+    pillLabel = link.connectionRoute === 'relay'
       ? 'Connected through a relay'
-      : (connectionRoute === 'direct' ? 'Connected directly' : 'Connected');
+      : (link.connectionRoute === 'direct' ? 'Connected directly' : 'Connected');
     pillMeta = security.key === 'verified' ? 'Encrypted with your passphrase' : 'No passphrase set';
+  }
+  // Stage 34: with several devices, the pill speaks for all of them.
+  const open = links.filter((l) => l.transportOpen);
+  if (multiDevice() && links.length > 1 && open.length > 0) {
+    const states = open.map((l) => l.getSecurityState());
+    const allVerified = open.every((l, i) => l.isSessionVerified(states[i]));
+    const allSecure = states.every((st) => st.key === 'verified');
+    pillState = !allVerified ? 'checking' : (allSecure ? 'secure' : 'open');
+    pillLabel = open.length === 1 ? 'Connected to 1 device' : `Connected to ${open.length} devices`;
+    pillMeta = !allVerified ? 'Checking security…' : (allSecure ? 'Encrypted with your passphrase' : 'No passphrase set');
   }
   if (connPillEl) connPillEl.dataset.state = pillState;
   if (productSignalLabelEl) productSignalLabelEl.textContent = pillLabel;
@@ -3643,14 +3439,22 @@ function renderExperience(gate) {
 
   // Which cards are on screen
   if (connectStageEl) connectStageEl.hidden = inRoom;
-  if (inviteCardEl) inviteCardEl.hidden = !(inRoom && !transportOpen && isInitiator && !linkRecoveryActive);
+  // Stage 34: a host with a device connected invites the next one into the seat it added.
+  const inviting = isInitiator && anyLinkOpen() && multiDevice();
+  if (inviteCardEl) {
+    inviteCardEl.hidden = !(inRoom && isInitiator && (inviting
+      ? seatFree()
+      : (!link.transportOpen && !link.linkRecoveryActive)));
+  }
+  if (inviteEyebrowEl) inviteEyebrowEl.textContent = inviting ? 'Share this with the next device' : 'Share this with the other device';
+  if (withdrawSeatBtn) withdrawSeatBtn.hidden = !inviting;
   // Once a device is connecting, the code has done its part.
-  if (joinCodeBoxEl) joinCodeBoxEl.hidden = joinCodesUsable === false || !!transport;
+  if (joinCodeBoxEl) joinCodeBoxEl.hidden = joinCodesUsable === false || (inviting ? !seatFree() : !!link.transport);
   if (securityCardEl) securityCardEl.hidden = !inRoom;
-  if (transferSection) transferSection.hidden = !(transportOpen || (inRoom && linkRecoveryActive));
+  if (transferSection) transferSection.hidden = !(anyLinkOpen() || (inRoom && anyLinkRecovering()));
 
   if (inviteChipEl) {
-    const label = transport ? 'Connecting…' : 'Waiting for them to join';
+    const label = inviting ? 'Waiting for the next device' : (link.transport ? 'Connecting…' : 'Waiting for them to join');
     if (inviteChipEl.lastChild && inviteChipEl.lastChild.nodeType === 3) inviteChipEl.lastChild.nodeValue = label;
   }
   if (invitePassphraseNoteEl) {
@@ -3721,10 +3525,13 @@ function renderExperience(gate) {
   // Send card
   const staged = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
   if (g && g.enabled) setChip(sendChipEl, 'Ready', 'ok');
-  else if (verified && peerAcceptsFiles()) setChip(sendChipEl, 'Choose files', '');
+  else if (verified && link.peerAcceptsFiles()) setChip(sendChipEl, 'Choose files', '');
   else setChip(sendChipEl, 'Locked', 'wait');
   if (sendFileBtn) {
-    const label = staged > 1 ? `Send ${staged} files` : (staged === 1 ? 'Send 1 file' : 'Send');
+    let label = staged > 1 ? `Send ${staged} files` : (staged === 1 ? 'Send 1 file' : 'Send');
+    // Stage 34: and to how many, when it is more than one.
+    const targets = multiDevice() ? sendTargets().length : 0;
+    if (targets > 1) label += ` to ${targets} devices`;
     if (sendFileBtn.textContent !== label) sendFileBtn.textContent = label;
   }
 
@@ -3750,7 +3557,7 @@ function resetRoomAuthority() {
 }
 
 function renderStateStrip(gate) {
-  const g = gate || getSendGateState();
+  const g = gate || getPageSendGate();
   const signalingOpen = !!(ws && ws.readyState === WebSocket.OPEN);
   const inRoom = !!activeRoomId;
 
@@ -3762,15 +3569,15 @@ function renderStateStrip(gate) {
     setStateChip(stateSignalingEl, 'signaling: offline', false);
   }
 
-  setStateChip(stateP2PEl, transportOpen ? 'p2p: connected' : 'p2p: down', !!transportOpen);
-  setStateChip(stateReadyEl, peerReady ? 'peer: ready' : 'peer: not ready', !!peerReady);
+  setStateChip(stateP2PEl, link.transportOpen ? 'p2p: connected' : 'p2p: down', !!link.transportOpen);
+  setStateChip(stateReadyEl, link.peerReady ? 'peer: ready' : 'peer: not ready', !!link.peerReady);
 
   const localMode = g && g.localMode ? g.localMode : getLocalCryptoMode();
-  const modeMatch = localMode === peerCryptoMode;
+  const modeMatch = localMode === link.peerCryptoMode;
   if (!modeMatch) {
     setStateChip(stateCryptoEl, 'crypto: mismatch', false);
   } else if (localMode === 'passphrase') {
-    setStateChip(stateCryptoEl, passphraseVerified ? 'crypto: verified' : 'crypto: verifying', !!passphraseVerified);
+    setStateChip(stateCryptoEl, link.passphraseVerified ? 'crypto: verified' : 'crypto: verifying', !!link.passphraseVerified);
   } else {
     setStateChip(stateCryptoEl, 'crypto: plain', true);
   }
@@ -3789,12 +3596,21 @@ function renderStateStrip(gate) {
 }
 
 function updateSendButton() {
-  const gate = getSendGateState();
+  // With several devices the page shows one that is connected, while there is one.
+  if (multiDevice() && !link.transportOpen) {
+    const open = links.find((l) => l.transportOpen);
+    if (open) {
+      link = open;
+      renderSecurityCode(link.securityCode);
+    }
+  }
+  const gate = getPageSendGate();
   sendFileBtn.disabled = !gate.enabled;
   setSendGateReason(gate);
   renderMessageComposer();
   renderStateStrip(gate);
-  maybeResumeInterrupted();
+  renderDevices();
+  for (const l of links) l.maybeResumeInterrupted();
 }
 
 function setPeerState(text) {
@@ -3808,30 +3624,30 @@ function setCryptoState(text) {
 
 function renderPeerState() {
   const parts = [];
-  parts.push(peerReady ? 'Peer ready' : 'Peer not ready');
-  if (!peerCapabilities) {
-    parts.push(compatibilityReason && compatibilityReason !== 'Protocol negotiation pending' ? 'proto=error' : 'proto=pending');
-  } else if (capabilitiesCompatible) {
-    parts.push(`proto=v${peerCapabilities.protocolVersion} ok`);
+  parts.push(link.peerReady ? 'Peer ready' : 'Peer not ready');
+  if (!link.peerCapabilities) {
+    parts.push(link.compatibilityReason && link.compatibilityReason !== 'Protocol negotiation pending' ? 'proto=error' : 'proto=pending');
+  } else if (link.capabilitiesCompatible) {
+    parts.push(`proto=v${link.peerCapabilities.protocolVersion} ok`);
   } else {
     parts.push('proto=mismatch');
   }
-  parts.push(`crypto=${peerCryptoMode}`);
-  if (peerMeaning) parts.push(`intent: ${peerMeaning}`);
+  parts.push(`crypto=${link.peerCryptoMode}`);
+  if (link.peerMeaning) parts.push(`intent: ${link.peerMeaning}`);
   setPeerState(parts.join(' | '));
 
   const localMode = getLocalCryptoMode();
-  const match = localMode === peerCryptoMode ? 'match' : 'mismatch';
+  const match = localMode === link.peerCryptoMode ? 'match' : 'mismatch';
   let extra = '';
   if (match === 'mismatch') {
-    if (localMode === 'passphrase' && peerCryptoMode === 'none') extra = ' (peer must set passphrase)';
-    if (localMode === 'none' && peerCryptoMode === 'passphrase') extra = ' (set passphrase to match peer)';
+    if (localMode === 'passphrase' && link.peerCryptoMode === 'none') extra = ' (peer must set passphrase)';
+    if (localMode === 'none' && link.peerCryptoMode === 'passphrase') extra = ' (set passphrase to match peer)';
   } else if (localMode === 'none') {
     extra = ' (plain mode)';
   } else if (localMode === 'passphrase') {
-    extra = passphraseVerified ? ' (encrypted, verified)' : ' (encrypted, verifying...)';
+    extra = link.passphraseVerified ? ' (encrypted, verified)' : ' (encrypted, verifying...)';
   }
-  setCryptoState(`Crypto: local=${localMode} / peer=${peerCryptoMode} (${match})${extra}`);
+  setCryptoState(`Crypto: local=${localMode} / peer=${link.peerCryptoMode} (${match})${extra}`);
   renderStateStrip();
 }
 
@@ -4011,7 +3827,7 @@ async function removeUnfinishedReceiveFile(target) {
   } catch {}
 }
 
-function addTransferRow({ direction, title, hidden = false }) {
+function addTransferRow({ direction, title, hidden = false, device = null }) {
   const row = document.createElement('div');
   row.className = `transfer transfer-${direction}`;
   row.hidden = !!hidden;
@@ -4069,6 +3885,14 @@ function addTransferRow({ direction, title, hidden = false }) {
 
   head.appendChild(dir);
   head.appendChild(name);
+  // Stage 34: which device it is with, shown once there is more than one (renderDevices).
+  if (device) {
+    const peer = document.createElement('span');
+    peer.className = 'transfer-device';
+    peer.textContent = deviceLabel(device);
+    device.labels.add(peer);
+    head.appendChild(peer);
+  }
   head.appendChild(actions);
 
   // Stage 32: a small picture of an image file. A Blob gets an address this row owns and
@@ -4499,7 +4323,7 @@ function inferOutboundSource(entries) {
 function renderSendDropzone(gate) {
   if (!sendDropzoneEl) return;
 
-  const g = gate || getSendGateState();
+  const g = gate || getPageSendGate();
   const folderUploadCapable = detectSenderFolderUploadCapable();
   const count = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
   const staged = count > 0;
@@ -4742,82 +4566,4186 @@ const META_FLAG_ENCRYPTED = 0x01;
 const META_FLAG_HELLO = 0x02;
 const MAX_RECEIPT_PLAINTEXT_BYTES = 1024;
 
-/* ---------- Link binding (Stage 25) ----------
+/* ---------- One connection to one other device (Stage 34) ----------
  *
- * Every connection gets two fresh nonces, one from each device, exchanged in the clear
- * as the first frames on the data channel. All passphrase keys are derived from them
- * (see crypto.js), so a key belongs to one connection and one direction: a frame echoed
- * back to its author, or recorded on an earlier connection, cannot be opened.
+ * Everything that belongs to a single peer connection: its transport, the checks made on
+ * it, the transfers and offers that travel over it, and what is kept to continue them after
+ * a drop. A guest has one; the device that made the room has one for each guest.
  */
-let localLinkNonce = null;
-let peerLinkNonce = null;
-let linkSecretCache = null;
+function createPeerLink() {
+  let transport = null;
+  let receiver = null;
+  let sessionManager = null;
+  let transportOpen = false;
+  let peerReady = false;
+  // Stage 33: the other device has said where it stands (its session, its crypto mode and
+  // whether it has chosen where files go). Nothing is sent to it before.
+  let peerStateKnown = false;
+  let peerCapabilities = null;
+  let capabilitiesCompatible = false;
+  let compatibilityReason = 'Protocol negotiation pending';
+  let peerCryptoMode = 'none'; // 'none' | 'passphrase'
+  let peerMeaning = null;
+  let restartInFlight = false;
+  let restartTimer = null;
+  let pendingIce = [];
 
-function resetLinkBinding() {
-  localLinkNonce = null;
-  peerLinkNonce = null;
-  linkSecretCache = null;
-  codeExchange = null;
-}
+  // The peer proved (by sending a handshake frame) that it uses a passphrase,
+  // even if its crypto mode has not been announced over signaling yet.
+  let peerHandshakeSeen = false;
+  // This connection's check of the code.
+  let codeExchange = null;
 
-// The slow derivation happens once per connection and passphrase; transfers reuse it.
-function getLinkSecret(passphrase) {
-  const local = localLinkNonce;
-  const peer = peerLinkNonce;
-  if (!passphrase || !local || !peer) {
-    return Promise.reject(new Error('The secure link is not established yet'));
+  // Guidance timers: purely presentational, RAM only, cleared on cleanup.
+  let connectSlow = false;
+  let connectSlowTimer = null;
+  let cryptoCheckSlow = false;
+  let cryptoCheckTimer = null;
+  // How the two devices reach each other: 'direct', 'relay' (through a TURN server) or ''
+  // while it is not known. Read from the connection's own statistics (client/route.js).
+  let connectionRoute = '';
+  let routeProbeTimer = null;
+  let routeProbeToken = 0;
+
+  let passphraseVerified = false;
+  let handshakeLastSentAt = 0;
+  let handshakeSending = false;
+  // Bumped whenever the peer link is built or torn down, for work tied to one transport.
+  let linkEpoch = 0;
+  let connectDeadlineTimer = null;
+
+  // Allow multiple concurrent outbound transfers (Stage 3/4 engine supports this).
+  const activeSenders = new Set();
+
+  // Track outbound transfers by transferId so we can:
+  // - abort sending if the receiver requests it (peer ABORT)
+  // - mark "delivered" when the receiver sends a receipt META
+  const outboundTransfers = new Map(); // Map<string(hexId), { row, sender, receiptTimer, delivered }>
+  // Stage 33 (client/offer.js): batches offered and not answered yet, both ways; which
+  // transfer carried each offer here, so a withdrawal finds it; the files let in, so one cut
+  // off can continue; and the last few ABORTs that named no transfer here.
+  const outboundOffers = new Map(); // offer id → { entries, row, sender, ... }
+  const inboundOffers = new Map(); // offer id → { state, offer, admission, row, reply, ... }
+  const inboundOfferByTransfer = new Map(); // transfer id (hex) → offer id
+  const admittedFiles = new Map(); // file id → { offerId, name, size }
+  const strayAborts = [];
+  let offerReaskTimer = null;
+  let legacyRefusalNoticeShown = false;
+
+  // Stage 26: transfers cut off by a dropped connection (client/resume.js). All of it
+  // lives in this tab's memory and is let go of after RESUME_HOLD_MS or by cleanup().
+  const outboundResumables = new Map(); // fileId -> what is needed to continue sending
+  const inboundPartials = new Map(); // fileId -> the half-received file, still open
+  const inboundCompleted = new Map(); // fileId -> { totalBytes, sink, expiresAt }
+  let linkRecoveryActive = false;
+  // Set when the other device announced it is leaving; reset by cleanup().
+  let peerLeftDeliberately = false;
+  let peerSessionToken = '';
+  let linkRecoveryTimer = null;
+  let recoveryOfferTimer = null;
+  let resumeScheduled = false;
+  let lastIceState = null;
+  let securityCodeEpoch = 0;
+
+  /* ---------- Link binding (Stage 25) ----------
+   *
+   * Every connection gets two fresh nonces, one from each device, exchanged in the clear
+   * as the first frames on the data channel. All passphrase keys are derived from them
+   * (see crypto.js), so a key belongs to one connection and one direction: a frame echoed
+   * back to its author, or recorded on an earlier connection, cannot be opened.
+   */
+  let localLinkNonce = null;
+  let peerLinkNonce = null;
+  let linkSecretCache = null;
+
+  let handshakeRetryTimer = null;
+  let handshakeRetryStep = 0;
+  let handshakeTypingTimer = null;
+  let handshakeInboundAt = 0;
+
+  /* ---------- Transport ---------- */
+
+  // ABORT and META frames are handled strictly in arrival order. Opening an
+  // encrypted receipt takes a key derivation, so without this queue an ABORT
+  // sent right after a receipt would overtake it and the reason it carried
+  // would be lost.
+  let controlFrameTail = Promise.resolve();
+  let outboundRunning = 0;
+  let outboundQueueEpoch = 0;
+  const outboundWaiters = [];
+  const inboundAttempts = new Map();
+  // Stage 34, on the device that made the room: the guest this connection is with, by its
+  // id on the signaling server, and whether it is in the room right now.
+  let peerId = null;
+  let peerPresent = false;
+  // What the other device calls itself, and the join code its guest came with (host side).
+  let deviceName = '';
+  let joinCode = null;
+  let securityCode = '';
+  // Transfers running on this connection (liveTransferCount counts the page's).
+  let ownLiveTransfers = 0;
+
+  function getAdvertisedReadyValue() {
+    return !!localReady && !!capabilitiesCompatible;
   }
 
-  const cached = linkSecretCache;
-  if (cached && cached.passphrase === passphrase && cached.local === local && cached.peer === peer) {
-    return cached.promise;
+  function sendReadySignal() {
+    sendApp('ready', {
+      value: getAdvertisedReadyValue(),
+      cryptoMode: getLocalCryptoMode(),
+      sid: localSessionToken,
+      name: LOCAL_DEVICE_NAME,
+    }, peerId);
   }
 
-  const promise = deriveLinkSecret(passphrase, local, peer);
-  linkSecretCache = { passphrase, local, peer, promise };
-  promise.catch(() => {
-    if (linkSecretCache && linkSecretCache.promise === promise) linkSecretCache = null;
-  });
-  return promise;
+  // Tells this connection's device, and no other, that it is being left (Stage 26).
+  function sendLeaving() {
+    try {
+      if (activeRoomId && ws && ws.readyState === WebSocket.OPEN) {
+        sendApp('ready', { value: false, cryptoMode: getLocalCryptoMode(), leaving: true }, peerId);
+      }
+    } catch {}
+  }
+
+  // The code this connection is checked with: the one typed here or, on the device that
+  // made the room, the one its guest came with.
+  function heldJoinCode() {
+    return isInitiator ? joinCode : typedJoinCode;
+  }
+
+  function evaluateCapabilitiesCompatibilityState() {
+    const result = evaluateCapabilityCompatibility(LOCAL_CAPABILITIES, peerCapabilities);
+    capabilitiesCompatible = !!result.ok;
+    compatibilityReason = result && typeof result.reason === 'string'
+      ? result.reason
+      : 'Protocol negotiation pending';
+
+    if (E2E_STATE) {
+      E2E_STATE.capabilitiesCompatible = capabilitiesCompatible;
+      E2E_STATE.compatibilityReason = compatibilityReason;
+      E2E_STATE.peerProtocolVersion = peerCapabilities ? peerCapabilities.protocolVersion : null;
+    }
+
+    return result;
+  }
+
+  // `ignoreFiles`: is the link ready for transfers at all, whether or not files are chosen
+  // (used to continue interrupted transfers).
+  function getSendGateState({ ignoreFiles = false, text = false } = {}) {
+    const localMode = getLocalCryptoMode();
+    const modeOk = peerCryptoMode === localMode;
+    const passOk = localMode !== 'passphrase' || passphraseVerified;
+    const fileCount = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
+
+    if (!transportOpen) {
+      return { enabled: false, reason: 'Waiting for the other device to connect', localMode, modeOk, passOk, fileCount };
+    }
+    if (!peerCapabilities) {
+      const pendingReason = compatibilityReason && compatibilityReason !== 'Protocol negotiation pending'
+        ? compatibilityReason
+        : 'Checking that both devices run compatible versions';
+      return { enabled: false, reason: pendingReason, localMode, modeOk, passOk, fileCount };
+    }
+    if (!capabilitiesCompatible) {
+      return { enabled: false, reason: compatibilityReason || 'Protocol incompatible with peer', localMode, modeOk, passOk, fileCount };
+    }
+    if (heldJoinCode()) {
+      return { enabled: false, reason: 'Checking the join code', localMode, modeOk, passOk, fileCount };
+    }
+    if (localMode === 'none' && peerUsesPassphrase()) {
+      return { enabled: false, reason: 'Enter the passphrase used by the other device', localMode, modeOk, passOk, fileCount };
+    }
+    if (!peerAcceptsFiles() && !text) {
+      return { enabled: false, reason: 'Waiting for the other device to choose what to do with incoming files', localMode, modeOk, passOk, fileCount };
+    }
+    if (!modeOk) {
+      const reason = localMode === 'passphrase'
+        ? 'The other device has not entered the passphrase yet'
+        : 'Enter the passphrase used by the other device';
+      return { enabled: false, reason, localMode, modeOk, passOk, fileCount };
+    }
+    if (!passOk) {
+      return { enabled: false, reason: 'Checking that both devices have the same passphrase', localMode, modeOk, passOk, fileCount };
+    }
+    if (text) {
+      if (!peerSupportsText()) {
+        return { enabled: false, reason: 'The other device runs an older Ephera: reload it there to send messages', localMode, modeOk, passOk, fileCount };
+      }
+      return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
+    }
+    if (!ignoreFiles && fileCount < 1) {
+      // Nothing is in the way: there is simply nothing chosen yet.
+      return { enabled: false, idle: true, reason: 'Choose at least one file to send', localMode, modeOk, passOk, fileCount };
+    }
+
+    return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
+  }
+
+  // A file that has gone out is still on its way until the other device has confirmed it
+  // (or the wait for its confirmation is over).
+  function hasUnconfirmedOutbound() {
+    for (const entry of outboundTransfers.values()) {
+      // An offer waiting for its answer is not a transfer (Stage 33).
+      if (entry && !entry.delivered && !entry.offer) return true;
+    }
+    return false;
+  }
+
+  async function probeConnectionRoute() {
+    const probed = transport;
+    const token = routeProbeToken;
+    const pc = probed && probed.pc ? probed.pc : null;
+    if (!pc || typeof pc.getStats !== 'function') return;
+
+    let route = '';
+    try {
+      const report = await pc.getStats();
+      const byId = new Map();
+      report.forEach((v) => {
+        if (v && typeof v.id === 'string') byId.set(v.id, v);
+      });
+      route = readConnectionRoute(byId);
+    } catch {
+      return;
+    }
+
+    // The connection this was read from is gone.
+    if (token !== routeProbeToken || probed !== transport || !transportOpen) return;
+    if (route === connectionRoute) return;
+    connectionRoute = route;
+    if (E2E_STATE) E2E_STATE.route = route;
+    if (route) addActivity('conn', route === 'relay' ? 'Route: through a relay' : 'Route: direct');
+    renderExperience();
+  }
+
+  // A new connection has new certificates, and a new code.
+  function showSecurityCode(t) {
+    const epoch = ++securityCodeEpoch;
+    if (!t) {
+      setSecurityCode('');
+      return;
+    }
+    deriveSecurityCode(t.pc)
+      .then((code) => { if (epoch === securityCodeEpoch) setSecurityCode(code); })
+      .catch(() => {});
+  }
+
+  function setSecurityCode(code) {
+    securityCode = code;
+    if (link === api) renderSecurityCode(code);
+    renderDevices();
+  }
+
+  function startRouteProbe() {
+    stopRouteProbe();
+    const token = routeProbeToken;
+    let step = 0;
+    const tick = () => {
+      routeProbeTimer = null;
+      if (token !== routeProbeToken || !transportOpen) return;
+      probeConnectionRoute().catch(() => {});
+      const delay = step < ROUTE_PROBE_DELAYS_MS.length ? ROUTE_PROBE_DELAYS_MS[step] : ROUTE_RECHECK_MS;
+      step += 1;
+      routeProbeTimer = setTimeout(tick, delay);
+    };
+    tick();
+  }
+
+  // The connection is gone, and what was known about its route with it.
+  function stopRouteProbe() {
+    routeProbeToken += 1;
+    if (routeProbeTimer) {
+      clearTimeout(routeProbeTimer);
+      routeProbeTimer = null;
+    }
+    connectionRoute = '';
+    if (E2E_STATE) E2E_STATE.route = '';
+  }
+
+  function peerUsesPassphrase() {
+    return peerCryptoMode === 'passphrase' || peerHandshakeSeen;
+  }
+
+  /**
+   * Where the session stands on the passphrase, from this device's point of view.
+   */
+  function getSecurityState() {
+    // Stage 33: the code a device came in with is checked before anything else.
+    if (transportOpen && heldJoinCode()) return { key: 'code', label: 'Checking the join code…', tone: 'wait' };
+
+    const localMode = getLocalCryptoMode();
+
+    if (localMode === 'passphrase') {
+      if (!transportOpen) return { key: 'set', label: 'On', tone: 'ok' };
+      if (passphraseVerified) return { key: 'verified', label: 'Verified on both devices', tone: 'ok' };
+      if (peerStateKnown && peerCryptoMode === 'none') return { key: 'peer-missing', label: 'Other device has none', tone: 'wait' };
+      if (cryptoCheckSlow) return { key: 'mismatch', label: 'Not matching yet', tone: 'bad' };
+      return { key: 'checking', label: 'Checking…', tone: 'wait' };
+    }
+
+    if (transportOpen && peerUsesPassphrase()) return { key: 'needed', label: 'Passphrase needed', tone: 'bad' };
+    if (!transportOpen) return { key: 'off', label: 'Off', tone: '' };
+    return { key: 'plain', label: 'No passphrase', tone: 'wait' };
+  }
+
+  function isSessionVerified(security) {
+    const sec = security || getSecurityState();
+    return !!(
+      transportOpen
+      && peerCapabilities
+      && capabilitiesCompatible
+      && (sec.key === 'verified' || sec.key === 'plain')
+    );
+  }
+
+  function resetLinkBinding() {
+    localLinkNonce = null;
+    peerLinkNonce = null;
+    linkSecretCache = null;
+    codeExchange = null;
+  }
+
+  // The slow derivation happens once per connection and passphrase; transfers reuse it.
+  function getLinkSecret(passphrase) {
+    const local = localLinkNonce;
+    const peer = peerLinkNonce;
+    if (!passphrase || !local || !peer) {
+      return Promise.reject(new Error('The secure link is not established yet'));
+    }
+
+    const cached = linkSecretCache;
+    if (cached && cached.passphrase === passphrase && cached.local === local && cached.peer === peer) {
+      return cached.promise;
+    }
+
+    const promise = deriveLinkSecret(passphrase, local, peer);
+    linkSecretCache = { passphrase, local, peer, promise };
+    promise.catch(() => {
+      if (linkSecretCache && linkSecretCache.promise === promise) linkSecretCache = null;
+    });
+    return promise;
+  }
+
+  // Key for something this device encrypts first (a file it sends, its passphrase proof).
+  async function deriveOutboundKey(passphrase, transferId) {
+    const local = localLinkNonce;
+    const peer = peerLinkNonce;
+    const secret = await getLinkSecret(passphrase);
+    return deriveTransferKey(secret, local, peer, transferId);
+  }
+
+  // Key for something the other device encrypted first.
+  async function deriveInboundKey(passphrase, transferId) {
+    const local = localLinkNonce;
+    const peer = peerLinkNonce;
+    const secret = await getLinkSecret(passphrase);
+    return deriveTransferKey(secret, peer, local, transferId);
+  }
+
+  function sendLinkHello() {
+    if (!transport || !transportOpen || !localLinkNonce) return;
+    const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_HELLO, localLinkNonce);
+    if (!frame) return;
+    transport.send(frame).catch(() => {});
+  }
+
+  function handleInboundLinkHello(payload) {
+    if (!(payload instanceof Uint8Array) || payload.byteLength !== LINK_NONCE_BYTES) return;
+    if (!localLinkNonce) return;
+    // Our own greeting coming back is not a peer.
+    if (sameBytes(payload, localLinkNonce)) return;
+    // The first greeting stands for the life of the connection.
+    if (peerLinkNonce) return;
+
+    peerLinkNonce = payload.slice();
+    linkSecretCache = null;
+    if (E2E_STATE) E2E_STATE.linkBound = true;
+    maybeSendPassphraseHandshake('link established', { force: true }).catch(() => {});
+    ensurePassphraseHandshakeLoop();
+    startCodeExchange();
+  }
+
+  // Each device starts once the connection is up and both greetings are in, or as soon as
+  // the other one's share arrives.
+  function startCodeExchange(peerStarted = false) {
+    if (codeExchange || !transport || !transportOpen || !localLinkNonce || !peerLinkNonce) return;
+    const code = heldJoinCode();
+    if (!code || !(peerStarted || peerSupportsFeature(peerCapabilities, FEATURE_CODE))) return;
+    const { pc } = transport;
+    const localCert = readCertificateFingerprint(pc && pc.localDescription);
+    const peerCert = readCertificateFingerprint(pc && pc.remoteDescription);
+    if (!localCert || !peerCert) return;
+
+    const exchange = {
+      host: !typedJoinCode,
+      run: CpaceRun.start(joinCodeRun({ code, localNonce: localLinkNonce, peerNonce: peerLinkNonce, localCert, peerCert })),
+      key: null,
+      opened: false,
+    };
+    codeExchange = exchange;
+    exchange.run.then((run) => {
+      if (codeExchange !== exchange) return;
+      const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_CODE, run.share);
+      if (frame) transport.send(frame).catch(() => {});
+    }, () => {
+      if (codeExchange === exchange) joinCodeFailed();
+    });
+  }
+
+  async function handleInboundCodeFrame(payload, transferId, flags) {
+    if ((flags & META_FLAG_ENCRYPTED) === 0) {
+      // The other device's share; the first one on a connection is the one used.
+      if (payload.byteLength !== POINT_BYTES) return;
+      startCodeExchange(true);
+      const exchange = codeExchange;
+      if (!exchange || exchange.key) return;
+      const share = payload.slice();
+      exchange.key = exchange.run
+        .then((run) => run.finish(share))
+        .then((isk) => crypto.subtle.importKey('raw', isk, 'HKDF', false, ['deriveKey']));
+      exchange.key.then(() => sendCodeSeal(exchange), () => {
+        if (codeExchange === exchange) joinCodeFailed();
+      });
+      return;
+    }
+
+    // The other device's seal, which opens only with the key a matching code gives.
+    const exchange = codeExchange;
+    if (!exchange || !exchange.key || exchange.opened) return;
+    exchange.opened = true;
+    let body = null;
+    try {
+      const key = await deriveTransferKey(await exchange.key, peerLinkNonce, localLinkNonce, transferId);
+      body = JSON.parse(_dec.decode(await decryptMeta(key, transferId, flags, payload)));
+    } catch {
+      if (codeExchange === exchange) joinCodeFailed();
+      return;
+    }
+    if (codeExchange === exchange) joinCodeMatched(exchange, body);
+  }
+
+  async function sendCodeSeal(exchange) {
+    if (codeExchange !== exchange || !transport || !transportOpen) return;
+    // The host hands its passphrase over; the guest's seal only shows it holds the key.
+    const body = exchange.host ? { v: 1, passphrase: getLocalPassphrase() || '' } : { v: 1 };
+    const transferId = makeHandshakeTransferId();
+    const flags = META_FLAG_CODE | META_FLAG_ENCRYPTED;
+    try {
+      const key = await deriveTransferKey(await exchange.key, localLinkNonce, peerLinkNonce, transferId);
+      const sealed = await encryptMeta(key, transferId, flags, _enc.encode(JSON.stringify(body)));
+      const frame = encodeMetaFrame(transferId, flags, sealed);
+      if (frame && codeExchange === exchange) await transport.send(frame);
+    } catch {
+      // The connection is going; the next one checks the code again.
+    }
+  }
+
+  function joinCodeMatched(exchange, body) {
+    joinCode = null;
+    typedJoinCode = null;
+    addActivity('conn', 'The join code matched on both devices');
+    if (E2E_STATE) E2E_STATE.joinCodeMatched = (E2E_STATE.joinCodeMatched || 0) + 1;
+    const passphrase = exchange.host ? null : sanitizePassphrase(body && body.passphrase);
+    if (exchange.host) {
+      // The guest opens this device's seal with the same key, and so has its passphrase.
+      if (getLocalPassphrase()) peerCryptoMode = 'passphrase';
+    } else if (passphrase && passphraseInput) {
+      passphraseInput.value = passphrase;
+      onPassphraseChanged();
+      // Nobody is typing it: prove it now, not after a typing pause.
+      if (handshakeTypingTimer) {
+        clearTimeout(handshakeTypingTimer);
+        handshakeTypingTimer = null;
+      }
+      maybeSendPassphraseHandshake('join code matched', { force: true }).catch(() => {});
+      ensurePassphraseHandshakeLoop();
+    }
+    renderJoinCode();
+    renderPeerState();
+    updateSendButton();
+  }
+
+  // A wrong code, on either side, ends the session: the code is spent and nothing was sent.
+  function joinCodeFailed() {
+    const host = codeExchange ? codeExchange.host : !typedJoinCode;
+    addActivity('warn', 'The join code did not match');
+    if (E2E_STATE) E2E_STATE.joinCodeFailed = (E2E_STATE.joinCodeFailed || 0) + 1;
+    sendLeaving();
+    if (!endLink(api, {
+      tone: 'warn',
+      title: `${deviceLabel(api, 'A device')} typed a different join code`,
+      text: 'Nothing was sent to it, and it was disconnected. The other devices are still connected.',
+    })) return;
+    showNotice({
+      tone: 'error',
+      title: 'The join code did not match',
+      text: host
+        ? 'The device that joined typed a different code, so nothing was sent and the room is closed. Create a room again for a new code.'
+        : 'The code typed here is not the one shown on the other device, so nothing was sent. Each code works once: ask for a new one.',
+    });
+  }
+
+  function peerSupportsFlowControl() {
+    return peerSupportsFeature(peerCapabilities, FEATURE_FLOW_CONTROL);
+  }
+
+  function peerSupportsText() {
+    return peerSupportsFeature(peerCapabilities, FEATURE_TEXT);
+  }
+
+  function sendFlowAck(transferId, consumedChunks) {
+    if (!transport || !transportOpen) return;
+    const frame = encodeAckFrame(transferId, consumedChunks);
+    if (!frame) return;
+    // Best-effort and never awaited: the receive loop must not stall on its own ACK.
+    transport.send(frame).catch(() => {});
+  }
+
+  function clearOutboundTransfers() {
+    for (const v of outboundTransfers.values()) {
+      if (v && v.receiptTimer) {
+        try { clearTimeout(v.receiptTimer); } catch {}
+        v.receiptTimer = null;
+      }
+    }
+    outboundTransfers.clear();
+  }
+
+  function sendPeerAbort(transferId) {
+    if (!transport || !transportOpen) return;
+    const frame = encodeAbortFrame(transferId);
+    if (!frame) return;
+    transport.send(frame).catch(() => {});
+  }
+
+  function clearHandshakeTimers() {
+    if (handshakeRetryTimer) {
+      clearTimeout(handshakeRetryTimer);
+      handshakeRetryTimer = null;
+    }
+    if (handshakeTypingTimer) {
+      clearTimeout(handshakeTypingTimer);
+      handshakeTypingTimer = null;
+    }
+    if (cryptoCheckTimer) {
+      clearTimeout(cryptoCheckTimer);
+      cryptoCheckTimer = null;
+    }
+    handshakeRetryStep = 0;
+    cryptoCheckSlow = false;
+  }
+
+  function resetPassphraseVerification() {
+    passphraseVerified = false;
+    handshakeLastSentAt = 0;
+    handshakeSending = false;
+    clearHandshakeTimers();
+    if (E2E_STATE) E2E_STATE.passphraseVerified = false;
+  }
+
+  function needsPassphraseProof() {
+    return !!(transport && transportOpen && getLocalCryptoMode() === 'passphrase' && !passphraseVerified);
+  }
+
+  /**
+   * Keep proving our passphrase until the peer proves theirs. Without this, a
+   * person who types the passphrase a few seconds after connecting could be
+   * left waiting forever: the one handshake sent at connect time was already
+   * rejected and nothing else would trigger another.
+   */
+  function ensurePassphraseHandshakeLoop() {
+    if (!needsPassphraseProof()) {
+      if (handshakeRetryTimer) {
+        clearTimeout(handshakeRetryTimer);
+        handshakeRetryTimer = null;
+      }
+      if (cryptoCheckTimer) {
+        clearTimeout(cryptoCheckTimer);
+        cryptoCheckTimer = null;
+      }
+      handshakeRetryStep = 0;
+      cryptoCheckSlow = false;
+      return;
+    }
+
+    if (!cryptoCheckTimer && !cryptoCheckSlow) {
+      cryptoCheckTimer = setTimeout(() => {
+        cryptoCheckTimer = null;
+        if (!needsPassphraseProof()) return;
+        cryptoCheckSlow = true;
+        renderStateStrip();
+      }, CRYPTO_CHECK_SLOW_MS);
+    }
+
+    if (handshakeRetryTimer) return;
+    const index = Math.min(handshakeRetryStep, HANDSHAKE_RETRY_STEPS_MS.length - 1);
+    handshakeRetryTimer = setTimeout(() => {
+      handshakeRetryTimer = null;
+      if (!needsPassphraseProof()) return;
+      handshakeRetryStep += 1;
+      maybeSendPassphraseHandshake('retry', { force: true }).catch(() => {});
+      ensurePassphraseHandshakeLoop();
+    }, HANDSHAKE_RETRY_STEPS_MS[index]);
+  }
+
+  function schedulePassphraseHandshakeAfterTyping() {
+    if (handshakeTypingTimer) clearTimeout(handshakeTypingTimer);
+    handshakeTypingTimer = setTimeout(() => {
+      handshakeTypingTimer = null;
+      maybeSendPassphraseHandshake('local passphrase changed', { force: true }).catch(() => {});
+      ensurePassphraseHandshakeLoop();
+    }, HANDSHAKE_TYPING_SETTLE_MS);
+  }
+
+  async function maybeSendPassphraseHandshake(reason, { force = false } = {}) {
+    // Best-effort: confirms both peers share the same passphrase so we don't
+    // waste time/bandwidth sending a large encrypted transfer that will fail.
+    if (!transport || !transportOpen) return;
+    if (getLocalCryptoMode() !== 'passphrase') return;
+
+    const now = Date.now();
+    if (handshakeSending) return;
+    const minGap = force ? HANDSHAKE_FORCE_MIN_MS : HANDSHAKE_DEBOUNCE_MS;
+    if (handshakeLastSentAt && (now - handshakeLastSentAt) < minGap) return;
+
+    const passphrase = getLocalPassphrase();
+    if (!passphrase) return;
+    // The proof is bound to the peer's nonce; its greeting triggers this again.
+    if (!peerLinkNonce) return;
+
+    handshakeSending = true;
+    handshakeLastSentAt = now;
+
+    const transferId = makeHandshakeTransferId();
+
+    try {
+      const aesKey = await deriveOutboundKey(passphrase, transferId);
+      const obj = { v: 1, kind: 'handshake', ts: now, reason: String(reason || '') };
+      const plain = _enc.encode(JSON.stringify(obj));
+      if (plain.byteLength === 0 || plain.byteLength > MAX_HANDSHAKE_PLAINTEXT_BYTES) return;
+
+      const flags = META_FLAG_ENCRYPTED;
+      const encrypted = await encryptMeta(aesKey, transferId, flags, plain);
+      const frame = encodeMetaFrame(transferId, flags, encrypted);
+      if (!frame) return;
+
+      await transport.send(frame);
+    } catch {
+      // Ignore: handshake is UX-only and must never disrupt the app.
+    } finally {
+      handshakeSending = false;
+    }
+  }
+
+  async function handleInboundHandshakeMetaFrame(frame, transferId) {
+    if (!(frame instanceof Uint8Array) || frame.byteLength < 12) return;
+
+    const flags = frame[9] & 0xff;
+    const metaLen = ((frame[10] << 8) | frame[11]) >>> 0;
+    if (metaLen > 4096) return;
+    if (12 + metaLen !== frame.byteLength) return;
+
+    if ((flags & META_FLAG_CODE) !== 0) {
+      await handleInboundCodeFrame(frame.subarray(12, 12 + metaLen), transferId, flags);
+      return;
+    }
+
+    const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
+    if (!encrypted) {
+      if ((flags & META_FLAG_HELLO) !== 0) handleInboundLinkHello(frame.subarray(12, 12 + metaLen));
+      return;
+    }
+
+    // A well-formed handshake means the peer encrypts with a passphrase, whether
+    // or not we can open it. That is what lets a device that joined without one
+    // ask for it straight away.
+    if (!peerHandshakeSeen) {
+      peerHandshakeSeen = true;
+      if (getLocalCryptoMode() !== 'passphrase') {
+        renderPeerState();
+        updateSendButton();
+      }
+    }
+
+    if (getLocalCryptoMode() !== 'passphrase') return;
+
+    const passphrase = getLocalPassphrase();
+    if (!passphrase) return;
+
+    // Bound the key-derivation work a peer can make this side do.
+    const arrivedAt = Date.now();
+    if (handshakeInboundAt && (arrivedAt - handshakeInboundAt) < HANDSHAKE_INBOUND_MIN_MS) return;
+    handshakeInboundAt = arrivedAt;
+
+    // Only a proof made for this connection, by the other end of it, opens with this key.
+    // This device's own proof sent back to it does not, and neither does an old one.
+    let aesKey = null;
+    try {
+      aesKey = await deriveInboundKey(passphrase, transferId);
+    } catch {
+      return;
+    }
+
+    let payload = frame.subarray(12, 12 + metaLen);
+    try {
+      payload = await decryptMeta(aesKey, transferId, flags, payload);
+    } catch {
+      if (passphraseVerified) {
+        passphraseVerified = false;
+        if (E2E_STATE) E2E_STATE.passphraseVerified = false;
+        renderPeerState();
+        updateSendButton();
+      }
+      ensurePassphraseHandshakeLoop();
+      return;
+    }
+
+    let obj = null;
+    try {
+      obj = JSON.parse(_dec.decode(payload));
+    } catch {
+      return;
+    }
+
+    // Any successful decryption of a reserved-domain handshake META proves the passphrase matches.
+    // Keep the JSON check for debugging / future-proofing, but don't require it for verification.
+    if (!obj || typeof obj !== 'object' || obj.v !== 1 || obj.kind !== 'handshake') {
+      // Still accept as verification if decrypt succeeded.
+    }
+
+    if (!passphraseVerified) {
+      passphraseVerified = true;
+      if (E2E_STATE) E2E_STATE.passphraseVerified = true;
+      ensurePassphraseHandshakeLoop();
+      renderPeerState();
+      updateSendButton();
+      // The peer just proved itself to us; make sure it has our proof too.
+      maybeSendPassphraseHandshake('verified reply', { force: true }).catch(() => {});
+    } else if (obj.reason !== 'verified reply') {
+      // A device still proving itself has not read this one's proof: the last one may have
+      // reached it before it had the passphrase, and this side stopped sending once verified.
+      maybeSendPassphraseHandshake('verified reply', { force: true }).catch(() => {});
+    }
+  }
+
+  async function sendReceipt(transferId, { aesKey = null, status = 'ok', sink = 'discarded', bytes = 0, reason = '' } = {}) {
+    if (!transport || !transportOpen) return;
+    if (!(transferId instanceof Uint8Array) || transferId.length !== 8) return;
+
+    const b = Number.isFinite(bytes) && bytes >= 0 ? Math.floor(bytes) : 0;
+    const receipt = {
+      v: 1,
+      kind: 'receipt',
+      status: status === 'ok' ? 'ok' : 'abort',
+      sink: normalizeReceiptSink(sink),
+      bytes: b,
+    };
+    // Optional machine-readable hint so the sender can explain a refusal.
+    const why = normalizeReceiptReason(reason);
+    if (why && receipt.status === 'abort') receipt.reason = why;
+
+    let plain;
+    try {
+      plain = _enc.encode(JSON.stringify(receipt));
+    } catch {
+      return;
+    }
+
+    if (plain.byteLength === 0 || plain.byteLength > MAX_RECEIPT_PLAINTEXT_BYTES) return;
+
+    let flags = 0;
+    let payload = plain;
+
+    if (aesKey) {
+      flags |= META_FLAG_ENCRYPTED;
+      try {
+        // Receipts have their own nonce + AAD domain: the sender already used
+        // this transfer's metadata nonce for the META frame under the same key.
+        payload = await encryptReceipt(aesKey, transferId, flags, plain);
+      } catch {
+        return;
+      }
+    }
+
+    const frame = encodeMetaFrame(transferId, flags, payload);
+    if (!frame) return;
+
+    // Best-effort; never throw.
+    transport.send(frame).catch(() => {});
+    const short = hexId(transferId).slice(0, 8);
+    addActivity('receipt', `Sent receipt ${receipt.status}/${receipt.sink} (${formatBytes(b)}) for ${short}`);
+  }
+
+  function onTransportControlFrame(data) {
+    // Control frames are rare next to CHUNK frames: filter by type first so the
+    // hot path costs one comparison.
+    const frame = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (frame.byteLength < 9) return;
+
+    const type = frame[0] & 0xff;
+
+    // Flow-control ACK for one of our outbound transfers: open the send window.
+    // Synchronous and order-independent, so it never waits behind the queue.
+    if (type === MSG_ACK) {
+      if (frame.byteLength !== ACK_FRAME_BYTES) return;
+      const flowEntry = outboundTransfers.get(hexId(frame.subarray(1, 9)));
+      if (flowEntry && flowEntry.sender) {
+        flowEntry.sender.handleAck(decodeAckedChunks(frame));
+        // What the receiver has confirmed is what the overall line counts.
+        if (flowEntry.ledgerTransfer && flowEntry.resumeInfo) {
+          updateTransferLedgerTransfer(flowEntry.ledgerTransfer, {
+            confirmedBytes: flowEntry.resumeInfo.resumeFrom + (Number(flowEntry.sender.ackedBytes) || 0),
+          });
+        }
+      } else if (flowEntry && flowEntry.ackTail && flowEntry.ledgerTransfer && flowEntry.resumeInfo) {
+        // Everything has been handed over and the receipt is still to come. An ACK now
+        // opens no window; it says how much more of the file the receiver has. Counted
+        // for the overall line only, and never beyond what was sent.
+        const tail = flowEntry.ackTail;
+        const acked = decodeAckedChunks(frame);
+        let moved = 0;
+        while (Number.isInteger(acked) && tail.ackedChunks < acked && tail.sizes.length > 0) {
+          moved += Number(tail.sizes.shift()) || 0;
+          tail.ackedChunks += 1;
+        }
+        if (moved > 0) {
+          tail.ackedBytes += moved;
+          updateTransferLedgerTransfer(flowEntry.ledgerTransfer, {
+            confirmedBytes: flowEntry.resumeInfo.resumeFrom + tail.ackedBytes,
+          });
+        }
+      }
+      return;
+    }
+
+    if (type !== MSG_ABORT && type !== MSG_META) return;
+
+    // A frame still waiting in this queue when its connection is torn down must not be
+    // applied to the connection that comes next.
+    const epoch = linkEpoch;
+    controlFrameTail = controlFrameTail
+      .then(() => (epoch === linkEpoch ? handleOutboundControlFrame(frame, type) : null))
+      .catch(() => {});
+  }
+
+  async function handleOutboundControlFrame(frame, type) {
+    const transferId = frame.subarray(1, 9);
+
+    // Passphrase verification handshake (encrypted META in reserved transferId domain).
+    if (type === MSG_META && isHandshakeTransferId(transferId)) {
+      await handleInboundHandshakeMetaFrame(frame, transferId);
+      return;
+    }
+
+    const key = hexId(transferId);
+    const entry = outboundTransfers.get(key);
+    if (!entry) return;
+
+    if (type === MSG_ABORT && entry.offer) {
+      handleOfferAnswer(entry, key, 'refused');
+      return;
+    }
+
+    if (type === MSG_ABORT) {
+      if (entry.receiptTimer) {
+        try { clearTimeout(entry.receiptTimer); } catch {}
+        entry.receiptTimer = null;
+      }
+
+      try { if (entry.row) entry.row.setStatus('Stopped by the other device'); } catch {}
+      try {
+        if (entry.sender) {
+          entry.sender.cancel('Receiver cancelled transfer', { notifyPeer: false });
+        }
+      } catch {}
+      if (IS_E2E && E2E_STATE) {
+        E2E_STATE.sentAbortCount = (E2E_STATE.sentAbortCount || 0) + 1;
+        E2E_STATE.lastOutboundOutcome = 'receiver-cancelled';
+      }
+      if (entry.ledgerTransfer) {
+        updateTransferLedgerTransfer(entry.ledgerTransfer, {
+          state: 'receiver-aborted',
+          detail: `Peer aborted ${entry.ledgerTransfer.title || key.slice(0, 8)}`,
+        });
+      }
+      addActivity('warn', `Outbound ${key.slice(0, 8)} aborted by peer`);
+
+      outboundTransfers.delete(key);
+      renderStateStrip();
+      return;
+    }
+
+    // META receipt frame: [type(1)] [transferId(8)] [flags(1)] [metaLen(2)] [metaPayload]
+    if (frame.byteLength < 12) return;
+    const flags = frame[9] & 0xff;
+    const metaLen = ((frame[10] << 8) | frame[11]) >>> 0;
+    if (metaLen > 4096) return;
+    if (12 + metaLen !== frame.byteLength) return;
+
+    let payload = frame.subarray(12, 12 + metaLen);
+    const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
+
+    // A transfer that went out encrypted is only ever confirmed by an encrypted receipt.
+    // A plaintext one is something anybody on the path could have written.
+    if (entry.encrypted && !encrypted) {
+      addActivity('warn', `Ignored an unauthenticated receipt for ${key.slice(0, 8)}`);
+      return;
+    }
+
+    if (encrypted) {
+      // The key this transfer was sent under, kept with it. Nothing is derived here, so a
+      // peer cannot make this side do key derivations by sending receipts.
+      const aesKey = entry.keyHolder ? entry.keyHolder.key : null;
+      if (!aesKey) return;
+
+      try {
+        payload = await decryptReceipt(aesKey, transferId, flags, payload);
+      } catch {
+        return;
+      }
+    }
+
+    let obj = null;
+    try {
+      obj = JSON.parse(_dec.decode(payload));
+    } catch {
+      return;
+    }
+
+    if (!obj || typeof obj !== 'object' || obj.v !== 1 || obj.kind !== 'receipt') return;
+
+    const status = obj.status === 'ok' ? 'ok' : 'abort';
+    const sink = normalizeReceiptSink(obj.sink);
+
+    // Stage 33: the answer to an offer.
+    if (entry.offer) {
+      const reason = normalizeReceiptReason(obj.reason);
+      handleOfferAnswer(entry, key, status === 'ok' && sink === 'accepted' ? 'accepted' : (reason || 'refused'));
+      return;
+    }
+
+    // The receiver refused or stopped a transfer that is still streaming: stop
+    // sending now and let startOutboundTransfer() settle the row with the reason.
+    if (status !== 'ok' && entry.sender) {
+      entry.sender.peerAbortReason = normalizeReceiptReason(obj.reason);
+      try { entry.sender.cancel('Receiver cancelled transfer', { notifyPeer: false }); } catch {}
+      return;
+    }
+
+    if (entry.receiptTimer) {
+      try { clearTimeout(entry.receiptTimer); } catch {}
+      entry.receiptTimer = null;
+    }
+
+    // "ok" has to be about the whole file. A receiver that confirms a different number of
+    // bytes did not get what was sent.
+    const sentTotal = typeof entry.getSentBytes === 'function' ? entry.getSentBytes() : null;
+    const confirmedBytes = Number.isSafeInteger(obj.bytes) ? obj.bytes : -1;
+    if (status === 'ok' && sentTotal !== null && confirmedBytes !== sentTotal) {
+      try {
+        if (entry.row) {
+          entry.row.setStatus('Not confirmed · sizes differ');
+          entry.row.setProgress(-1);
+          entry.row.setOutcome(
+            `The other device reported ${formatBytes(Math.max(0, confirmedBytes))}, but ${formatBytes(sentTotal)} was sent. Treat this file as not delivered and send it again.`,
+            { warn: true }
+          );
+        }
+      } catch {}
+      if (entry.ledgerTransfer) {
+        updateTransferLedgerTransfer(entry.ledgerTransfer, {
+          state: 'receipt-abort',
+          detail: `Receipt size mismatch for ${entry.ledgerTransfer.title || key.slice(0, 8)}`,
+        });
+      }
+      addActivity('warn', `Receipt size mismatch for ${key.slice(0, 8)}: sent ${sentTotal}, confirmed ${confirmedBytes}`);
+      if (IS_E2E && E2E_STATE) E2E_STATE.receiptMismatchCount = (E2E_STATE.receiptMismatchCount || 0) + 1;
+      outboundTransfers.delete(key);
+      renderStateStrip();
+      return;
+    }
+
+    if (status === 'ok') {
+      const deliveredDetail = {
+        saved: 'Delivered and saved by peer',
+        download: 'Delivered and handed to the peer’s browser as a download',
+        shown: 'Delivered and shown by peer',
+      }[sink] || 'Delivered and discarded by peer';
+      try {
+        if (entry.row) {
+          entry.row.setStatus('Delivered');
+          entry.row.setOutcome(DELIVERED_TEXT[sink] || DELIVERED_TEXT.saved, { ok: sink !== 'discarded', warn: sink === 'discarded' });
+        }
+      } catch {}
+      if (entry.ledgerTransfer) {
+        updateTransferLedgerTransfer(entry.ledgerTransfer, {
+          state: sink === 'shown' ? 'delivered-text' : `delivered-${sink}`,
+          sink,
+          detail: deliveredDetail,
+        });
+      }
+      addActivity('receipt', `Receipt ok (${sink}) for ${key.slice(0, 8)}`);
+      entry.delivered = true;
+      sessionFinishedTransfers += 1;
+      if (IS_E2E && E2E_STATE) {
+        E2E_STATE.deliveredCount = (E2E_STATE.deliveredCount || 0) + 1;
+        if (sink === 'saved') E2E_STATE.deliveredSavedCount = (E2E_STATE.deliveredSavedCount || 0) + 1;
+        if (sink === 'download') E2E_STATE.deliveredDownloadCount = (E2E_STATE.deliveredDownloadCount || 0) + 1;
+        if (sink === 'discarded') E2E_STATE.deliveredDiscardCount = (E2E_STATE.deliveredDiscardCount || 0) + 1;
+        if (sink === 'shown') E2E_STATE.deliveredTextCount = (E2E_STATE.deliveredTextCount || 0) + 1;
+      }
+      renderStateStrip();
+    } else {
+      const reason = normalizeReceiptReason(obj.reason);
+      const refusal = reason ? describeReceiverRefusal(reason) : null;
+      try {
+        if (entry.row) {
+          entry.row.setStatus(refusal ? refusal.status : 'Stopped by the other device');
+          if (refusal) {
+            entry.row.setProgress(-1);
+            entry.row.setOutcome(refusal.outcome, { warn: true });
+          }
+        }
+      } catch {}
+      if (entry.ledgerTransfer) {
+        updateTransferLedgerTransfer(entry.ledgerTransfer, {
+          state: 'receipt-abort',
+          detail: `Receiver aborted ${entry.ledgerTransfer.title || key.slice(0, 8)}`,
+        });
+      }
+      addActivity('receipt', `Receipt abort for ${key.slice(0, 8)}`);
+    }
+
+    outboundTransfers.delete(key);
+    renderStateStrip();
+  }
+
+  function createTransport() {
+    linkEpoch += 1;
+    resetLinkBinding();
+    localLinkNonce = createLinkNonce();
+    transport = new EpheraTransport({
+      sendCandidate: (candidate) => sendSignal({ candidate }, peerId),
+    }, getIceServers() || undefined, getRtcConfig() || undefined);
+
+    transport.onOpen = () => {
+      transportOpen = true;
+      const recovered = linkRecoveryActive;
+      endLinkRecovery();
+      clearConnectGuidance();
+      clearNotice();
+      if (recovered && (outboundResumables.size > 0 || inboundPartials.size > 0)) {
+        addActivity('transfer', 'Connection back; interrupted transfers continue once both devices are verified');
+      }
+      if (recovered) scheduleOfferReaskCheck();
+      setStatus('P2P connected');
+      sendLocalCapabilities('transport open', peerId);
+      // Announce our crypto mode right away (ready or not) so each side can
+      // tell the person whether a passphrase is still missing.
+      try { sendReadySignal(); } catch {}
+      renderPeerState();
+      updateSendButton();
+      if (E2E_STATE) E2E_STATE.transportOpen = true;
+      startLinkLiveness();
+      startRouteProbe();
+      showSecurityCode(transport);
+      // First frame on the channel: the passphrase proof below is bound to both nonces.
+      sendLinkHello();
+      maybeSendPassphraseHandshake('transport open').catch(() => {});
+      ensurePassphraseHandshakeLoop();
+    };
+
+    transport.onClose = handleTransportEnded;
+    transport.onError = handleTransportEnded;
+    transport.onState = handleTransportState;
+
+    // If no channel appears soon, say why that might be.
+    clearConnectGuidance();
+    connectSlowTimer = setTimeout(() => {
+      connectSlowTimer = null;
+      if (transportOpen || !transport) return;
+      connectSlow = true;
+      renderStateStrip();
+    }, CONNECT_SLOW_MS);
+    connectDeadlineTimer = setTimeout(() => {
+      connectDeadlineTimer = null;
+      if (transportOpen || !transport) return;
+      addActivity('warn', 'No connection before the deadline; giving up on this attempt');
+      handleTransportEnded();
+    }, E2E_CONNECT_DEADLINE_MS || CONNECT_DEADLINE_MS);
+
+    // Drain any candidates that arrived before transport existed.
+    if (pendingIce.length > 0) {
+      const list = pendingIce;
+      pendingIce = [];
+      for (const c of list) {
+        transport.addIceCandidate(c).catch(() => {});
+      }
+    }
+
+    initReceiver();
+
+    // Listen for peer control frames (ABORT + META receipt) for outbound transfers.
+    transport.addEventListener('chunk', onTransportControlFrame);
+  }
+
+  function clearConnectGuidance() {
+    if (connectSlowTimer) {
+      clearTimeout(connectSlowTimer);
+      connectSlowTimer = null;
+    }
+    if (connectDeadlineTimer) {
+      clearTimeout(connectDeadlineTimer);
+      connectDeadlineTimer = null;
+    }
+    connectSlow = false;
+  }
+
+  /**
+   * Throw away a half-built connection but keep the room, so the same invite
+   * keeps working. Only meaningful for the device that created the room.
+   */
+  function resetPeerLink() {
+    linkEpoch += 1;
+    resetLinkBinding();
+    resetOutboundQueue();
+    clearConnectGuidance();
+    peerReady = false;
+    peerStateKnown = false;
+    peerSessionToken = '';
+    peerCapabilities = null;
+    capabilitiesCompatible = false;
+    compatibilityReason = 'Protocol negotiation pending';
+    peerCryptoMode = 'none';
+    peerHandshakeSeen = false;
+    peerMeaning = null;
+    resetPassphraseVerification();
+    restartInFlight = false;
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    pendingIce = [];
+    lastIceState = null;
+
+    if (sessionManager) {
+      sessionManager.handleClose();
+      sessionManager.destroy();
+      sessionManager = null;
+    }
+    if (receiver) {
+      receiver.destroy();
+      receiver = null;
+    }
+    if (transport) {
+      transport.destroy();
+      transport = null;
+    }
+
+    if (E2E_STATE) {
+      E2E_STATE.peerReady = false;
+      E2E_STATE.capabilitiesCompatible = false;
+      E2E_STATE.compatibilityReason = compatibilityReason;
+      E2E_STATE.peerProtocolVersion = null;
+      E2E_STATE.iceConnectionState = null;
+      E2E_STATE.restartInFlight = false;
+      E2E_STATE.liveness = false;
+    }
+
+    renderPeerState();
+    updateSendButton();
+  }
+
+  // Stage 33: with a device that takes the beat, one that vanishes is noticed in seconds
+  // (transport.js startLiveness).
+  function startLinkLiveness() {
+    if (!transport || !transportOpen || !capabilitiesCompatible) return;
+    if (!peerSupportsFeature(peerCapabilities, FEATURE_ALIVE)) return;
+    transport.startLiveness(encodeAliveFrame());
+    if (E2E_STATE) E2E_STATE.liveness = true;
+  }
+
+  /**
+   * The WebRTC transport closed or errored. Say what happened instead of
+   * silently dropping the person back at the start.
+   */
+  function handleTransportEnded() {
+    if (transport && transport.wentSilent) {
+      addActivity('conn', `Nothing heard from the other device for ${LIVENESS_QUIET_MS / 1000} seconds`);
+      if (E2E_STATE) E2E_STATE.silentDrops = (E2E_STATE.silentDrops || 0) + 1;
+    }
+    const wasOpen = transportOpen;
+    const hadLiveTransfers = hasLiveTransfers();
+    const hadOwnTransfers = ownLiveTransfers > 0 || hasUnconfirmedOutbound();
+
+    // A working connection dropped, or an attempt to replace one did not work out: keep the
+    // room and connect again, so interrupted transfers can continue (Stage 26). Not when the
+    // other device has said it is leaving.
+    if ((wasOpen || linkRecoveryActive) && activeRoomId && !peerLeftDeliberately) {
+      beginLinkRecovery({ wasOpen, hadLiveTransfers });
+      return;
+    }
+
+    if (!wasOpen && isInitiator && activeRoomId && ws && ws.readyState === WebSocket.OPEN) {
+      resetPeerLink();
+      setStatus('Could not connect to the other device. The room is still open.');
+      showNotice({
+        tone: 'warn',
+        title: 'Could not connect to the other device',
+        text: `${CONNECT_FAILED_TEXT} The room is still open, so they can try the same invite again.`,
+      });
+      return;
+    }
+
+    if (!endLink(api, wasOpen ? {
+      tone: hadOwnTransfers ? 'error' : 'info',
+      title: peerLeftDeliberately ? `${deviceLabel(api)} left` : `${deviceLabel(api)} disconnected`,
+      text: hadOwnTransfers
+        ? 'What was moving between it and this device was stopped. The other devices are still connected.'
+        : 'The other devices are still connected.',
+    } : {
+      tone: 'warn',
+      title: `Could not connect to ${deviceLabel(api, 'the new device')}`,
+      text: CONNECT_FAILED_TEXT,
+    })) return;
+
+    if (wasOpen) {
+      showNotice({
+        tone: hadLiveTransfers ? 'error' : 'info',
+        title: 'The connection to the other device ended',
+        text: hadLiveTransfers
+          ? 'A transfer was still running and was stopped. Nothing is kept, so reconnect and send that file again from the start.'
+          : 'They left, closed the tab, or the network dropped. Start or join a room to connect again.',
+      });
+    } else {
+      showNotice({
+        tone: 'warn',
+        title: 'Could not connect to the other device',
+        text: CONNECT_FAILED_TEXT,
+      });
+    }
+  }
+
+  /**
+   * Stage 26: the peer link is gone but the room is not. Running transfers become
+   * interrupted ones (kept in memory), the link is reset, and the device that made the
+   * room offers a new connection. Whoever comes back has to pass the same checks as before
+   * anything continues. If no connection is back within LINK_RECOVERY_MS, the session ends
+   * the way it always did.
+   */
+  function beginLinkRecovery({ wasOpen = false } = {}) {
+    // Senders still running were cut off by the link, not stopped by anybody.
+    for (const s of activeSenders) {
+      try { s.linkLost = true; } catch {}
+    }
+    interruptTransfersAwaitingReceipt();
+    interruptOutboundOffers();
+    interruptInboundOffers();
+
+    resetPeerLink();
+    transportOpen = false;
+    stopRouteProbe();
+    showSecurityCode(null);
+    if (E2E_STATE) {
+      E2E_STATE.transportOpen = false;
+      if (wasOpen) E2E_STATE.linkRecoveries = (E2E_STATE.linkRecoveries || 0) + 1;
+    }
+
+    if (!linkRecoveryActive) {
+      linkRecoveryActive = true;
+      if (E2E_STATE) E2E_STATE.linkRecoveryActive = true;
+      linkRecoveryTimer = setTimeout(giveUpLinkRecovery, LINK_RECOVERY_MS);
+      addActivity('conn', 'Connection to the other device lost; reconnecting in the same room');
+      showNotice({
+        tone: 'warn',
+        title: 'Connection lost. Reconnecting…',
+        text: 'The room is still open. Transfers that were running continue from where they stopped once the other device is back.',
+      });
+    }
+    setStatus('Reconnecting to the other device…');
+
+    if (isInitiator) scheduleRecoveryOffer();
+    else if (!ws || ws.readyState !== WebSocket.OPEN) scheduleSignalingReconnect();
+    updateSendButton();
+    scheduleOverallRender({ now: true });
+  }
+
+  function endLinkRecovery({ quiet = false } = {}) {
+    if (recoveryOfferTimer) {
+      clearTimeout(recoveryOfferTimer);
+      recoveryOfferTimer = null;
+    }
+    if (linkRecoveryTimer) {
+      clearTimeout(linkRecoveryTimer);
+      linkRecoveryTimer = null;
+    }
+    if (!linkRecoveryActive) return;
+    linkRecoveryActive = false;
+    if (E2E_STATE) E2E_STATE.linkRecoveryActive = false;
+    if (!quiet) addActivity('conn', 'Reconnected to the other device');
+    scheduleOverallRender({ now: true });
+  }
+
+  function giveUpLinkRecovery({ peerLeft = false } = {}) {
+    linkRecoveryTimer = null;
+    if (!linkRecoveryActive) return;
+    endLinkRecovery({ quiet: true });
+    if (transportOpen) return;
+    const hadInterrupted = outboundResumables.size > 0 || inboundPartials.size > 0;
+    if (!endLink(api, {
+      tone: peerLeft ? 'info' : 'error',
+      title: peerLeft ? `${deviceLabel(api)} left` : `${deviceLabel(api)} did not come back`,
+      text: hadInterrupted
+        ? 'Its interrupted transfers were stopped and nothing partial was kept. The other devices are still connected.'
+        : 'The other devices are still connected.',
+    })) return;
+    let text = 'They left, closed the tab, or the network dropped. Start or join a room to connect again.';
+    if (peerLeft) {
+      text = hadInterrupted
+        ? 'They left the room, so the interrupted transfers were stopped and nothing partial was kept.'
+        : 'They left the room. Start or join a room to connect again.';
+    } else if (hadInterrupted) {
+      text = 'It could not be restored within two minutes, so the interrupted transfers were stopped and nothing partial was kept. Start or join a room to connect again.';
+    }
+    showNotice({
+      tone: peerLeft ? 'info' : 'error',
+      title: 'The connection to the other device ended',
+      text,
+    });
+  }
+
+  // The device that made the room offers the replacement connection.
+  function scheduleRecoveryOffer() {
+    if (!isInitiator || recoveryOfferTimer) return;
+    recoveryOfferTimer = setTimeout(async () => {
+      recoveryOfferTimer = null;
+      if (!linkRecoveryActive || !isInitiator || transportOpen) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        // Offered again once signaling is back (attemptSignalingReconnect).
+        scheduleSignalingReconnect();
+        return;
+      }
+      // An attempt nobody answered is replaced, not stacked.
+      if (transport) resetPeerLink();
+      try {
+        await startConnection();
+      } catch {
+        addActivity('warn', 'Could not create the connection offer');
+        if (transport && !transportOpen) handleTransportEnded();
+      }
+    }, 750);
+  }
+
+  /**
+   * A connection offer that is not a renegotiation of the current connection (a new
+   * session id in its o= line) means the other device started over after a drop.
+   */
+  function isFreshConnectionOffer(sdp) {
+    try {
+      const current = transport && transport.pc && transport.pc.remoteDescription
+        ? transport.pc.remoteDescription.sdp
+        : '';
+      const sessionId = (text) => {
+        const m = /^o=\S+\s+(\S+)\s/m.exec(String(text || ''));
+        return m ? m[1] : '';
+      };
+      const next = sessionId(sdp && sdp.sdp);
+      const prev = sessionId(current);
+      return !!(next && prev && next !== prev);
+    } catch {
+      return false;
+    }
+  }
+
+  async function startConnection() {
+    createTransport();
+    const offer = await transport.createOffer();
+    noteDescriptionRetry();
+    sendSignal({ sdp: offer }, peerId);
+  }
+
+  // The browser refused a description it had just made, and the transport made it again on
+  // a new peer connection (transport.js _startOver).
+  function noteDescriptionRetry() {
+    const retries = transport ? transport.takeDescriptionRetries() : 0;
+    if (retries === 0) return;
+    addActivity('warn', 'This browser refused its own connection description; made it again on a new connection');
+    if (E2E_STATE) E2E_STATE.descriptionRetries = (E2E_STATE.descriptionRetries || 0) + retries;
+  }
+
+  async function handleSignal(payload) {
+    if (!payload || typeof payload !== 'object') return;
+
+    if (payload.app) {
+      handleAppSignal(payload.app);
+    }
+
+    if (payload.sdp) {
+      if (payload.sdp.type === 'offer') {
+        // The other device started over after a drop: the old connection is gone even if
+        // this side has not noticed yet (Stage 26).
+        if (transport && isFreshConnectionOffer(payload.sdp)) {
+          addActivity('conn', 'The other device offered a new connection; replacing the old one');
+          if (transportOpen) beginLinkRecovery({ wasOpen: true });
+          else resetPeerLink();
+        }
+        if (!transport) createTransport();
+        const answer = await transport.handleOffer(payload.sdp);
+        noteDescriptionRetry();
+        sendSignal({ sdp: answer }, peerId);
+      } else {
+        if (transport) {
+          await transport.handleAnswer(payload.sdp);
+          if (restartInFlight) {
+            restartInFlight = false;
+            if (E2E_STATE) E2E_STATE.restartInFlight = false;
+            setStatus('P2P connected');
+          }
+        }
+      }
+    }
+
+    if (payload.candidate) {
+      if (transport) {
+        try {
+          await transport.addIceCandidate(payload.candidate);
+        } catch {
+          // One unusable candidate does not end the attempt; others may still work.
+        }
+      } else {
+        // Candidate can arrive before offer in some networks.
+        // Queue it until transport exists.
+        if (pendingIce.length < 256) pendingIce.push(payload.candidate);
+      }
+    }
+  }
+
+  function handleAppSignal(app) {
+    if (!app || typeof app.type !== 'string') return;
+
+    if (app.type === 'capabilities') {
+      const incoming = sanitizeCapabilities(app.payload);
+      if (!incoming) {
+        peerCapabilities = null;
+        capabilitiesCompatible = false;
+        compatibilityReason = 'Invalid peer capabilities payload';
+        if (E2E_STATE) {
+          E2E_STATE.capabilitiesCompatible = false;
+          E2E_STATE.compatibilityReason = compatibilityReason;
+          E2E_STATE.peerProtocolVersion = null;
+        }
+        addActivity('warn', compatibilityReason);
+        setStatus(compatibilityReason);
+        renderPeerState();
+        updateSendButton();
+        if (localReady) {
+          try { sendReadySignal(); } catch {}
+        }
+        return;
+      }
+
+      peerCapabilities = incoming;
+      const result = evaluateCapabilitiesCompatibilityState();
+
+      if (result.ok) {
+        addActivity('conn', `Protocol compatible (negotiated v${result.negotiatedVersion})`);
+        startLinkLiveness();
+        startCodeExchange();
+      } else {
+        addActivity('warn', compatibilityReason);
+        setStatus(compatibilityReason);
+      }
+
+      renderPeerState();
+      updateSendButton();
+      if (localReady) {
+        try { sendReadySignal(); } catch {}
+      }
+      return;
+    }
+
+    if (app.type === 'ready') {
+      // The other device pressed Leave room: nothing will come back, so a connection that
+      // is being restored ends now instead of after LINK_RECOVERY_MS (Stage 26).
+      if (app.payload && app.payload.leaving === true) {
+        addActivity('conn', 'The other device left the room');
+        peerLeftDeliberately = true;
+        if (linkRecoveryActive && !transportOpen) {
+          giveUpLinkRecovery({ peerLeft: true });
+          return;
+        }
+      }
+      peerReady = !!(app.payload && app.payload.value);
+      peerStateKnown = true;
+      peerSessionToken = isFileId(app.payload && app.payload.sid) ? app.payload.sid : '';
+      deviceName = sanitizeDeviceName(app.payload && app.payload.name) || deviceName;
+      settleForeignInboundOffers(peerSessionToken);
+      peerCryptoMode = (app.payload && app.payload.cryptoMode === 'passphrase')
+        ? 'passphrase'
+        : 'none';
+      addActivity('conn', `Peer readiness update: ${peerReady ? 'ready' : 'not ready'} (crypto=${peerCryptoMode})`);
+
+      renderPeerState();
+      updateSendButton();
+      maybeSendPassphraseHandshake('peer ready').catch(() => {});
+      ensurePassphraseHandshakeLoop();
+      if (E2E_STATE) E2E_STATE.peerReady = peerReady;
+      return;
+    }
+
+    // Inbound only. This build never sends a file's type or size through the
+    // signaling server (the encrypted peer-to-peer META frame carries them);
+    // an older peer may still send this hint, so it is displayed, not required.
+    if (app.type === 'meaning') {
+      const mr = new MeaningReceiver();
+      mr.onMeaning = (meaning) => {
+        const parts = [];
+        if (meaning.category) parts.push(meaning.category);
+        if (meaning.sizeRange) parts.push(meaning.sizeRange);
+        if (meaning.mimeHint) parts.push(meaning.mimeHint);
+        peerMeaning = parts.join(' / ') || 'unknown';
+        renderPeerState();
+      };
+      mr.handle(app.payload);
+    }
+  }
+
+  function handleTransportState(e) {
+    const state = e && e.iceConnectionState ? e.iceConnectionState : null;
+    if (E2E_STATE) E2E_STATE.iceConnectionState = state;
+
+    if (!state) return;
+    if (state !== lastIceState) {
+      addActivity('conn', `ICE state: ${state}`);
+      lastIceState = state;
+    }
+    if (!isInitiator) return;
+    if (!transportOpen) return;
+
+    // Attempt ICE restart if the connection looks unhealthy.
+    if (state === 'failed') {
+      triggerIceRestart('ice failed').catch(() => {});
+      return;
+    }
+
+    if (state === 'disconnected') {
+      // Give it a short window to self-heal; restart if it stays disconnected.
+      if (restartTimer) return;
+      restartTimer = setTimeout(() => {
+        restartTimer = null;
+        if (!transport || transport.destroyed) return;
+        if (!transport.pc) return;
+        if (transport.pc.iceConnectionState !== 'disconnected') return;
+        triggerIceRestart('ice disconnected').catch(() => {});
+      }, 1500);
+    }
+  }
+
+  async function triggerIceRestart(reason) {
+    if (!isInitiator) return;
+    if (restartInFlight) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      // Best-effort: try to regain signaling so ICE restart can happen.
+      addActivity('warn', `ICE restart deferred (${reason}): signaling unavailable`);
+      scheduleSignalingReconnect();
+      return;
+    }
+    if (!transport || transport.destroyed) return;
+
+    restartInFlight = true;
+    if (E2E_STATE) {
+      E2E_STATE.restartInFlight = true;
+      E2E_STATE.restartCount = (E2E_STATE.restartCount || 0) + 1;
+    }
+
+    try {
+      const offer = await transport.createOffer({ iceRestart: true });
+      sendSignal({ sdp: offer }, peerId);
+      addActivity('conn', `ICE restart triggered (${reason})`);
+      setStatus(`Reconnecting (${reason})`);
+    } catch (err) {
+      restartInFlight = false;
+      if (E2E_STATE) E2E_STATE.restartInFlight = false;
+      addActivity('warn', `ICE restart failed (${reason})`);
+      throw err;
+    }
+  }
+
+  async function startOutboundTransfer(entry, { weight, passphrase, markE2E = false, ledgerTransfer = null, resume = null, text = null } = {}) {
+    const file = entry && entry.file ? entry.file : entry;
+    if (!file || !transport) return false;
+
+    const relativePath = sanitizeRelativeTransferPath(entry && entry.relativePath);
+    const displayName = getOutboundEntryDisplayName(entry && entry.file ? entry : { file });
+    const totalBytes = Number(file.size) || 0;
+
+    // Stage 26: a resumed transfer is the same file (same id, same row) continuing from
+    // the point the receiver confirmed. `sentBytes` below counts this transfer only; the
+    // row shows the whole file.
+    const fileId = resume && resume.fileId ? resume.fileId : createFileId();
+    const resumeFrom = resume
+      ? Math.max(0, Math.min(totalBytes, Math.floor(Number(resume.offset) || 0)))
+      : 0;
+    const startSessionEpoch = sessionEpoch;
+    // The device this file is for: the one connected when it was sent.
+    const peerToken = resume ? resume.peerToken : peerSessionToken;
+    let paused = false;
+
+    liveTransferCount += 1;
+    ownLiveTransfers += 1;
+    syncTransferWakeLock();
+    // The title says "Transferring…" from here on, as it does when a file comes in.
+    renderStateStrip();
+    addActivity('transfer', resume
+      ? `Outbound resume: ${displayName} from ${formatBytes(resumeFrom)} of ${formatBytes(totalBytes)}`
+      : `Outbound start: ${displayName} (${formatBytes(file.size || 0)})`);
+    if (resume && E2E_STATE) {
+      E2E_STATE.resumedOutboundCount = (E2E_STATE.resumedOutboundCount || 0) + 1;
+      E2E_STATE.lastOutboundResumeOffset = resumeFrom;
+    }
+    if (ledgerTransfer) {
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        title: displayName,
+        totalBytes: totalBytes || 0,
+        state: 'sending',
+        detail: `Streaming ${displayName}`,
+      });
+    }
+    let sentBytes = 0;
+    let lastPct = null;
+    const speedMeter = new RateMeter();
+    let lastSpeedTs = 0;
+    let cancelled = false;
+
+    const row = resume && resume.row ? resume.row : addTransferRow({
+      direction: 'out',
+      title: displayName,
+      device: api,
+    });
+    if (text !== null) row.setMessage(text);
+    else if (!resume && canPreview(file.type, totalBytes)) row.setThumbnail(file);
+
+    const srcReader = (resumeFrom > 0 ? file.slice(resumeFrom) : file).stream().getReader();
+    const stream = new ReadableStream({
+      async pull(controller) {
+        let readResult;
+        try {
+          readResult = await srcReader.read();
+        } catch (err) {
+          try { controller.error(err); } catch {}
+          try { srcReader.releaseLock(); } catch {}
+          return;
+        }
+
+        const { done, value } = readResult;
+        if (done) {
+          controller.close();
+          try { srcReader.releaseLock(); } catch {}
+          return;
+        }
+
+        const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
+        sentBytes += u8.byteLength;
+        row.setBytes(resumeFrom + sentBytes);
+        if (ledgerTransfer) {
+          updateTransferLedgerTransfer(ledgerTransfer, {
+            bytes: resumeFrom + sentBytes,
+            state: cancelled ? 'cancelling' : 'sending',
+          });
+        }
+
+        if (markE2E && E2E_STATE) E2E_STATE.sentBytes = sentBytes;
+        if (IS_E2E && E2E_STATE) E2E_STATE.sentTotalBytes += u8.byteLength;
+
+        const now = performance.now();
+        if (now - lastSpeedTs >= 250) {
+          lastSpeedTs = now;
+          speedMeter.sample(now, sentBytes);
+          const bps = speedMeter.rate();
+          if (bps > 0) row.setSpeed(`${formatBytes(bps)}/s`);
+        }
+
+        if (!cancelled && totalBytes > 0) {
+          const pct = Math.min(100, Math.floor(((resumeFrom + sentBytes) / totalBytes) * 100));
+          row.setProgress(pct);
+          if (pct !== lastPct) {
+            lastPct = pct;
+            row.setStatus(resume ? `Continuing · ${pct}%` : `Sending · ${pct}%`);
+          }
+        }
+
+        controller.enqueue(u8);
+      },
+
+      cancel() {
+        try {
+          const p = srcReader.cancel();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch {}
+        try { srcReader.releaseLock(); } catch {}
+      },
+    });
+
+    // What the receiver needs to show how far the whole run has got (client/tally.js).
+    const runNow = ledgerTransfer && outboundTally.has(ledgerTransfer) ? outboundTally.snapshot() : null;
+
+    // Holds this transfer's key so the receipt can be opened with it later.
+    const keyHolder = { key: null };
+    const localSender = new EpheraSender(transport, {
+      weight,
+      ...(passphrase ? {
+        deriveKey: async (id) => {
+          keyHolder.key = await deriveOutboundKey(passphrase, id);
+          return keyHolder.key;
+        },
+      } : null),
+      // Only apply a window if the peer will actually acknowledge chunks.
+      flowWindowChunks: peerSupportsFlowControl() ? FLOW_WINDOW_CHUNKS : 0,
+      meta: {
+        name: file.name || null,
+        type: file.type || null,
+        // Always stated, zero included: the receiver checks what it got against it. For a
+        // resumed transfer it is what this transfer carries; `total` is the whole file.
+        size: totalBytes - resumeFrom,
+        path: relativePath || null,
+        fid: fileId,
+        ...(text !== null ? { kind: 'text' } : null),
+        // Stage 33: the offer the other device accepted this file under.
+        ...(entry && entry.offerId ? { offer: entry.offerId } : null),
+        ...(resume ? { off: resumeFrom, total: totalBytes } : null),
+        ...(runNow && runNow.runId
+          ? { run: runNow.runId, runFiles: runNow.joined, runBytes: runNow.grossBytes }
+          : null),
+      },
+    });
+    activeSenders.add(localSender);
+
+    row.setStatus(resume ? 'Continuing' : 'Sending');
+    row.setCancel(() => {
+      cancelled = true;
+      row.setStatus('Stopping');
+      addActivity('warn', `Outbound cancel requested: ${displayName}`);
+      if (ledgerTransfer) {
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          state: 'cancelling',
+          detail: `Cancelling ${displayName}`,
+        });
+      }
+      try { localSender.cancel('Transfer cancelled by sender'); } catch {}
+    });
+
+    // Start immediately so transferId is assigned synchronously.
+    const startPromise = localSender.start(stream);
+    const transferId = localSender.transferId;
+    const transferKey = transferId ? hexId(transferId) : null;
+    const clearOutboundTracking = () => {
+      if (!transferKey) return;
+      const tracked = outboundTransfers.get(transferKey);
+      if (tracked && tracked.receiptTimer) {
+        try { clearTimeout(tracked.receiptTimer); } catch {}
+        tracked.receiptTimer = null;
+      }
+      outboundTransfers.delete(transferKey);
+    };
+    if (transferKey) {
+      outboundTransfers.set(transferKey, {
+        row,
+        sender: localSender,
+        receiptTimer: null,
+        delivered: false,
+        ledgerTransfer,
+        // What a genuine receipt has to match.
+        encrypted: !!passphrase,
+        keyHolder,
+        getSentBytes: () => sentBytes,
+        // Stage 26: enough to continue this file if the link drops before the receipt.
+        // A message is not continued after a drop; it is short enough to send again.
+        resumeInfo: text === null ? { fileId, entry, totalBytes, weight, resumeFrom, peerToken } : null,
+        ackedBytesAtFinish: 0,
+        ackTail: null,
+      });
+      addActivity('transfer', `Outbound transfer id=${transferKey.slice(0, 8)} weight=${Math.max(1, Number(weight) || 1)}`);
+    }
+
+    try {
+      await startPromise;
+
+      // The receiver refused or stopped this transfer while the last of it was going out.
+      // The send finished all the same, but nothing was delivered: settle it below like
+      // any other refusal instead of calling it sent.
+      if (!cancelled && localSender.cancelReason) throw new Error(String(localSender.cancelReason));
+
+      row.setBytes(totalBytes || sentBytes);
+      if (totalBytes > 0) row.setProgress(100);
+      row.setSpeed('');
+
+      if (cancelled) {
+        row.setStatus('Cancelled');
+        addActivity('warn', `Outbound cancelled: ${displayName}`);
+        if (ledgerTransfer) {
+          updateTransferLedgerTransfer(ledgerTransfer, {
+            bytes: totalBytes || sentBytes,
+            state: 'cancelled',
+            detail: `Cancelled ${displayName}`,
+          });
+        }
+        if (E2E_STATE) E2E_STATE.lastOutboundOutcome = 'sender-cancelled';
+        clearOutboundTracking();
+        return false;
+      }
+
+      let awaitingReceipt = false;
+      if (transferKey) {
+        const entry = outboundTransfers.get(transferKey);
+        if (entry) {
+          // Release sender reference after successful send; keep row only until receipt or timeout.
+          entry.ackedBytesAtFinish = Number(localSender.ackedBytes) || 0;
+          // What the receiver had not acknowledged yet, so the overall line keeps moving
+          // until the receipt arrives (sizes only; see the ACK branch).
+          const tail = localSender.ackTail;
+          entry.ackTail = tail && Array.isArray(tail.sizes)
+            ? {
+              ackedChunks: Math.max(0, Math.floor(Number(tail.ackedChunks) || 0)),
+              sizes: tail.sizes.slice(),
+              ackedBytes: entry.ackedBytesAtFinish,
+            }
+            : null;
+          entry.sender = null;
+          awaitingReceipt = true;
+
+          entry.receiptTimer = setTimeout(() => {
+            const cur = outboundTransfers.get(transferKey);
+            if (!cur) return;
+            if (!cur.delivered) {
+              try { if (cur.row) cur.row.setStatus('Sent · the other device did not confirm'); } catch {}
+              if (cur.ledgerTransfer) {
+                updateTransferLedgerTransfer(cur.ledgerTransfer, {
+                  state: 'receipt-timeout',
+                  detail: `Receipt timeout for ${cur.ledgerTransfer.title || transferKey.slice(0, 8)}`,
+                });
+              }
+              addActivity('warn', `Receipt timeout for ${transferKey.slice(0, 8)}`);
+            }
+            outboundTransfers.delete(transferKey);
+            renderStateStrip();
+          }, RECEIPT_TIMEOUT_MS);
+        }
+      }
+
+      row.setStatus(awaitingReceipt ? 'Sent · waiting for the other device to confirm' : 'Sent');
+      if (ledgerTransfer) {
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          bytes: totalBytes || sentBytes,
+          state: awaitingReceipt ? 'awaiting-receipt' : 'sent',
+          detail: awaitingReceipt
+            ? `Awaiting receiver receipt for ${displayName}`
+            : `Sent ${displayName}`,
+        });
+      }
+      addActivity('transfer', awaitingReceipt
+        ? `Outbound sent: ${displayName} (awaiting receipt)`
+        : `Outbound sent: ${displayName}`);
+      if (IS_E2E && E2E_STATE) E2E_STATE.sentDoneCount = (E2E_STATE.sentDoneCount || 0) + 1;
+      if (markE2E && E2E_STATE) E2E_STATE.sentDone = true;
+      return true;
+    } catch (err) {
+      const cancellationReason = String(localSender.cancelReason || '').trim();
+      const receiverCancelled = cancellationReason === 'Receiver cancelled transfer';
+
+      // Stage 26: cut off by the link, not stopped by anybody. Keep what is needed to
+      // continue from the point the receiver confirmed, while this session lasts.
+      if (!cancelled && !cancellationReason && localSender.linkLost && text === null
+        && sessionEpoch === startSessionEpoch && activeRoomId) {
+        clearOutboundTracking();
+        paused = true;
+        registerOutboundResumable({
+          fileId,
+          entry,
+          totalBytes,
+          weight,
+          row,
+          ledgerTransfer,
+          offset: resumeFrom + (Number(localSender.ackedBytes) || 0),
+          peerToken,
+        });
+        return false;
+      }
+
+      if (cancelled || cancellationReason) {
+        const state = receiverCancelled ? 'receiver-cancelled' : 'cancelled';
+        const refusal = receiverCancelled ? describeReceiverRefusal(localSender.peerAbortReason) : null;
+        const status = refusal ? refusal.status : 'Cancelled';
+        row.setStatus(status);
+        row.setProgress(-1);
+        row.setSpeed('');
+        if (refusal) row.setOutcome(refusal.outcome, { warn: true });
+        addActivity('warn', `Outbound ${status}: ${displayName}`);
+        if (ledgerTransfer) {
+          updateTransferLedgerTransfer(ledgerTransfer, {
+            bytes: totalBytes || sentBytes,
+            state,
+            detail: receiverCancelled
+              ? `Receiver cancelled ${displayName}`
+              : `Cancelled ${displayName}`,
+          });
+        }
+        if (E2E_STATE) {
+          E2E_STATE.lastOutboundOutcome = receiverCancelled
+            ? 'receiver-cancelled'
+            : 'sender-cancelled';
+        }
+        clearOutboundTracking();
+        return false;
+      }
+
+      row.setStatus('Failed');
+      addActivity('warn', `Outbound aborted: ${displayName} (${err && err.message ? err.message : 'send failed'})`);
+      if (ledgerTransfer) {
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          bytes: totalBytes || sentBytes,
+          state: 'aborted',
+          detail: `Aborted ${displayName}`,
+          outcome: err && err.message ? err.message : 'send failed',
+        });
+      }
+      if (IS_E2E && E2E_STATE) E2E_STATE.sentAbortCount = (E2E_STATE.sentAbortCount || 0) + 1;
+      if (IS_E2E && E2E_STATE && !E2E_STATE.error) {
+        const detail = err && err.message ? err.message : 'send failed';
+        const name = displayName || 'unknown';
+        E2E_STATE.error = `send failed (${name}): ${detail}`;
+      }
+
+      clearOutboundTracking();
+      return false;
+    } finally {
+      activeSenders.delete(localSender);
+      // A paused transfer keeps the Cancel button registerOutboundResumable() gave it.
+      if (!paused) row.setCancel(null);
+      liveTransferCount = Math.max(0, liveTransferCount - 1);
+      ownLiveTransfers = Math.max(0, ownLiveTransfers - 1);
+      renderStateStrip();
+    }
+  }
+
+  /* ---------- Resume after a dropped connection (Stage 26) ---------- */
+
+  function peerSupportsResume() {
+    return peerSupportsFeature(peerCapabilities, FEATURE_RESUME);
+  }
+
+  function registerOutboundResumable({ fileId, entry, totalBytes, weight, row = null, ledgerTransfer = null, offset = 0, peerToken = '' }) {
+    if (!fileId || !entry) return;
+    const previous = outboundResumables.get(fileId);
+    if (previous && previous.expiryTimer) clearTimeout(previous.expiryTimer);
+
+    const total = Math.max(0, Number(totalBytes) || 0);
+    const rec = {
+      fileId,
+      entry,
+      totalBytes: total,
+      weight,
+      row,
+      ledgerTransfer,
+      offset: Math.max(0, Math.min(total, Math.floor(Number(offset) || 0))),
+      peerToken: typeof peerToken === 'string' ? peerToken : '',
+      expiryTimer: null,
+    };
+    rec.expiryTimer = setTimeout(() => dropOutboundResumable(fileId, 'expired'), RESUME_HOLD_MS);
+    outboundResumables.set(fileId, rec);
+
+    const pct = total > 0 ? Math.floor((rec.offset / total) * 100) : 0;
+    if (row) {
+      row.setStatus(`Paused at ${pct}% · connection lost`);
+      row.setBytes(rec.offset);
+      if (total > 0) row.setProgress(pct);
+      row.setSpeed('');
+      row.setOutcome('Continues from here once the other device is back.', {});
+      row.setCancel(() => dropOutboundResumable(fileId, 'cancelled'));
+    }
+    if (ledgerTransfer) {
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        bytes: rec.offset,
+        confirmedBytes: rec.offset,
+        state: 'interrupted',
+        detail: `Paused at ${pct}%: waiting for the connection`,
+      });
+    }
+    addActivity('transfer', `Outbound paused at ${formatBytes(rec.offset)} of ${formatBytes(total)} (connection lost)`);
+    if (E2E_STATE) E2E_STATE.outboundResumablesCount = outboundResumables.size;
+    updateSendButton();
+  }
+
+  function dropOutboundResumable(fileId, why) {
+    const rec = outboundResumables.get(fileId);
+    if (!rec) return;
+    outboundResumables.delete(fileId);
+    settleDroppedResumable(rec, why);
+    if (E2E_STATE) E2E_STATE.outboundResumablesCount = outboundResumables.size;
+    renderStateStrip();
+  }
+
+  // Transfers that were fully sent but not yet confirmed when the link dropped: the
+  // receiver may or may not have the whole file, so they are continued like the others.
+  function interruptTransfersAwaitingReceipt() {
+    for (const [key, tracked] of Array.from(outboundTransfers.entries())) {
+      if (!tracked || tracked.sender || tracked.delivered || !tracked.resumeInfo) continue;
+      if (tracked.receiptTimer) {
+        try { clearTimeout(tracked.receiptTimer); } catch {}
+        tracked.receiptTimer = null;
+      }
+      outboundTransfers.delete(key);
+      const info = tracked.resumeInfo;
+      registerOutboundResumable({
+        fileId: info.fileId,
+        entry: info.entry,
+        totalBytes: info.totalBytes,
+        weight: info.weight,
+        row: tracked.row,
+        ledgerTransfer: tracked.ledgerTransfer,
+        offset: info.resumeFrom + (Number(tracked.ackedBytesAtFinish) || 0),
+        peerToken: info.peerToken,
+      });
+    }
+  }
+
+  // Called whenever the send gate may have changed: continue paused transfers once the new
+  // connection has passed every check a new transfer would have to pass.
+  function maybeResumeInterrupted() {
+    if ((outboundResumables.size === 0 && !hasOffersToResend()) || resumeScheduled) return;
+    if (!transportOpen || !getSendGateState({ ignoreFiles: true }).enabled) return;
+    resumeScheduled = true;
+    setTimeout(() => {
+      resumeScheduled = false;
+      resumeInterruptedNow();
+    }, 0);
+  }
+
+  function resumeInterruptedNow() {
+    if (!transportOpen || !getSendGateState({ ignoreFiles: true }).enabled) return;
+    // Stage 33: offers not answered before the drop are offered again first.
+    resendOutboundOffers();
+    if (outboundResumables.size === 0) return;
+    if (!peerSupportsResume()) {
+      for (const fileId of Array.from(outboundResumables.keys())) dropOutboundResumable(fileId, 'unsupported');
+      return;
+    }
+
+    const passphrase = getLocalPassphrase();
+    const records = Array.from(outboundResumables.values());
+    outboundResumables.clear();
+    if (E2E_STATE) E2E_STATE.outboundResumablesCount = 0;
+
+    // Only for the device they were sent to. Whoever else has joined the room in the
+    // meantime gets nothing that was not sent to them on purpose.
+    const sameDevice = records.filter((rec) => rec.peerToken && rec.peerToken === peerSessionToken);
+    const otherDevice = records.filter((rec) => !sameDevice.includes(rec));
+    for (const rec of otherDevice) settleDroppedResumable(rec, 'different');
+    if (otherDevice.length > 0) {
+      if (E2E_STATE) E2E_STATE.resumeDroppedDifferent = (E2E_STATE.resumeDroppedDifferent || 0) + otherDevice.length;
+      showNotice({
+        tone: 'warn',
+        title: 'A different device connected',
+        text: 'Transfers that were paused for the previous device were not continued. Send again if this device should have those files.',
+      });
+      renderStateStrip();
+    }
+    if (sameDevice.length === 0) return;
+    addActivity('transfer', `Continuing ${sameDevice.length} interrupted transfer(s)`);
+
+    for (const rec of sameDevice) {
+      if (rec.expiryTimer) {
+        clearTimeout(rec.expiryTimer);
+        rec.expiryTimer = null;
+      }
+      if (rec.row) {
+        rec.row.setCancel(null);
+        rec.row.setStatus('Waiting to continue');
+      }
+      setTimeout(async () => {
+        const slot = await acquireOutboundSlot();
+        if (slot === null || !transport || !transportOpen) {
+          // The link dropped again before this one started: it stays paused.
+          if (slot !== null) releaseOutboundSlot(slot);
+          if (activeRoomId) registerOutboundResumable(rec);
+          return;
+        }
+        try {
+          await startOutboundTransfer(rec.entry, {
+            weight: rec.weight,
+            passphrase,
+            ledgerTransfer: rec.ledgerTransfer,
+            resume: rec,
+          });
+        } catch {
+          // startOutboundTransfer settles its own row.
+        } finally {
+          releaseOutboundSlot(slot);
+        }
+      }, 0);
+    }
+  }
+
+  // Resolves with a token once a slot is free, or with null if the connection the file
+  // was queued for has gone in the meantime.
+  function acquireOutboundSlot() {
+    const epoch = outboundQueueEpoch;
+    if (outboundRunning < MAX_CONCURRENT_OUTBOUND) {
+      outboundRunning += 1;
+      return Promise.resolve(epoch);
+    }
+    return new Promise((resolve) => {
+      outboundWaiters.push(() => resolve(epoch === outboundQueueEpoch ? epoch : null));
+    });
+  }
+
+  function releaseOutboundSlot(token) {
+    // A slot from an earlier connection is no longer counted.
+    if (token === null || token !== outboundQueueEpoch) return;
+    const next = outboundWaiters.shift();
+    if (next) next();
+    else outboundRunning = Math.max(0, outboundRunning - 1);
+  }
+
+  // The peer link is gone: nothing that was waiting may be sent to whoever connects next.
+  function resetOutboundQueue() {
+    outboundQueueEpoch += 1;
+    outboundRunning = 0;
+    const waiting = outboundWaiters.splice(0);
+    for (const wake of waiting) wake();
+  }
+
+  // Sends a batch: a few files at a time, each with its own row, all in one run.
+  async function launchOutboundBatch(files, { weight, peerToken }) {
+    setStatus(files.length === 1 ? 'Sending 1 file' : `Sending ${files.length} files`);
+
+    const passphrase = getLocalPassphrase();
+    const source = inferOutboundSource(files);
+    const totalBytes = files.reduce((sum, current) => {
+      const file = current && current.file ? current.file : null;
+      return sum + Math.max(0, Number(file && file.size) || 0);
+    }, 0);
+    const batchRoot = source === 'folder' ? getOutboundBatchRoot(files) : '';
+    // A new run, unless the previous one is still going: then these files join it.
+    if (outboundTally.snapshot().open === 0) outboundTally.reset(createFileId());
+    const ledgerEntry = createTransferLedgerEntry({
+      direction: 'out',
+      source,
+      count: files.length,
+      totalBytes,
+      title: buildOutboundBatchTitle(files, source),
+      detail: source === 'folder'
+        ? `Streaming folder payloads${batchRoot ? ` from ${batchRoot}` : ''}`
+        : `Streaming ${files.length} file payload${files.length === 1 ? '' : 's'}`,
+    });
+
+    // Start transfers on a new task so the click handler returns immediately,
+    // even when many files are queued.
+    const tasks = files.map((entry, i) => new Promise((resolve) => {
+      const displayName = getOutboundEntryDisplayName(entry);
+      const transfer = createTransferLedgerTransfer(ledgerEntry, {
+        title: displayName,
+        totalBytes: Number(entry && entry.file && entry.file.size) || 0,
+        state: 'queued',
+      });
+      outboundTally.join(transfer);
+      setTimeout(async () => {
+        const slot = await acquireOutboundSlot();
+        if (slot === null && linkRecoveryActive && activeRoomId) {
+          // Queued when the link dropped: it starts once the connection is back.
+          registerOutboundResumable({
+            fileId: createFileId(),
+            entry,
+            totalBytes: Number(entry && entry.file && entry.file.size) || 0,
+            weight,
+            ledgerTransfer: transfer,
+            offset: 0,
+            peerToken,
+          });
+          resolve(false);
+          return;
+        }
+        if (slot === null) {
+          updateTransferLedgerTransfer(transfer, {
+            state: 'cancelled',
+            detail: `Not sent: the connection ended before ${displayName} was started`,
+          });
+          resolve(false);
+          return;
+        }
+        try {
+          resolve(await startOutboundTransfer(entry, {
+            weight,
+            passphrase,
+            markE2E: IS_E2E && i === 0,
+            ledgerTransfer: transfer,
+          }));
+        } catch {
+          resolve(false);
+        } finally {
+          releaseOutboundSlot(slot);
+        }
+      }, 0);
+    }));
+    scheduleOverallRender({ now: true });
+    const results = await Promise.all(tasks);
+
+    const ok = results.filter(Boolean).length;
+    const fail = results.length - ok;
+    if (fail > 0 && (linkRecoveryActive || outboundResumables.size > 0)) {
+      setStatus('Connection lost. Paused transfers continue once the other device is back.');
+      return;
+    }
+    setStatus(fail === 0 ? 'Sent' : `Send complete: ${ok} sent, ${fail} failed/cancelled`);
+  }
+
+  function peerSupportsOffers() {
+    return peerSupportsFeature(peerCapabilities, FEATURE_OFFER);
+  }
+
+  // Whether files can be sent to the other device now. One that is asked before each batch
+  // takes an offer whether or not it has chosen where files go; an older one has to choose
+  // first. Either way, not before it has said where it stands.
+  function peerAcceptsFiles() {
+    return peerReady || (peerStateKnown && peerSupportsOffers());
+  }
+
+  // Offers whose row shows. For its first OFFER_ROW_DELAY_MS an offer counts as files on
+  // their way, so a device that accepts at once never shows a wait.
+  function countWaitingOutboundOffers() {
+    let n = 0;
+    for (const offer of outboundOffers.values()) {
+      if (!offer.rowTimer) n += 1;
+    }
+    return n;
+  }
+
+  function countPendingInboundOffers() {
+    let n = 0;
+    for (const rec of inboundOffers.values()) {
+      if (rec.state === 'pending') n += 1;
+    }
+    return n;
+  }
+
+  /* Sending: offer, wait for the answer, then send what was accepted. */
+
+  async function offerBatch(entries, { weight }) {
+    const offer = {
+      id: createFileId(),
+      entries,
+      weight,
+      // The device it is offered to, and the only one its files go to.
+      peerToken: peerSessionToken,
+      totalBytes: entries.reduce((sum, entry) => sum + Math.max(0, Number(entry.file && entry.file.size) || 0), 0),
+      thumbs: [],
+      body: null,
+      row: null,
+      rowTimer: null,
+      sender: null,
+      transferId: null,
+      transferKey: '',
+      // Delivered again once the connection is back.
+      resend: false,
+    };
+    outboundOffers.set(offer.id, offer);
+    // Its place among the rows is kept from now; it is shown once the delay is over.
+    addOutboundOfferRow(offer);
+    offer.rowTimer = setTimeout(() => {
+      offer.rowTimer = null;
+      if (outboundOffers.get(offer.id) !== offer) return;
+      offer.row.reveal();
+      renderStateStrip();
+    }, OFFER_ROW_DELAY_MS);
+    setStatus(entries.length === 1 ? 'Asking the other device to accept 1 file' : `Asking the other device to accept ${entries.length} files`);
+    addActivity('transfer', `Offering ${entries.length} file(s) (${formatBytes(offer.totalBytes)})`);
+    if (E2E_STATE) E2E_STATE.offersMade = (E2E_STATE.offersMade || 0) + 1;
+    renderStateStrip();
+
+    const thumbs = await makeOfferThumbnails(entries);
+    if (outboundOffers.get(offer.id) !== offer) return;
+    offer.thumbs = thumbs;
+    offer.body = writeOffer(entries.map(outboundOfferListing), thumbs);
+    if (thumbs.length > 0) offer.row.setBody(buildOfferBody(outboundOfferView(offer)));
+    deliverOffer(offer);
+  }
+
+  function addOutboundOfferRow(offer) {
+    const view = outboundOfferView(offer);
+    const row = addTransferRow({
+      direction: 'out',
+      title: describeOfferTitle(offer.entries.length, view.files[0] && view.files[0].label),
+      hidden: true,
+      device: api,
+    });
+    offer.row = row;
+    row.setBytes(offer.totalBytes);
+    row.setBody(buildOfferBody(view));
+    row.setStatus('Waiting for the other device to accept');
+    row.setCancel(() => withdrawOutboundOffer(offer));
+  }
+
+  async function deliverOffer(offer) {
+    if (outboundOffers.get(offer.id) !== offer || !offer.body) return;
+    if (!transport || !transportOpen) {
+      offer.resend = true;
+      return;
+    }
+    const passphrase = getLocalPassphrase();
+    const keyHolder = { key: null };
+    const sender = new EpheraSender(transport, {
+      weight: 8,
+      ...(passphrase ? {
+        deriveKey: async (id) => {
+          keyHolder.key = await deriveOutboundKey(passphrase, id);
+          return keyHolder.key;
+        },
+      } : null),
+      flowWindowChunks: peerSupportsFlowControl() ? FLOW_WINDOW_CHUNKS : 0,
+      meta: { name: 'offer', type: 'application/json', size: offer.body.byteLength, kind: 'offer', offer: offer.id },
+    });
+    activeSenders.add(sender);
+    const sending = sender.start(new Blob([offer.body]).stream());
+    const key = hexId(sender.transferId);
+    offer.sender = sender;
+    offer.transferId = sender.transferId;
+    offer.transferKey = key;
+    offer.resend = false;
+    // Test-only: known before its first frame goes out, so the harness can tell an offer's
+    // frames from those of the files it tampers with.
+    if (IS_E2E && E2E_STATE) E2E_STATE.offerTransferIds = [...(E2E_STATE.offerTransferIds || []), key];
+    offer.row.setStatus('Waiting for the other device to accept');
+    // Tracked like a transfer, so that flow control, the answer and a refusal find it.
+    outboundTransfers.set(key, {
+      offer,
+      row: null,
+      sender,
+      receiptTimer: null,
+      delivered: false,
+      ledgerTransfer: null,
+      encrypted: !!passphrase,
+      keyHolder,
+      getSentBytes: null,
+      resumeInfo: null,
+      ackedBytesAtFinish: 0,
+      ackTail: null,
+    });
+    try {
+      await sending;
+      if (sender.cancelReason) throw new Error(String(sender.cancelReason));
+      const tracked = outboundTransfers.get(key);
+      if (tracked && tracked.offer === offer) tracked.sender = null;
+    } catch {
+      const tracked = outboundTransfers.get(key);
+      if (tracked && tracked.offer === offer) outboundTransfers.delete(key);
+      if (outboundOffers.get(offer.id) !== offer || offer.transferKey !== key) return;
+      // Cut off by the link: offered again once it is back.
+      if (sender.linkLost && linkRecoveryActive) {
+        offer.resend = true;
+        return;
+      }
+      const refused = sender.cancelReason === 'Receiver cancelled transfer';
+      settleOutboundOffer(offer, refused && sender.peerAbortReason === 'busy' ? 'busy' : 'failed');
+    } finally {
+      if (offer.sender === sender) offer.sender = null;
+      activeSenders.delete(sender);
+    }
+  }
+
+  // The other device answered (a receipt), or refused the offer (an ABORT).
+  function handleOfferAnswer(entry, key, answer) {
+    const offer = entry.offer;
+    outboundTransfers.delete(key);
+    if (outboundOffers.get(offer.id) !== offer || offer.transferKey !== key) return;
+    if (answer === 'accepted') {
+      startAcceptedOffer(offer);
+      return;
+    }
+    if (entry.sender) {
+      // Refused while still arriving: deliverOffer() settles it once the sender stops.
+      entry.sender.peerAbortReason = answer;
+      try { entry.sender.cancel('Receiver cancelled transfer', { notifyPeer: false }); } catch {}
+      return;
+    }
+    settleOutboundOffer(offer, answer === 'declined' || answer === 'busy' ? answer : 'failed');
+  }
+
+  function startAcceptedOffer(offer) {
+    // Only to the device it was offered to, and only while the link passes every check.
+    if (offer.peerToken !== peerSessionToken || !getSendGateState({ ignoreFiles: true }).enabled) {
+      settleOutboundOffer(offer, 'changed');
+      return;
+    }
+    outboundOffers.delete(offer.id);
+    if (offer.rowTimer) {
+      clearTimeout(offer.rowTimer);
+      offer.rowTimer = null;
+    }
+    offer.row.destroy();
+    addActivity('transfer', `Offer accepted: ${offer.entries.length} file(s)`);
+    if (E2E_STATE) E2E_STATE.lastOfferOutcome = 'accepted';
+    // Test-only: send other files than the ones accepted, to check they are refused.
+    const swap = IS_E2E && Array.isArray(window.__e2eOfferSwap) ? window.__e2eOfferSwap.map((file) => ({ file })) : null;
+    const entries = (swap || offer.entries).map((entry) => ({ ...entry, offerId: offer.id }));
+    launchOutboundBatch(entries, { weight: offer.weight, peerToken: offer.peerToken });
+  }
+
+  function settleOutboundOffer(offer, why) {
+    if (outboundOffers.get(offer.id) !== offer) return;
+    outboundOffers.delete(offer.id);
+    if (offer.rowTimer) {
+      clearTimeout(offer.rowTimer);
+      offer.rowTimer = null;
+    }
+    if (offer.transferKey) {
+      const tracked = outboundTransfers.get(offer.transferKey);
+      if (tracked && tracked.offer === offer) outboundTransfers.delete(offer.transferKey);
+    }
+    const text = OFFER_SETTLED_TEXT[why] || OFFER_SETTLED_TEXT.failed;
+    const { row } = offer;
+    row.reveal();
+    row.setCancel(null);
+    row.setStatus(text.status);
+    row.setOutcome(text.outcome, { warn: why !== 'withdrawn' });
+    addActivity(why === 'withdrawn' ? 'transfer' : 'warn', `Offer not sent (${why})`);
+    if (E2E_STATE) E2E_STATE.lastOfferOutcome = why;
+    setStatus(text.status === 'Declined' ? 'The other device declined the files' : text.outcome);
+    renderStateStrip();
+  }
+
+  function withdrawOutboundOffer(offer) {
+    if (outboundOffers.get(offer.id) !== offer) return;
+    if (offer.sender) {
+      // Still on its way: stopping it tells the other device.
+      try { offer.sender.cancel('Transfer cancelled by sender'); } catch {}
+    } else if (offer.transferId && !offer.resend) {
+      // Arrived: the same ABORT, after the fact, withdraws it there.
+      sendPeerAbort(offer.transferId);
+    }
+    settleOutboundOffer(offer, 'withdrawn');
+  }
+
+  // The link dropped: offers not answered yet are delivered again once it is back, to the
+  // same device only.
+  function interruptOutboundOffers() {
+    for (const offer of outboundOffers.values()) {
+      if (offer.transferKey) {
+        const tracked = outboundTransfers.get(offer.transferKey);
+        if (tracked && tracked.offer === offer) outboundTransfers.delete(offer.transferKey);
+      }
+      if (offer.body) offer.resend = true;
+      offer.row.setStatus('Paused · connection lost');
+    }
+  }
+
+  function hasOffersToResend() {
+    for (const offer of outboundOffers.values()) {
+      if (offer.resend) return true;
+    }
+    return false;
+  }
+
+  function resendOutboundOffers() {
+    for (const offer of Array.from(outboundOffers.values())) {
+      if (!offer.resend) continue;
+      if (!offer.peerToken || offer.peerToken !== peerSessionToken || !peerSupportsOffers()) {
+        settleOutboundOffer(offer, 'different');
+        continue;
+      }
+      deliverOffer(offer);
+    }
+  }
+
+  /* Receiving: show the offer, take the answer, and keep to it. */
+
+  // An offer read in full. Offered again after the connection came back, it is answered as
+  // before; otherwise it is shown, or taken at once when this device does not ask.
+  function receiveOffer(id, offer, transferKey, reply) {
+    const known = inboundOffers.get(id);
+    if (known) {
+      if (known.state !== 'pending' && known.state !== 'accepted' && known.state !== 'declined') return;
+      known.reply = reply;
+      known.transferKey = transferKey;
+      known.away = false;
+      inboundOfferByTransfer.set(transferKey, id);
+      if (known.state === 'accepted') {
+        reply({ status: 'ok', sink: 'accepted', bytes: 0 }).catch(() => {});
+        if (known.row) {
+          known.row.destroy();
+          known.row = null;
+        }
+      } else if (known.state === 'declined') {
+        reply({ status: 'abort', reason: 'declined' }).catch(() => {});
+      } else {
+        renderInboundOfferChoices(known);
+      }
+      return;
+    }
+    // Withdrawn before it had been read to the end.
+    if (strayAborts.includes(transferKey)) return;
+    if (countPendingInboundOffers() >= OFFER_PENDING_MAX) {
+      reply({ status: 'abort', reason: 'busy' }).catch(() => {});
+      addActivity('warn', 'Refused an offer: too many waiting for an answer');
+      return;
+    }
+
+    const rec = {
+      id,
+      offer,
+      state: 'pending',
+      reply,
+      transferKey,
+      peerToken: peerSessionToken,
+      admission: null,
+      row: null,
+      // The connection dropped since it arrived; it should be offered again once back.
+      away: false,
+    };
+    inboundOffers.set(id, rec);
+    inboundOfferByTransfer.set(transferKey, id);
+    addActivity('transfer', `Offer of ${offer.count} file(s) (${formatBytes(offer.totalBytes)})`);
+    if (E2E_STATE) E2E_STATE.offersReceived = (E2E_STATE.offersReceived || 0) + 1;
+    if (!askEachBatch && localReady) {
+      acceptInboundOffer(rec);
+      return;
+    }
+    showInboundOffer(rec);
+  }
+
+  function showInboundOffer(rec) {
+    const { offer } = rec;
+    const files = offer.files.map((f) => ({ label: inboundFileName(f.name, f.path) || 'Unnamed file', size: f.size }));
+    const row = addTransferRow({ direction: 'in', title: describeOfferTitle(offer.count, files[0] && files[0].label), device: api });
+    rec.row = row;
+    row.setBytes(offer.totalBytes);
+    row.setBody(buildOfferBody({
+      files,
+      more: offer.more,
+      thumbs: offer.thumbs.map((t) => ({ index: t.index, src: jpegDataUrl(t.bytes) })),
+    }));
+    renderInboundOfferChoices(rec);
+    setStatus(offer.count === 1 ? 'The other device wants to send a file' : `The other device wants to send ${offer.count} files`);
+    if (E2E_STATE) {
+      E2E_STATE.offersShown = (E2E_STATE.offersShown || 0) + 1;
+      E2E_STATE.lastOfferShown = { count: offer.count, totalBytes: offer.totalBytes, names: files.map((f) => f.label), thumbs: offer.thumbs.length };
+    }
+    renderStateStrip();
+  }
+
+  // Accept and Decline, or the choice of where the files go if none has been made yet.
+  function renderInboundOfferChoices(rec) {
+    const row = rec.row;
+    if (!row || rec.state !== 'pending') return;
+    const decline = { label: 'Decline', onClick: () => declineInboundOffer(rec) };
+    const pf = getPreflightState();
+    const downloading = localReady ? receiveSinkMode === 'download' && !receiveDirHandle : !pf.folderSaveCapable;
+    const tooLarge = downloading && !downloadBudget.canHold(rec.offer.totalBytes)
+      ? ` Download mode holds ${formatBytes(downloadBudget.limitBytes)} at a time here; a file that does not fit is refused.`
+      : '';
+    row.setStatus(rec.away ? 'Waiting for your answer · connection lost' : 'Waiting for your answer');
+    if (localReady) {
+      const state = getReceiveDestinationState();
+      let where = 'Test mode: accepted files are checked and not kept.';
+      if (state.mode === 'saved') where = `Accepting saves them into “${state.folderName || 'the chosen folder'}”.`;
+      else if (state.mode === 'download') where = 'Accepting downloads each one when it is complete.';
+      row.setActions([{ label: 'Accept', primary: true, onClick: () => acceptInboundOffer(rec) }, decline]);
+      row.setOutcome(`${where}${tooLarge}`, { warn: state.mode === 'discard' || !!tooLarge });
+      return;
+    }
+    const actions = [];
+    if (pf.folderSaveCapable) {
+      actions.push({
+        label: 'Save to a folder',
+        primary: true,
+        onClick: async () => {
+          if (await chooseReceiveFolder()) acceptInboundOffer(rec);
+        },
+      });
+    }
+    actions.push({
+      label: 'Download',
+      primary: !pf.folderSaveCapable,
+      onClick: () => {
+        chooseReceiveDownload();
+        acceptInboundOffer(rec);
+      },
+    });
+    actions.push(decline);
+    row.setActions(actions);
+    row.setOutcome(`Choose where these files go, or decline them.${tooLarge}`, { warn: !!tooLarge });
+  }
+
+  function refreshInboundOfferChoices() {
+    for (const rec of inboundOffers.values()) renderInboundOfferChoices(rec);
+  }
+
+  function acceptInboundOffer(rec) {
+    if (rec.state !== 'pending') return;
+    rec.state = 'accepted';
+    rec.admission = new OfferAdmission(rec.offer, inboundFileName);
+    rec.offer = null;
+    addActivity('transfer', 'Accepted an offer');
+    if (E2E_STATE) E2E_STATE.offersAccepted = (E2E_STATE.offersAccepted || 0) + 1;
+    if (transportOpen && !rec.away) {
+      rec.reply({ status: 'ok', sink: 'accepted', bytes: 0 }).catch(() => {});
+      // The files' own rows follow.
+      if (rec.row) {
+        rec.row.destroy();
+        rec.row = null;
+      }
+    } else if (rec.row) {
+      // Sent when the other device offers it again, once the connection is back.
+      rec.row.setActions([]);
+      rec.row.setStatus('Accepted · waiting for the connection');
+    }
+    setStatus('Accepted. The files are on their way.');
+    renderStateStrip();
+  }
+
+  function declineInboundOffer(rec) {
+    if (rec.state !== 'pending') return;
+    rec.state = 'declined';
+    rec.offer = null;
+    if (transportOpen && !rec.away) rec.reply({ status: 'abort', reason: 'declined' }).catch(() => {});
+    if (rec.row) {
+      rec.row.setActions([]);
+      rec.row.setStatus('Declined');
+      rec.row.setOutcome('Nothing was sent to this device.', {});
+    }
+    addActivity('transfer', 'Declined an offer');
+    if (E2E_STATE) E2E_STATE.offersDeclined = (E2E_STATE.offersDeclined || 0) + 1;
+    setStatus('Declined');
+    renderStateStrip();
+  }
+
+  // The offer will not be sent after all: withdrawn by the other device, or from a device
+  // that is no longer the one connected.
+  function withdrawInboundOffer(rec, text) {
+    if (rec.state !== 'pending' && rec.state !== 'accepted') return;
+    const wasPending = rec.state === 'pending';
+    rec.state = 'withdrawn';
+    rec.offer = null;
+    rec.admission = null;
+    for (const [fileId, admitted] of admittedFiles) {
+      if (admitted.offerId === rec.id) admittedFiles.delete(fileId);
+    }
+    if (rec.row) {
+      rec.row.setActions([]);
+      rec.row.setStatus(wasPending ? 'Withdrawn' : 'Not sent');
+      rec.row.setOutcome(text, {});
+    }
+    addActivity('transfer', 'An offer was withdrawn');
+    if (E2E_STATE) E2E_STATE.offersWithdrawn = (E2E_STATE.offersWithdrawn || 0) + 1;
+    renderStateStrip();
+  }
+
+  // An ABORT for a transfer that is over: the sender withdrawing an offer it made.
+  function handleStrayAbort(transferId) {
+    const transferKey = hexId(transferId);
+    const id = inboundOfferByTransfer.get(transferKey);
+    const rec = id ? inboundOffers.get(id) : null;
+    if (!rec) {
+      strayAborts.push(transferKey);
+      if (strayAborts.length > STRAY_ABORTS_KEPT) strayAborts.shift();
+      return;
+    }
+    // An earlier delivery of an offer sent again since: that one is not withdrawn.
+    if (rec.transferKey !== transferKey) return;
+    withdrawInboundOffer(rec, 'The other device cancelled before anything was sent.');
+  }
+
+  // The link dropped: unanswered offers wait for the sender to offer them again.
+  function interruptInboundOffers() {
+    for (const rec of inboundOffers.values()) {
+      if (rec.state !== 'pending' && rec.state !== 'accepted' && rec.state !== 'declined') continue;
+      rec.away = true;
+      renderInboundOfferChoices(rec);
+    }
+  }
+
+  // The connection is back. The other device offers again what it still means to send; an
+  // offer it does not, it has withdrawn in the meantime.
+  function scheduleOfferReaskCheck() {
+    if (offerReaskTimer) clearTimeout(offerReaskTimer);
+    offerReaskTimer = setTimeout(() => {
+      offerReaskTimer = null;
+      if (!transportOpen) return;
+      for (const rec of inboundOffers.values()) {
+        if (!rec.away) continue;
+        rec.away = false;
+        if (rec.state === 'pending' || (rec.state === 'accepted' && rec.row)) {
+          withdrawInboundOffer(rec, 'The other device did not offer these again after the connection came back.');
+        }
+      }
+    }, OFFER_REASK_MS);
+  }
+
+  // A different device has connected: what the previous one offered is void.
+  function settleForeignInboundOffers(token) {
+    if (!token) return;
+    for (const rec of inboundOffers.values()) {
+      if (rec.peerToken && rec.peerToken !== token) {
+        withdrawInboundOffer(rec, 'The device that offered these files is no longer connected.');
+      }
+    }
+  }
+
+  // Whether this device takes an incoming file: one it accepted as part of an offer (each
+  // listed file once), or the rest of a file already let in. Without an offer, only when
+  // this device does not ask first and has chosen where files go, as with an older Ephera.
+  function admitInboundFile({ offerId, name, path, size, fileId }) {
+    const label = inboundFileName(name, path);
+    const previous = fileId ? admittedFiles.get(fileId) : null;
+    if (previous) {
+      return previous.offerId === offerId && previous.name === label && previous.size === size;
+    }
+    if (offerId) {
+      const rec = inboundOffers.get(offerId);
+      if (!rec || rec.state !== 'accepted' || !rec.admission) return false;
+      if (!rec.admission.admit(name, path, size)) return false;
+      if (rec.admission.remaining === 0) rec.admission = null;
+    } else if (askEachBatch || !localReady) {
+      return false;
+    }
+    if (fileId) admittedFiles.set(fileId, { offerId, name: label, size });
+    return true;
+  }
+
+  function clearOffers() {
+    for (const offer of outboundOffers.values()) {
+      if (offer.rowTimer) clearTimeout(offer.rowTimer);
+    }
+    outboundOffers.clear();
+    inboundOffers.clear();
+    inboundOfferByTransfer.clear();
+    admittedFiles.clear();
+    strayAborts.length = 0;
+    if (offerReaskTimer) {
+      clearTimeout(offerReaskTimer);
+      offerReaskTimer = null;
+    }
+    legacyRefusalNoticeShown = false;
+  }
+
+  /* ---------- Receiver ---------- */
+
+  function initReceiver() {
+    if (!transport) return;
+
+    // Reset old layers if any (new transport)
+    if (receiver) {
+      receiver.destroy();
+      receiver = null;
+    }
+    if (sessionManager) {
+      sessionManager.handleClose();
+      sessionManager.destroy();
+      sessionManager = null;
+    }
+
+    receiver = new EpheraReceiver(transport);
+    const receiverEpoch = linkEpoch;
+    receiver.onProtocolError = (reason) => {
+      // Decoding has stopped for good. Finish the frame that is being handled, then end
+      // the connection: transfers would otherwise wait forever on both devices.
+      setTimeout(() => {
+        if (receiverEpoch === linkEpoch) handlePeerProtocolError(reason, api);
+      }, 0);
+    };
+
+    sessionManager = new SessionManager();
+
+    receiver.onSessionEvent = (event) => sessionManager.handleEvent(event);
+
+    // A transfer this side will not take (a transfer id it has already seen, or too many
+    // at once) is aborted so the sender does not wait for it.
+    let limitNoticeShown = false;
+    sessionManager.onRefuse = (transferId, reason) => {
+      addActivity('warn', `Refused inbound transfer ${hexId(transferId).slice(0, 8)} (${reason})`);
+      if (E2E_STATE) E2E_STATE.refusedInboundCount = (E2E_STATE.refusedInboundCount || 0) + 1;
+      sendPeerAbort(transferId);
+      if (reason === 'connection_limit' && !limitNoticeShown) {
+        limitNoticeShown = true;
+        showNotice({
+          tone: 'warn',
+          title: 'This connection has carried as many files as it can',
+          text: 'Disconnect and connect again to keep sending. Files already delivered are not affected.',
+        });
+      }
+    };
+
+    sessionManager.onSession = (session) => {
+      handleIncomingSession(session);
+    };
+    sessionManager.onStrayAbort = handleStrayAbort;
+
+    receiver.start();
+  }
+
+  function keepInboundPartial(partial) {
+    // Bounded: the oldest is let go of first.
+    if (inboundPartials.size >= MAX_INBOUND_PARTIALS) {
+      const oldest = inboundPartials.values().next().value;
+      discardInboundPartial(oldest, 'limit');
+    }
+    partial.expiryTimer = setTimeout(() => discardInboundPartial(partial, 'expired'), RESUME_HOLD_MS);
+    inboundPartials.set(partial.fileId, partial);
+
+    const pct = partial.totalBytes > 0 ? Math.floor((partial.writtenBytes / partial.totalBytes) * 100) : 0;
+    const row = partial.row;
+    row.setStatus(`Paused at ${pct}% · connection lost`);
+    row.setSpeed('');
+    row.setOutcome('Kept open in this tab until the other device is back, then it continues from here.', {});
+    row.setCancel(() => discardInboundPartial(partial, 'cancelled'), { label: 'Discard' });
+    updateTransferLedgerTransfer(partial.ledgerTransfer, {
+      state: 'interrupted',
+      detail: `Paused at ${pct}%: waiting for the connection`,
+    });
+    addActivity('transfer', `Inbound paused at ${formatBytes(partial.writtenBytes)} of ${formatBytes(partial.totalBytes)} (connection lost)`);
+    if (E2E_STATE) E2E_STATE.inboundPartialsKept = (E2E_STATE.inboundPartialsKept || 0) + 1;
+    renderStateStrip();
+  }
+
+  function takeInboundPartial(fileId) {
+    const partial = inboundPartials.get(fileId) || null;
+    if (!partial) return null;
+    inboundPartials.delete(fileId);
+    if (partial.expiryTimer) {
+      clearTimeout(partial.expiryTimer);
+      partial.expiryTimer = null;
+    }
+    return partial;
+  }
+
+  async function discardInboundPartial(partial, why) {
+    if (!partial || partial.discarded) return;
+    partial.discarded = true;
+    if (inboundPartials.get(partial.fileId) === partial) inboundPartials.delete(partial.fileId);
+    if (partial.expiryTimer) {
+      clearTimeout(partial.expiryTimer);
+      partial.expiryTimer = null;
+    }
+    if (partial.memorySink) {
+      try { partial.memorySink.abort(); } catch {}
+      partial.memorySink = null;
+    }
+    if (partial.writable) {
+      try { await partial.writable.abort(); } catch {}
+      partial.writable = null;
+    }
+    await removeUnfinishedReceiveFile(partial.createdTarget);
+    partial.createdTarget = null;
+
+    const text = why === 'expired'
+      ? 'The other device did not come back in time. Nothing partial was kept.'
+      : 'Nothing partial was kept.';
+    try {
+      partial.row.setCancel(null);
+      partial.row.setProgress(-1);
+      partial.row.setStatus(why === 'cancelled' ? 'Discarded' : 'Stopped');
+      partial.row.setOutcome(text, { warn: true });
+    } catch {}
+    updateTransferLedgerTransfer(partial.ledgerTransfer, { state: 'aborted', detail: text });
+    renderStateStrip();
+  }
+
+  function rememberCompletedFile(fileId, totalBytes, sink) {
+    if (!fileId) return;
+    const now = Date.now();
+    for (const [key, value] of inboundCompleted) {
+      if (value.expiresAt <= now) inboundCompleted.delete(key);
+    }
+    while (inboundCompleted.size >= MAX_COMPLETED_FILE_IDS) {
+      inboundCompleted.delete(inboundCompleted.keys().next().value);
+    }
+    inboundCompleted.set(fileId, { totalBytes, sink, expiresAt: now + RESUME_HOLD_MS });
+  }
+
+  function getCompletedFile(fileId) {
+    const value = inboundCompleted.get(fileId) || null;
+    if (!value) return null;
+    if (value.expiresAt <= Date.now()) {
+      inboundCompleted.delete(fileId);
+      return null;
+    }
+    return value;
+  }
+
+  // Resolves with this loop's claim on the file once no earlier loop is working on it, or
+  // with null if one still is after INBOUND_ATTEMPT_WAIT_MS. Looking and claiming happen in
+  // one step, so two loops that waited for the same one cannot both go ahead.
+  async function claimInboundAttempt(fileId) {
+    const deadline = Date.now() + INBOUND_ATTEMPT_WAIT_MS;
+    for (;;) {
+      const earlier = inboundAttempts.get(fileId);
+      if (!earlier) {
+        const attempt = { fileId, settled: null, done: null };
+        attempt.settled = new Promise((resolve) => { attempt.done = resolve; });
+        inboundAttempts.set(fileId, attempt);
+        return attempt;
+      }
+      const left = deadline - Date.now();
+      if (left <= 0) return null;
+      if (E2E_STATE) E2E_STATE.inboundAttemptWaits = (E2E_STATE.inboundAttemptWaits || 0) + 1;
+      let timer = null;
+      // eslint-disable-next-line no-await-in-loop
+      await Promise.race([
+        earlier.settled,
+        new Promise((resolve) => { timer = setTimeout(resolve, left); }),
+      ]);
+      clearTimeout(timer);
+    }
+  }
+
+  function releaseInboundAttempt(attempt) {
+    if (!attempt) return;
+    if (inboundAttempts.get(attempt.fileId) === attempt) inboundAttempts.delete(attempt.fileId);
+    attempt.done();
+  }
+
+  // The session is over: nothing interrupted outlives it.
+  function clearResumeState() {
+    endLinkRecovery({ quiet: true });
+    for (const rec of outboundResumables.values()) {
+      if (rec.expiryTimer) clearTimeout(rec.expiryTimer);
+    }
+    outboundResumables.clear();
+    for (const partial of Array.from(inboundPartials.values())) {
+      discardInboundPartial(partial, 'ended');
+    }
+    inboundPartials.clear();
+    inboundCompleted.clear();
+    resumeScheduled = false;
+    peerLeftDeliberately = false;
+    peerSessionToken = '';
+    if (E2E_STATE) E2E_STATE.outboundResumablesCount = 0;
+  }
+
+  async function handleIncomingSession(session) {
+    if (IS_E2E && E2E_STATE && Array.isArray(E2E_STATE.sessionWeakRefs) && typeof WeakRef !== 'undefined') {
+      try { E2E_STATE.sessionWeakRefs.push(new WeakRef(session)); } catch {}
+    }
+
+    const id = hexId(session.transferId);
+
+    // Shown once its metadata says what it is: an offer gets no row of its own (Stage 33).
+    let row = addTransferRow({
+      direction: 'in',
+      title: id,
+      hidden: true,
+      device: api,
+    });
+    const ledgerEntry = createTransferLedgerEntry({
+      direction: 'in',
+      source: 'incoming',
+      count: 1,
+      totalBytes: 0,
+      title: `Inbound transfer · ${id.slice(0, 8)}`,
+      detail: 'Waiting for metadata and destination policy',
+    });
+    let ledgerTransfer = createTransferLedgerTransfer(ledgerEntry, {
+      title: id,
+      totalBytes: 0,
+      state: 'receiving',
+    });
+    row.setStatus('Receiving');
+    row.setOutcome(describeReceiveDestination(), {
+      warn: getReceiveDestinationState().mode === 'discard',
+      ok: getReceiveDestinationState().mode === 'saved',
+    });
+    addActivity('transfer', `Inbound start: ${id.slice(0, 8)}`);
+
+    if (!capabilitiesCompatible) {
+      const reason = compatibilityReason || 'Protocol incompatible with peer';
+      row.reveal();
+      row.setStatus('Failed · the two devices run different versions');
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        state: 'blocked',
+        detail: `Blocked ${id.slice(0, 8)}: ${reason}`,
+        outcome: reason,
+      });
+      addActivity('warn', `Inbound blocked for ${id.slice(0, 8)}: ${reason}`);
+      setStatus(reason);
+      sendPeerAbort(session.transferId);
+      return;
+    }
+
+    // Stage 33: nothing comes in from a device whose join code is not checked yet.
+    if (heldJoinCode()) {
+      row.destroy();
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        state: 'blocked',
+        detail: `Blocked ${id.slice(0, 8)}: the join code is not checked yet`,
+        outcome: 'join code not checked',
+      });
+      addActivity('warn', `Inbound blocked for ${id.slice(0, 8)}: the join code is not checked yet`);
+      sendPeerAbort(session.transferId);
+      return;
+    }
+
+    const stream = session.getStream();
+    if (!stream) {
+      row.reveal();
+      row.setStatus('Failed');
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        state: 'aborted',
+        detail: `Inbound stream unavailable for ${id.slice(0, 8)}`,
+        outcome: 'stream unavailable',
+      });
+      addActivity('warn', `Inbound aborted before stream open: ${id.slice(0, 8)}`);
+      return;
+    }
+
+    let cancelled = false;
+    let bytes = 0;
+    let expectedBytes = null;
+    let lastPct = null;
+    const speedMeter = new RateMeter();
+    let lastSpeedTs = 0;
+
+    const reader = stream.getReader();
+    let writable = null;
+    let discard = false;
+    let aesKey = null;
+    let chunkIndex = 0;
+    // Stage 22: tell the sender how far this side has actually consumed, but
+    // only if it advertised support (an older peer would reject the frame type).
+    const ackFlow = peerSupportsFlowControl();
+    let consumedChunks = 0;
+
+    let abortSignaled = false;
+    const signalAbortOnce = () => {
+      if (abortSignaled) return;
+      abortSignaled = true;
+      sendPeerAbort(session.transferId);
+      addActivity('warn', `Sent abort for inbound ${id.slice(0, 8)}`);
+    };
+
+    const DEFAULT_NAME = `ephera-${id}.bin`;
+    let saveName = DEFAULT_NAME;
+    let saveRelativePath = '';
+    let outputName = saveName;
+    let outputRelativePath = '';
+    let metaType = '';
+    let memorySink = null;
+    let sinkMode = 'discard'; // 'folder' | 'download' | 'discard' | 'text'
+
+    let metaEvent = null;
+    // The file this transfer created in the receive folder, until it is complete.
+    let createdTarget = null;
+
+    // Stage 26: which file this is, and where this transfer starts in it.
+    let resumeFields = null;
+    // The run this file belongs to, as the sender stated it (client/tally.js).
+    let metaRun = null;
+    // Stage 32: a message is collected here and shown, never written anywhere. Stage 33: so
+    // is an offer, which is then asked about.
+    let isText = false;
+    let offerKind = false;
+    let offerId = '';
+    let inlineParts = null;
+    let inlineLimit = 0;
+    let inlineError = '';
+    // Stage 33: what a file's metadata says it is, and the offer it was accepted under.
+    let fileName = null;
+    let filePath = null;
+    let fileOfferId = '';
+    // The file this transfer saved in the receive folder, for its thumbnail.
+    let savedFileHandle = null;
+    let baseOffset = 0;
+    let totalExpected = null;
+    let targetReady = false;
+    let keptAsPartial = false;
+    let alreadyComplete = null;
+    let inboundAttempt = null;
+    const sessionEpochAtStart = sessionEpoch;
+
+    // At most one receipt per transfer: the receipt has a single nonce under the transfer
+    // key, so a second one with different content would reuse it.
+    let receiptSent = false;
+    const sendReceiptOnce = (details) => {
+      if (receiptSent) return Promise.resolve();
+      receiptSent = true;
+      return sendReceipt(session.transferId, { aesKey, ...details });
+    };
+
+    /**
+     * Read the sender's metadata (name, folder path, size, type). Called once, when the
+     * first CHUNK or END has arrived: the sender puts META between START and the first
+     * CHUNK, so it is here by then if it exists at all.
+     *
+     * With a passphrase the metadata is not optional. It is the only authenticated
+     * statement of how long the file is, and without it nothing would notice a transfer
+     * that was cut short on the way.
+     */
+    async function applyMeta() {
+      const mustBeAuthentic = !!aesKey;
+
+      if (!metaEvent) {
+        if (mustBeAuthentic) throw new Error('Encrypted transfer arrived without metadata');
+        return;
+      }
+
+      const flags = (metaEvent.flags || 0) & 0xff;
+      const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
+
+      let payload = metaEvent.meta;
+      if (!(payload instanceof Uint8Array)) {
+        if (mustBeAuthentic) throw new Error('Encrypted transfer arrived without metadata');
+        return;
+      }
+
+      if (encrypted && !aesKey) throw new Error('Encrypted transfer requires passphrase');
+      if (!encrypted && aesKey) throw new Error('Unencrypted metadata on an encrypted transfer');
+      if (encrypted) payload = await decryptMeta(aesKey, session.transferId, flags, payload);
+
+      let obj = null;
+      try {
+        obj = JSON.parse(_dec.decode(payload));
+      } catch {
+        obj = null;
+      }
+
+      if (!obj || typeof obj !== 'object' || obj.v !== 1) {
+        if (mustBeAuthentic) throw new Error('Encrypted transfer metadata is unreadable');
+        return;
+      }
+
+      const safePath = sanitizeRelativeTransferPath(obj.path);
+      const safeName = sanitizeFileName(obj.name);
+      const displayName = safePath || safeName;
+      if (displayName) {
+        row.setTitle(displayName);
+        ledgerEntry.title = `Inbound transfer · ${displayName}`;
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          title: displayName,
+          detail: `Receiving ${displayName}`,
+        });
+        if (E2E_STATE) E2E_STATE.recvTitle = displayName;
+        if (IS_E2E && E2E_STATE && Array.isArray(E2E_STATE.recvTitles)) {
+          E2E_STATE.recvTitles.push(displayName);
+        }
+      }
+
+      if (safePath) {
+        saveRelativePath = safePath;
+        const baseName = getTransferPathBasename(safePath);
+        if (baseName) saveName = baseName;
+      }
+
+      if (safeName) saveName = safeName;
+
+      if (Number.isSafeInteger(obj.size) && obj.size >= 0) {
+        expectedBytes = obj.size;
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          totalBytes: expectedBytes,
+        });
+      }
+
+      if (mustBeAuthentic && expectedBytes === null) {
+        throw new Error('Encrypted transfer metadata does not state the file size');
+      }
+
+      if (typeof obj.type === 'string') {
+        // Only used to label a download-mode Blob; never trusted beyond that.
+        const t = obj.type.trim().toLowerCase();
+        if (/^[a-z0-9][a-z0-9.+-]{0,60}\/[a-z0-9][a-z0-9.+-]{0,60}$/.test(t)) metaType = t;
+      }
+
+      // Throws if the resume fields contradict each other or the stated size.
+      resumeFields = readResumeFields(obj, expectedBytes);
+      metaRun = readRunFields(obj);
+
+      // A message joins no run and is never continued after a drop.
+      if (obj.kind === 'text') {
+        if (expectedBytes === null || expectedBytes > TEXT_MAX_BYTES) throw new Error('Message too long');
+        isText = true;
+        resumeFields = null;
+        metaRun = null;
+      } else if (obj.kind === 'offer') {
+        // Stage 33: neither does an offer.
+        offerKind = true;
+        if (!isFileId(obj.offer) || expectedBytes === null || expectedBytes > OFFER_MAX_BYTES) throw new Error('Offer unreadable');
+        offerId = obj.offer;
+        resumeFields = null;
+        metaRun = null;
+      } else {
+        fileName = obj.name;
+        filePath = obj.path;
+        fileOfferId = isFileId(obj.offer) ? obj.offer : '';
+      }
+    }
+
+    session.onMeta = (e) => {
+      metaEvent = e;
+    };
+
+    // META can arrive before app wiring attaches the callback.
+    try {
+      if (!metaEvent && session && typeof session.getMeta === 'function') {
+        metaEvent = session.getMeta();
+      }
+    } catch {}
+
+    const onInboundCancel = () => {
+      cancelled = true;
+      row.setStatus('Stopping');
+      addActivity('warn', `Inbound cancel requested: ${id.slice(0, 8)}`);
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        state: 'cancelling',
+        detail: `Cancelling ${(ledgerTransfer && ledgerTransfer.title) || id.slice(0, 8)}`,
+      });
+      signalAbortOnce();
+      try {
+        if (writable) writable.abort();
+      } catch {}
+      try {
+        const p = reader.cancel();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {}
+    };
+    row.setCancel(onInboundCancel, { label: 'Stop' });
+
+    liveTransferCount += 1;
+    ownLiveTransfers += 1;
+    renderStateStrip();
+
+    try {
+      const passphrase = getLocalPassphrase();
+      if (passphrase) {
+        row.setStatus('Preparing');
+        aesKey = await deriveInboundKey(passphrase, session.transferId);
+      }
+
+      // Nothing is named or opened before the first CHUNK (or END) is here. Deciding any
+      // earlier would be deciding before the sender's metadata has arrived, and the file
+      // would be saved under a placeholder name.
+      let next = await reader.read();
+      if (cancelled) throw new Error('cancelled');
+      await applyMeta();
+
+      if (offerKind) {
+        // Stage 33: an offer is a question for this device, not a transfer.
+        row.destroy();
+        dropTransferLedgerEntry(ledgerEntry);
+        row = SILENT_ROW;
+        ledgerTransfer = null;
+      } else {
+        row.reveal();
+        // Stage 33: a file is taken only as part of a batch this device accepted.
+        const wholeSize = resumeFields && Number.isSafeInteger(resumeFields.total) ? resumeFields.total : expectedBytes;
+        if (!isText && !admitInboundFile({
+          offerId: fileOfferId,
+          name: fileName,
+          path: filePath,
+          size: wholeSize,
+          fileId: resumeFields ? resumeFields.fileId : '',
+        })) {
+          throw new NotAcceptedError();
+        }
+      }
+
+      // Stage 26: an earlier attempt at this same file may still be finishing here. Let it,
+      // before deciding what this transfer is: decided any sooner, a continuation would be
+      // refused, or saved as a second copy, while the first attempt completes the file.
+      if (resumeFields) {
+        inboundAttempt = await claimInboundAttempt(resumeFields.fileId);
+        if (cancelled) throw new Error('cancelled');
+        if (!inboundAttempt) throw new ResumeRefusedError();
+      }
+
+      // Stage 26: the rest of a file that was cut off, a file this device already has, or
+      // a new file (client/resume.js).
+      const resumePlan = planInboundResume(resumeFields, {
+        partial: resumeFields ? (inboundPartials.get(resumeFields.fileId) || null) : null,
+        completed: resumeFields ? getCompletedFile(resumeFields.fileId) : null,
+      });
+      totalExpected = resumeFields && Number.isSafeInteger(resumeFields.total)
+        ? resumeFields.total
+        : expectedBytes;
+
+      if (resumePlan.action === 'refuse') {
+        if (resumePlan.dropPartial) {
+          await discardInboundPartial(inboundPartials.get(resumeFields.fileId), 'replaced');
+        }
+        throw new ResumeRefusedError();
+      }
+
+      if (resumePlan.action === 'already') {
+        // Completed here before the link dropped; the confirmation was lost with it. Take
+        // the bytes without keeping them and confirm again.
+        alreadyComplete = getCompletedFile(resumeFields.fileId);
+        row.destroy();
+        dropTransferLedgerEntry(ledgerEntry);
+        row = SILENT_ROW;
+        ledgerTransfer = null;
+        discard = true;
+        sinkMode = 'discard';
+        targetReady = true;
+        joinInboundRun(null, metaRun);
+      } else if (resumePlan.action === 'resume') {
+        const partial = takeInboundPartial(resumeFields.fileId);
+        row.destroy();
+        dropTransferLedgerEntry(ledgerEntry);
+        row = partial.row;
+        ledgerTransfer = partial.ledgerTransfer;
+        joinInboundRun(ledgerTransfer, metaRun, resumeFields.fileId);
+        row.setCancel(onInboundCancel, { label: 'Stop' });
+        sinkMode = partial.sinkMode;
+        discard = partial.discard;
+        writable = partial.writable;
+        memorySink = partial.memorySink;
+        createdTarget = partial.createdTarget;
+        outputName = partial.outputName;
+        outputRelativePath = partial.outputRelativePath;
+        if (partial.metaType) metaType = partial.metaType;
+        baseOffset = resumePlan.offset;
+        // The sender continues from the last point it knows was stored, which can be a
+        // little before what arrived here: everything after it is written again.
+        if (writable) await writable.seek(baseOffset);
+        if (memorySink) memorySink.truncate(baseOffset);
+        targetReady = true;
+        const pct = totalExpected > 0 ? Math.floor((baseOffset / totalExpected) * 100) : 0;
+        row.setStatus(`Continuing from ${pct}%`);
+        row.setOutcome('Continuing after the connection came back.', {});
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          state: 'receiving',
+          detail: `Resumed at ${formatBytes(baseOffset)}`,
+        });
+        addActivity('transfer', `Inbound resume: ${outputRelativePath || outputName} from ${formatBytes(baseOffset)}`);
+        if (E2E_STATE) {
+          E2E_STATE.resumedInboundCount = (E2E_STATE.resumedInboundCount || 0) + 1;
+          E2E_STATE.lastResumeOffset = baseOffset;
+          E2E_STATE.recvBytes = 0;
+        }
+      } else {
+        joinInboundRun(ledgerTransfer, metaRun, resumeFields ? resumeFields.fileId : '');
+        outputName = saveName || DEFAULT_NAME;
+        outputRelativePath = saveRelativePath || outputName;
+
+        if (isText || offerKind) {
+          // Shown whatever this device chose for files: nothing is saved.
+          inlineParts = [];
+          inlineLimit = isText ? TEXT_MAX_BYTES : OFFER_MAX_BYTES;
+          inlineError = isText ? 'Message too long' : 'Offer unreadable';
+          sinkMode = isText ? 'text' : 'offer';
+          row.setStatus('Receiving');
+          updateTransferLedgerTransfer(ledgerTransfer, {
+            state: 'receiving',
+            detail: 'Receiving a message',
+          });
+        } else if (receiveDirHandle && typeof receiveDirHandle.getFileHandle === 'function') {
+          const target = await resolveReceiveWriteTargetExclusive(receiveDirHandle, id, {
+            relativePath: saveRelativePath,
+            fallbackName: saveName || DEFAULT_NAME,
+          });
+          createdTarget = target;
+          outputName = target.fileName;
+          outputRelativePath = target.savedRelativePath || target.fileName;
+          const fileHandle = target.fileHandle;
+          savedFileHandle = fileHandle;
+          writable = await fileHandle.createWritable();
+          row.setTitle(outputRelativePath);
+          row.setStatus('Receiving');
+          row.setOutcome(`Saving to ${buildReceiveDestinationPath(outputRelativePath)}`, { ok: true });
+          updateTransferLedgerTransfer(ledgerTransfer, {
+            title: outputRelativePath,
+            state: 'receiving',
+            detail: `Saving into ${buildReceiveDestinationPath(outputRelativePath)}`,
+          });
+          sinkMode = 'folder';
+        } else if (receiveSinkMode === 'download') {
+          // Download mode: collect in bounded memory, then hand the browser a file.
+          sinkMode = 'download';
+          if (Number.isFinite(expectedBytes) && expectedBytes > 0 && !downloadBudget.canHold(expectedBytes)) {
+            throw new DownloadBudgetExceededError(downloadBudget.limitBytes);
+          }
+          memorySink = new MemoryDownloadSink(downloadBudget);
+          row.setTitle(outputRelativePath || outputName);
+          row.setStatus('Receiving');
+          row.setOutcome(RECEIVE_DOWNLOAD_TEXT, {});
+          updateTransferLedgerTransfer(ledgerTransfer, {
+            title: outputRelativePath || outputName,
+            state: 'receiving',
+            detail: `Receiving ${outputRelativePath || outputName} for download`,
+          });
+        } else {
+          discard = true;
+          sinkMode = 'discard';
+          row.setTitle(outputRelativePath || outputName);
+          row.setStatus('Receiving · test mode');
+          row.setOutcome(RECEIVE_TEST_TEXT, { warn: true });
+          updateTransferLedgerTransfer(ledgerTransfer, {
+            title: outputRelativePath || outputName,
+            state: 'receiving',
+            detail: `Discarding ${outputRelativePath || outputName} after verification`,
+          });
+        }
+        targetReady = true;
+      }
+
+      const modeNote = sinkMode !== 'download' && discard ? ' · test mode' : '';
+
+      while (true) {
+        const { done, value } = next;
+        if (done) break;
+        if (cancelled) break;
+
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        let out = chunk;
+        if (aesKey) {
+          out = await decryptChunk(aesKey, session.transferId, chunkIndex, chunk);
+          chunkIndex++;
+        }
+
+        bytes += out.byteLength;
+        row.setBytes(baseOffset + bytes);
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          bytes: baseOffset + bytes,
+          state: 'receiving',
+        });
+        if (E2E_STATE && !offerKind) E2E_STATE.recvBytes = bytes;
+        if (IS_E2E && E2E_STATE && !offerKind) E2E_STATE.recvTotalBytes += out.byteLength;
+
+        const now = performance.now();
+        if (now - lastSpeedTs >= 250) {
+          lastSpeedTs = now;
+          speedMeter.sample(now, bytes);
+          const bps = speedMeter.rate();
+          if (bps > 0) row.setSpeed(`${formatBytes(bps)}/s`);
+        }
+
+        if (inlineParts) {
+          if (bytes > inlineLimit) throw new Error(inlineError);
+          inlineParts.push(out);
+        } else if (memorySink) {
+          // Throws DownloadBudgetExceededError once the shared limit is hit.
+          memorySink.write(out);
+        } else if (!discard && writable) {
+          await writable.write(out);
+        }
+
+        if (totalExpected && totalExpected > 0) {
+          const pct = Math.min(100, Math.floor(((baseOffset + bytes) / totalExpected) * 100));
+          row.setProgress(pct);
+          if (pct !== lastPct) {
+            lastPct = pct;
+            row.setStatus(`Receiving · ${pct}%${modeNote}`);
+          }
+        }
+
+        if (IS_E2E && E2E_RECV_DELAY_MS > 0 && !alreadyComplete) {
+          // Test-only slow consumer simulation. With flow control negotiated the
+          // sender is paced to this rate; without it the bounded receive queue
+          // overflows and the transfer aborts by design.
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise((r) => setTimeout(r, E2E_RECV_DELAY_MS));
+        }
+
+        consumedChunks++;
+        if (ackFlow && (consumedChunks % FLOW_ACK_EVERY_CHUNKS) === 0) {
+          sendFlowAck(session.transferId, consumedChunks);
+        }
+
+        // eslint-disable-next-line no-await-in-loop
+        next = await reader.read();
+      }
+
+      // The sender said how long the file is. Anything else is not the file: keep nothing.
+      if (!cancelled && expectedBytes !== null && bytes !== expectedBytes) {
+        throw new Error(`Incomplete transfer: received ${bytes} of ${expectedBytes} bytes`);
+      }
+
+      if (writable && !cancelled) {
+        await writable.close();
+        writable = null;
+        createdTarget = null;
+      }
+
+      if (cancelled) {
+        if (memorySink) {
+          memorySink.abort();
+          memorySink = null;
+        }
+        if (writable) {
+          try { await writable.abort(); } catch {}
+          writable = null;
+        }
+        await removeUnfinishedReceiveFile(createdTarget);
+        createdTarget = null;
+        row.setStatus('Stopped');
+        row.setProgress(-1);
+        row.setSpeed('');
+        row.setOutcome('Stopped before the file was complete. Nothing partial was kept.', { warn: true });
+        addActivity('warn', `Inbound cancelled: ${id.slice(0, 8)}`);
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          bytes: baseOffset + bytes,
+          state: 'cancelled',
+          detail: `Cancelled ${(ledgerTransfer && ledgerTransfer.title) || id.slice(0, 8)}`,
+        });
+        return;
+      }
+
+      if (alreadyComplete) {
+        sendReceiptOnce({ status: 'ok', sink: alreadyComplete.sink, bytes }).catch(() => {});
+        addActivity('receipt', `Confirmed again a file that was already complete (${id.slice(0, 8)})`);
+        return;
+      }
+
+      if (offerKind) {
+        const offer = readOffer(new Uint8Array(await new Blob(inlineParts).arrayBuffer()));
+        inlineParts = null;
+        receiveOffer(offerId, offer, id, sendReceiptOnce);
+        return;
+      }
+
+      if (isText) {
+        const text = await new Blob(inlineParts).text();
+        inlineParts = null;
+        showReceivedMessage(row, text);
+        row.setProgress(100);
+        row.setSpeed('');
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          bytes,
+          state: 'received-text',
+          sink: 'shown',
+          detail: 'Message shown',
+          outcome: 'Message shown',
+        });
+        addActivity('transfer', `Inbound message (${formatBytes(bytes)})`);
+        sessionFinishedTransfers += 1;
+        sendReceiptOnce({ status: 'ok', sink: 'shown', bytes }).catch(() => {});
+        if (E2E_STATE) E2E_STATE.receivedMessages = [...(E2E_STATE.receivedMessages || []), text];
+        return;
+      }
+
+      const finalLabel = outputRelativePath || outputName;
+      const receiptSink = sinkMode === 'download' ? 'download' : (discard ? 'discarded' : 'saved');
+      let outcomeText = discard
+        ? `discarded -> ${finalLabel}`
+        : `saved -> ${buildReceiveDestinationPath(finalLabel)}`;
+
+      if (sinkMode === 'download') {
+        const held = memorySink.finish(metaType);
+        memorySink = null;
+        const downloadName = sanitizeFileName(getTransferPathBasename(finalLabel) || finalLabel) || DEFAULT_NAME;
+        const offered = offerHeldDownload(row, held, downloadName);
+        if (!offered) throw new Error('Could not hand the file to the browser');
+        if (canPreview(metaType, bytes)) row.setThumbnail(offered.url);
+        outcomeText = `downloaded -> ${downloadName}`;
+        // Received in full; whether the browser has saved it is for the line below to say.
+        row.setStatus('Received');
+        row.setOutcome(
+          'The download has started. If your browser asked for permission or blocked it, press Save again. The file stays in this tab’s memory until you press Remove or leave the room.',
+          { ok: true }
+        );
+      } else {
+        row.setStatus(discard ? 'Checked · test mode' : 'Saved');
+        if (savedFileHandle && canPreview(metaType, bytes)) {
+          savedFileHandle.getFile().then((saved) => row.setThumbnail(saved)).catch(() => {});
+        }
+      }
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        bytes: baseOffset + bytes,
+        state: sinkMode === 'download' ? 'received-download' : (discard ? 'received-discarded' : 'received-saved'),
+        sink: receiptSink,
+        detail: outcomeText,
+        outcome: outcomeText,
+      });
+      if (sinkMode !== 'download') {
+        row.setOutcome(
+          discard
+            ? 'Checked and not kept: this device receives in test mode.'
+            : `Saved to ${buildReceiveDestinationPath(finalLabel)}`,
+          { ok: !discard, warn: discard }
+        );
+      }
+      addActivity('transfer', `Inbound complete: ${finalLabel} (${formatBytes(baseOffset + bytes)}) [${outcomeText}]`);
+      if (totalExpected && totalExpected > 0) row.setProgress(100);
+      row.setSpeed('');
+      sessionFinishedTransfers += 1;
+      // A resumed copy of this file that arrives after a lost confirmation is confirmed
+      // again instead of being saved twice.
+      if (resumeFields) rememberCompletedFile(resumeFields.fileId, totalExpected, receiptSink);
+      // The receipt counts the bytes of this transfer: that is what the sender checks.
+      sendReceiptOnce({
+        status: 'ok',
+        sink: receiptSink,
+        bytes,
+      }).catch(() => {});
+      if (IS_E2E && E2E_STATE) E2E_STATE.recvDoneCount = (E2E_STATE.recvDoneCount || 0) + 1;
+      if (E2E_STATE) E2E_STATE.recvDone = true;
+      if (E2E_STATE) E2E_STATE.lastInboundOutcome = outcomeText;
+    } catch (err) {
+      if (offerKind) {
+        // Stage 33: an offer that cannot be read is refused whole, and leaves no row.
+        row.destroy();
+        dropTransferLedgerEntry(ledgerEntry);
+        try {
+          const p = reader.cancel();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch {}
+        if (!isLinkLossError(err)) {
+          signalAbortOnce();
+          if (E2E_STATE) E2E_STATE.offersRefused = (E2E_STATE.offersRefused || 0) + 1;
+        }
+        addActivity('warn', `Offer ${id.slice(0, 8)} not read (${err && err.message ? err.message : 'failed'})`);
+        return;
+      }
+      row.reveal();
+
+      const cutOffByLink = !cancelled && isLinkLossError(err)
+        && sessionEpoch === sessionEpochAtStart && !!activeRoomId;
+
+      // Stage 26: cut off before anything of this transfer was stored (or while re-reading a
+      // file this device already has). Nothing to keep and nothing to report: once the
+      // devices are connected again the sender starts it again.
+      if (cutOffByLink && (alreadyComplete || (!targetReady && !writable && !memorySink && !createdTarget))) {
+        if (!alreadyComplete) {
+          row.destroy();
+          dropTransferLedgerEntry(ledgerEntry);
+        }
+        addActivity('transfer', `Inbound ${id.slice(0, 8)} cut off before it started`);
+        return;
+      }
+
+      // Stage 26: cut off by the link, not stopped by anybody. Keep the file open in this
+      // tab so the sender can continue it once the connection is back.
+      if (cutOffByLink && targetReady && resumeFields) {
+        keepInboundPartial({
+          fileId: resumeFields.fileId,
+          totalBytes: totalExpected,
+          writtenBytes: baseOffset + bytes,
+          sinkMode,
+          discard,
+          writable,
+          memorySink,
+          createdTarget,
+          outputName,
+          outputRelativePath,
+          metaType,
+          row,
+          ledgerTransfer,
+          expiryTimer: null,
+          discarded: false,
+        });
+        writable = null;
+        memorySink = null;
+        createdTarget = null;
+        keptAsPartial = true;
+        return;
+      }
+
+      const overLimit = err instanceof DownloadBudgetExceededError;
+      const refused = err instanceof ResumeRefusedError;
+      const notAccepted = err instanceof NotAcceptedError;
+      if (memorySink) {
+        memorySink.abort();
+        memorySink = null;
+      }
+      row.setProgress(-1);
+      row.setSpeed('');
+      if (overLimit) {
+        const limitText = formatBytes(downloadBudget.limitBytes);
+        row.setStatus('Too large for download mode');
+        row.setOutcome(
+          `Download mode can hold ${limitText} at a time in this tab’s memory, and this file does not fit. Choose “Save to a folder” (Chrome or Edge on a computer), or remove finished downloads, then ask for the file again.`,
+          { warn: true }
+        );
+        showNotice({
+          tone: 'warn',
+          title: 'That file is too large for download mode',
+          text: `This browser can hold ${limitText} of incoming files in memory at a time. Switch to “Save to a folder” to receive larger files, then ask the other device to send it again.`,
+        });
+        // Tell the sender why. The receipt has to be queued before the abort
+        // below (frames are sent in order), or the sender would stop tracking
+        // this transfer before the explanation arrives.
+        try {
+          await sendReceiptOnce({ status: 'abort', reason: 'too_large' });
+        } catch {}
+      } else if (refused) {
+        row.setStatus('Could not continue');
+        row.setOutcome('The other device tried to continue a file this device does not have the first part of. Ask them to send it again.', { warn: true });
+        // Queued before the abort below, so the sender learns why.
+        try {
+          await sendReceiptOnce({ status: 'abort', reason: 'cannot_resume' });
+        } catch {}
+      } else if (notAccepted) {
+        row.setStatus('Refused · not accepted');
+        row.setOutcome(
+          askEachBatch
+            ? 'Not part of a batch you accepted, so it was not taken. Nothing was kept.'
+            : 'Not taken: choose where incoming files go in the Receive box first. Nothing was kept.',
+          { warn: true }
+        );
+        try {
+          await sendReceiptOnce({ status: 'abort', reason: 'not_accepted' });
+        } catch {}
+        // An older Ephera cannot offer its files first.
+        if (askEachBatch && !fileOfferId && !peerSupportsOffers() && !legacyRefusalNoticeShown) {
+          legacyRefusalNoticeShown = true;
+          showNotice({
+            tone: 'warn',
+            title: 'The other device runs an older Ephera',
+            text: 'It cannot show you its files before sending them, so they were not taken. Ask them to reload the page, or untick “Ask me before each batch of files” to take their files without being asked.',
+          });
+        }
+      } else {
+        row.setStatus(cancelled ? 'Stopped' : 'Failed');
+        row.setOutcome(
+          cancelled ? 'Stopped before the file was complete.' : 'The transfer failed before the file was complete.',
+          { warn: true }
+        );
+      }
+      try {
+        if (writable) await writable.abort();
+      } catch {}
+      writable = null;
+      await removeUnfinishedReceiveFile(createdTarget);
+      createdTarget = null;
+      try {
+        const p = reader.cancel();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {}
+      if (!cancelled) signalAbortOnce();
+      if (!cancelled && IS_E2E && E2E_STATE) E2E_STATE.recvAbortCount = (E2E_STATE.recvAbortCount || 0) + 1;
+      if (!cancelled && !refused && !notAccepted && E2E_STATE) E2E_STATE.error = err && err.message ? err.message : 'receive failed';
+      if (refused && E2E_STATE) E2E_STATE.resumeRefusedCount = (E2E_STATE.resumeRefusedCount || 0) + 1;
+      if (notAccepted && E2E_STATE) E2E_STATE.notAcceptedCount = (E2E_STATE.notAcceptedCount || 0) + 1;
+      if (E2E_STATE && !cancelled) E2E_STATE.lastInboundOutcome = 'inbound aborted';
+      const ledgerLabel = (ledgerTransfer && ledgerTransfer.title) || id.slice(0, 8);
+      updateTransferLedgerTransfer(ledgerTransfer, {
+        bytes: baseOffset + bytes,
+        state: cancelled ? 'cancelled' : 'aborted',
+        detail: cancelled ? `Cancelled ${ledgerLabel}` : `Aborted ${ledgerLabel}`,
+        outcome: err && err.message ? err.message : 'receive failed',
+      });
+      addActivity('warn', `Inbound ${cancelled ? 'cancelled' : 'aborted'}: ${id.slice(0, 8)} (${err && err.message ? err.message : 'receive failed'})`);
+    } finally {
+      // Whatever this attempt leaves behind is in place by now: a continuation may decide.
+      releaseInboundAttempt(inboundAttempt);
+      try { reader.releaseLock(); } catch {}
+      // A paused file keeps the Discard button keepInboundPartial() gave its row.
+      if (!keptAsPartial) row.setCancel(null);
+      liveTransferCount = Math.max(0, liveTransferCount - 1);
+      ownLiveTransfers = Math.max(0, ownLiveTransfers - 1);
+      renderStateStrip();
+    }
+  }
+
+  // The session is over for this connection: stop everything it runs and let go of what
+  // it holds.
+  function destroy() {
+    linkEpoch += 1;
+    resetLinkBinding();
+    resetOutboundQueue();
+    transportOpen = false;
+    stopRouteProbe();
+    showSecurityCode(null);
+    peerReady = false;
+    peerStateKnown = false;
+    peerCapabilities = null;
+    capabilitiesCompatible = false;
+    compatibilityReason = 'Protocol negotiation pending';
+    peerCryptoMode = 'none';
+    resetPassphraseVerification();
+    peerMeaning = null;
+    lastIceState = null;
+    restartInFlight = false;
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    pendingIce = [];
+    peerHandshakeSeen = false;
+    clearConnectGuidance();
+    clearOutboundTransfers();
+    clearResumeState();
+    clearOffers();
+
+    // Structured layers first: channel death aborts every session at once.
+    if (sessionManager) {
+      sessionManager.handleClose();
+      sessionManager.destroy();
+      sessionManager = null;
+    }
+    // The protocol layer detaches from the transport.
+    if (receiver) {
+      receiver.destroy();
+      receiver = null;
+    }
+    // Every sender still running (several transfers can be in flight).
+    for (const s of activeSenders) {
+      try { s.destroy(); } catch {}
+    }
+    activeSenders.clear();
+    // Last, the transport itself, which closes the data channel.
+    if (transport) {
+      transport.destroy();
+      transport = null;
+    }
+  }
+
+  const api = {
+    // Whether files and messages chosen on the host go to this device (its tick box).
+    ticked: true,
+    // Row labels that name this device (addTransferRow).
+    labels: new Set(),
+    destroy,
+    get peerId() { return peerId; },
+    get peerPresent() { return peerPresent; },
+    get deviceName() { return deviceName; },
+    get securityCode() { return securityCode; },
+    bindPeer(id) {
+      peerId = id;
+      peerPresent = true;
+    },
+    markPeerGone() { peerPresent = false; },
+    useJoinCode(code) { joinCode = code; },
+    sendLeaving,
+    get activeSenders() { return activeSenders; },
+    get capabilitiesCompatible() { return capabilitiesCompatible; },
+    get compatibilityReason() { return compatibilityReason; },
+    get connectSlow() { return connectSlow; },
+    get connectionRoute() { return connectionRoute; },
+    get inboundPartials() { return inboundPartials; },
+    get linkRecoveryActive() { return linkRecoveryActive; },
+    get outboundOffers() { return outboundOffers; },
+    get outboundResumables() { return outboundResumables; },
+    get passphraseVerified() { return passphraseVerified; },
+    get peerCapabilities() { return peerCapabilities; },
+    get peerCryptoMode() { return peerCryptoMode; },
+    get peerMeaning() { return peerMeaning; },
+    get peerReady() { return peerReady; },
+    get peerSessionToken() { return peerSessionToken; },
+    get receiver() { return receiver; },
+    get restartTimer() { return restartTimer; },
+    get sessionManager() { return sessionManager; },
+    get transport() { return transport; },
+    get transportOpen() { return transportOpen; },
+    clearConnectGuidance,
+    clearOffers,
+    clearOutboundTransfers,
+    clearResumeState,
+    countPendingInboundOffers,
+    countWaitingOutboundOffers,
+    getSecurityState,
+    getSendGateState,
+    handleSignal,
+    handleTransportEnded,
+    hasUnconfirmedOutbound,
+    isSessionVerified,
+    launchOutboundBatch,
+    maybeResumeInterrupted,
+    offerBatch,
+    peerAcceptsFiles,
+    peerSupportsOffers,
+    refreshInboundOfferChoices,
+    resetLinkBinding,
+    resetOutboundQueue,
+    resetPassphraseVerification,
+    resetPeerLink,
+    schedulePassphraseHandshakeAfterTyping,
+    scheduleRecoveryOffer,
+    sendReadySignal,
+    showSecurityCode,
+    startConnection,
+    startOutboundTransfer,
+    stopRouteProbe,
+    triggerIceRestart,
+  };
+  return api;
 }
 
-// Key for something this device encrypts first (a file it sends, its passphrase proof).
-async function deriveOutboundKey(passphrase, transferId) {
-  const local = localLinkNonce;
-  const peer = peerLinkNonce;
-  const secret = await getLinkSecret(passphrase);
-  return deriveTransferKey(secret, local, peer, transferId);
+/* ---------- Several devices at once (Stage 34) ----------
+ *
+ * The device that made a room can add seats to it, one device at a time, and holds a
+ * connection to each device that takes one. What it sends goes to the devices ticked in its
+ * list, and each of them can send back. Guests never connect to each other: a guest's page
+ * has one connection, to the host, as it always had. A seat a device drops out of stays its
+ * seat, so an invite that leaks gets nobody in that it would not have got in before.
+ */
+
+// The host of a room it has opened to more than one guest.
+function multiDevice() {
+  return !!isInitiator && (roomSeats > DEFAULT_ROOM_SEATS || links.length > 1);
 }
 
-// Key for something the other device encrypted first.
-async function deriveInboundKey(passphrase, transferId) {
-  const local = localLinkNonce;
-  const peer = peerLinkNonce;
-  const secret = await getLinkSecret(passphrase);
-  return deriveTransferKey(secret, peer, local, transferId);
+// The connections that have a device, and whether the room has a seat for one more.
+function seatedLinks() {
+  return links.filter((l) => l.peerId);
 }
 
-function sendLinkHello() {
-  if (!transport || !transportOpen || !localLinkNonce) return;
-  const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_HELLO, localLinkNonce);
-  if (!frame) return;
-  transport.send(frame).catch(() => {});
+function seatFree() {
+  return !!isInitiator && seatedLinks().length + 1 < roomSeats;
 }
 
-function handleInboundLinkHello(payload) {
-  if (!(payload instanceof Uint8Array) || payload.byteLength !== LINK_NONCE_BYTES) return;
-  if (!localLinkNonce) return;
-  // Our own greeting coming back is not a peer.
-  if (sameBytes(payload, localLinkNonce)) return;
-  // The first greeting stands for the life of the connection.
-  if (peerLinkNonce) return;
+function anyLinkOpen() {
+  return links.some((l) => l.transportOpen);
+}
 
-  peerLinkNonce = payload.slice();
-  linkSecretCache = null;
-  if (E2E_STATE) E2E_STATE.linkBound = true;
-  maybeSendPassphraseHandshake('link established', { force: true }).catch(() => {});
-  ensurePassphraseHandshakeLoop();
-  startCodeExchange();
+function anyLinkRecovering() {
+  return links.some((l) => l.linkRecoveryActive);
+}
+
+// Every connection is being restored: nothing can move until one is back.
+function allLinksDown() {
+  return links.length > 0 && links.every((l) => l.linkRecoveryActive);
+}
+
+function sanitizeDeviceName(value) {
+  if (typeof value !== 'string') return '';
+  // No control or direction characters: a name has to read as what it is.
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '')
+    .trim()
+    .slice(0, DEVICE_NAME_MAX);
+}
+
+// What a device is called in the list, its rows and its notices: its own name, numbered
+// when two have the same one.
+function deviceLabel(l, fallback = 'The other device') {
+  const name = l && l.deviceName;
+  if (!name) return fallback;
+  const same = links.filter((x) => x.deviceName === name);
+  return same.length > 1 && same.includes(l) ? `${name} (${same.indexOf(l) + 1})` : name;
+}
+
+// The connection a message from the signaling server is about: the guest's one, or the
+// host's to the device it names.
+function linkOfPeer(peerId) {
+  if (!isInitiator) return link;
+  const id = sanitizePeerId(peerId);
+  return (id && links.find((l) => l.peerId === id)) || null;
+}
+
+// A device entered the room: the connection it had, if it is coming back; else one waiting
+// for a device; else a new one. A room that takes one guest has one connection, whoever
+// comes.
+function linkForArrival(peerId, sid) {
+  let l = (sid && links.find((x) => x.peerSessionToken === sid))
+    || links.find((x) => !x.peerPresent && !x.transportOpen && !x.linkRecoveryActive)
+    || (multiDevice() ? null : link);
+  if (!l) {
+    l = createPeerLink();
+    links.push(l);
+  }
+  l.bindPeer(peerId);
+  return l;
+}
+
+// One device's connection is over for good. While others are connected only it goes and
+// `gone` says so; its seat goes with it unless `keepSeat`. True when it was the last one:
+// then the session ends as it always has, and the caller says why.
+function endLink(l, gone, { keepSeat = false } = {}) {
+  if (!links.includes(l)) return false;
+  if (links.length < 2) {
+    cleanup();
+    return true;
+  }
+  l.destroy();
+  links = links.filter((x) => x !== l);
+  if (link === l) {
+    link = links[0];
+    renderSecurityCode(link.securityCode);
+  }
+  if (!keepSeat && l.peerId) releaseSeat(l.peerId);
+  addActivity('conn', 'One device left the session; the others stay connected');
+  if (gone) showNotice(gone);
+  renderPeerState();
+  updateSendButton();
+  scheduleOverallRender({ now: true });
+  return false;
+}
+
+function requestSeats(seats) {
+  const wanted = Math.min(MAX_ROOM_SEATS, Math.max(DEFAULT_ROOM_SEATS, seats));
+  if (!isInitiator || !ws || ws.readyState !== WebSocket.OPEN || !isLocalRoomOwner()) return false;
+  try {
+    ws.send(JSON.stringify({ type: 'room-seats', seats: wanted }));
+  } catch {
+    return false;
+  }
+  roomSeats = wanted;
+  return true;
+}
+
+// A device gone for good gives its seat up, so that an invite or code somebody else holds
+// does not get a device in where it was. The server takes the device out as well, if it is
+// still in the room, and says how many seats are left.
+function releaseSeat(peerId) {
+  roomSeats = Math.max(DEFAULT_ROOM_SEATS, roomSeats - 1);
+  if (!ws || ws.readyState !== WebSocket.OPEN || !isLocalRoomOwner()) return false;
+  try {
+    ws.send(JSON.stringify({ type: 'remove-peer', peerId }));
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function addDevice() {
+  if (seatedLinks().length >= MAX_ROOM_SEATS - 1 || seatFree()) return;
+  if (!requestSeats(seatedLinks().length + 2)) {
+    setStatus('Adding a device needs the connection to the server. Try again in a moment.');
+    return;
+  }
+  addActivity('conn', 'Added a seat for one more device');
+  renderPeerState();
+  updateSendButton();
+}
+
+// The seat offered to one more device is taken back: its invite and code stop working.
+function withdrawSeat() {
+  if (!seatFree() || !anyLinkOpen()) return;
+  requestSeats(seatedLinks().length + 1);
+  hostJoinCode = null;
+  renderJoinCode();
+  renderPeerState();
+  updateSendButton();
+}
+
+// The host sends one device out of the room; the others stay.
+function removeDevice(l) {
+  if (!links.includes(l) || links.length < 2) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    setStatus('Removing a device needs the connection to the server. Try again in a moment.');
+    return;
+  }
+  addActivity('conn', `Removed ${deviceLabel(l)} from the session`);
+  endLink(l, null);
+}
+
+// Where files and messages go: the ticked devices that are connected. A guest sends to the
+// host, and a host with one device to that device, as always.
+function sendTargets() {
+  if (!multiDevice()) return [link];
+  return links.filter((l) => l.ticked && l.transportOpen);
+}
+
+// The send gate for the page: every device a send goes to has to pass its own.
+function getPageSendGate(opts = {}) {
+  if (!multiDevice()) return link.getSendGateState(opts);
+  const targets = sendTargets();
+  if (targets.length === 0) {
+    const base = link.getSendGateState(opts);
+    const waiting = links.find((l) => l.ticked && !l.transportOpen);
+    return {
+      ...base,
+      enabled: false,
+      idle: false,
+      reason: waiting ? `Waiting for ${deviceLabel(waiting)} to connect` : 'Tick at least one device to send to',
+    };
+  }
+  let gate = null;
+  for (const l of targets) {
+    const g = l.getSendGateState(opts);
+    if (!g.enabled && !g.idle) return { ...g, reason: `${deviceLabel(l)}: ${g.reason}` };
+    if (!gate || !g.enabled) gate = g;
+  }
+  return gate;
+}
+
+// A device's line in the list: what it is waiting for, if anything.
+function deviceStatus(l) {
+  if (!l.transportOpen) return { text: l.linkRecoveryActive ? 'Reconnecting…' : 'Connecting…', tone: 'wait' };
+  const g = l.getSendGateState({ ignoreFiles: true });
+  if (!g.enabled) return { text: g.reason, tone: 'wait' };
+  return { text: l.connectionRoute === 'relay' ? 'Ready · through a relay' : 'Ready', tone: 'ok' };
+}
+
+// Each device's line, kept from one render to the next so that a tick box keeps its focus.
+const deviceRows = new WeakMap();
+
+function deviceRow(l) {
+  let row = deviceRows.get(l);
+  if (row) return row;
+  const item = document.createElement('li');
+  item.className = 'device';
+  const pick = document.createElement('label');
+  pick.className = 'device-pick';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.onchange = () => {
+    l.ticked = box.checked;
+    updateSendButton();
+  };
+  const text = document.createElement('span');
+  text.className = 'device-text';
+  const name = document.createElement('span');
+  name.className = 'device-name';
+  const meta = document.createElement('span');
+  meta.className = 'device-meta';
+  const state = document.createElement('span');
+  state.className = 'device-status';
+  // Each connection has its own code: the same code on the device it names shows that nobody
+  // sits between the two.
+  const code = document.createElement('span');
+  code.className = 'device-code';
+  code.append('Security code ', document.createElement('b'));
+  meta.append(state, code);
+  text.append(name, meta);
+  pick.append(box, text);
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn device-remove';
+  remove.textContent = 'Remove';
+  remove.onclick = () => removeDevice(l);
+  item.append(pick, remove);
+  row = { item, box, name, state, code, remove };
+  deviceRows.set(l, row);
+  return row;
+}
+
+function renderDevices() {
+  if (!devicesEl || !deviceListEl) return;
+  const shown = !!activeRoomId && anyLinkOpen();
+  const many = multiDevice() && links.length > 1;
+  devicesEl.hidden = !shown;
+  document.body.classList.toggle('multi-device', many);
+  if (devicesLabelEl) devicesLabelEl.textContent = many ? 'Send to' : 'Connected to';
+  renderSecurityCode(link.securityCode);
+  if (sendEyebrowEl) sendEyebrowEl.textContent = many ? 'Files going to the devices you tick' : 'Files going to the other device';
+  if (addDeviceBtn) {
+    addDeviceBtn.hidden = !isInitiator;
+    addDeviceBtn.disabled = seatFree() || seatedLinks().length >= MAX_ROOM_SEATS - 1
+      || !ws || ws.readyState !== WebSocket.OPEN || !isLocalRoomOwner();
+  }
+  const items = [];
+  for (const [i, l] of links.entries()) {
+    const label = deviceLabel(l, `Device ${i + 1}`);
+    for (const el of l.labels) el.textContent = label;
+    if (!shown || (!many && !l.transportOpen)) continue;
+    const row = deviceRow(l);
+    const status = deviceStatus(l);
+    row.item.dataset.tone = status.tone;
+    row.name.textContent = label;
+    row.box.hidden = !many;
+    row.box.checked = l.ticked;
+    row.box.setAttribute('aria-label', `Send to ${label}`);
+    row.state.textContent = status.text;
+    row.code.lastChild.textContent = many ? l.securityCode : '';
+    row.code.hidden = !many || !l.securityCode;
+    row.remove.hidden = !many;
+    row.remove.setAttribute('aria-label', `Remove ${label}`);
+    items.push(row.item);
+  }
+  const current = Array.from(deviceListEl.children);
+  if (current.length !== items.length || current.some((el, i) => el !== items[i])) {
+    deviceListEl.replaceChildren(...items);
+  }
+  if (E2E_STATE) {
+    E2E_STATE.roomSeats = roomSeats;
+    E2E_STATE.devices = links.map((l) => ({
+      peerId: l.peerId,
+      name: l.deviceName,
+      ticked: l.ticked,
+      transportOpen: !!l.transportOpen,
+      verified: l.isSessionVerified(),
+      peerReady: !!l.peerReady,
+      recovering: !!l.linkRecoveryActive,
+      securityCode: l.securityCode,
+    }));
+  }
 }
 
 /* ---------- Join codes (Stage 33) ----------
@@ -4832,13 +8760,8 @@ function handleInboundLinkHello(payload) {
  */
 const META_FLAG_CODE = 0x04;
 
-function heldJoinCode() {
-  if (typedJoinCode) return typedJoinCode;
-  return hostJoinCode && hostJoinCode.claimed ? hostJoinCode.code : null;
-}
-
 function renderJoinCode() {
-  const code = hostJoinCode && !hostJoinCode.claimed ? hostJoinCode.code : '';
+  const code = hostJoinCode ? hostJoinCode.code : '';
   if (joinCodeEntryEl) joinCodeEntryEl.hidden = joinCodesUsable === false;
   if (joinCodeValueEl) {
     joinCodeValueEl.textContent = code ? formatJoinCode(code) : '';
@@ -4850,7 +8773,8 @@ function renderJoinCode() {
 
 // The server's answer replaces any code shown before, which then stops working.
 function requestJoinCode() {
-  if (joinCodesUsable !== true || !activeRoomId || transportOpen || !isLocalRoomOwner()) return;
+  if (joinCodesUsable !== true || !activeRoomId || !isLocalRoomOwner()) return;
+  if (multiDevice() ? !seatFree() : link.transportOpen) return;
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   try { ws.send(JSON.stringify({ type: 'room-code' })); } catch {}
 }
@@ -4858,132 +8782,19 @@ function requestJoinCode() {
 function handleRoomCode(msg) {
   const nameplate = typeof msg.nameplate === 'string' && /^[0-9]{3,8}$/.test(msg.nameplate) ? msg.nameplate : '';
   if (!nameplate || msg.roomId !== activeRoomId) return;
-  hostJoinCode = { code: makeJoinCode(nameplate), claimed: false };
+  hostJoinCode = { code: makeJoinCode(nameplate) };
   renderJoinCode();
 }
 
-// Whoever enters the room uses its code up; only a device that came with it is checked.
-function noteRoomEntered(byCode) {
-  if (!hostJoinCode || hostJoinCode.claimed) return;
-  if (byCode) hostJoinCode.claimed = true;
-  else hostJoinCode = null;
+// A device that came with the code is checked with it on its own connection. Whoever comes
+// in uses the code up, unless the room still has a seat for it.
+function noteRoomEntered(byCode, l) {
+  if (!hostJoinCode) return;
+  if (byCode) l.useJoinCode(hostJoinCode.code);
+  if (byCode || !seatFree()) hostJoinCode = null;
+  // The next free seat gets a code of its own.
+  if (byCode && seatFree()) requestJoinCode();
   renderJoinCode();
-}
-
-// Each device starts once the connection is up and both greetings are in, or as soon as
-// the other one's share arrives.
-function startCodeExchange(peerStarted = false) {
-  if (codeExchange || !transport || !transportOpen || !localLinkNonce || !peerLinkNonce) return;
-  const code = heldJoinCode();
-  if (!code || !(peerStarted || peerSupportsFeature(peerCapabilities, FEATURE_CODE))) return;
-  const { pc } = transport;
-  const localCert = readCertificateFingerprint(pc && pc.localDescription);
-  const peerCert = readCertificateFingerprint(pc && pc.remoteDescription);
-  if (!localCert || !peerCert) return;
-
-  const exchange = {
-    host: !typedJoinCode,
-    run: CpaceRun.start(joinCodeRun({ code, localNonce: localLinkNonce, peerNonce: peerLinkNonce, localCert, peerCert })),
-    key: null,
-    opened: false,
-  };
-  codeExchange = exchange;
-  exchange.run.then((run) => {
-    if (codeExchange !== exchange) return;
-    const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_CODE, run.share);
-    if (frame) transport.send(frame).catch(() => {});
-  }, () => {
-    if (codeExchange === exchange) joinCodeFailed();
-  });
-}
-
-async function handleInboundCodeFrame(payload, transferId, flags) {
-  if ((flags & META_FLAG_ENCRYPTED) === 0) {
-    // The other device's share; the first one on a connection is the one used.
-    if (payload.byteLength !== POINT_BYTES) return;
-    startCodeExchange(true);
-    const exchange = codeExchange;
-    if (!exchange || exchange.key) return;
-    const share = payload.slice();
-    exchange.key = exchange.run
-      .then((run) => run.finish(share))
-      .then((isk) => crypto.subtle.importKey('raw', isk, 'HKDF', false, ['deriveKey']));
-    exchange.key.then(() => sendCodeSeal(exchange), () => {
-      if (codeExchange === exchange) joinCodeFailed();
-    });
-    return;
-  }
-
-  // The other device's seal, which opens only with the key a matching code gives.
-  const exchange = codeExchange;
-  if (!exchange || !exchange.key || exchange.opened) return;
-  exchange.opened = true;
-  let body = null;
-  try {
-    const key = await deriveTransferKey(await exchange.key, peerLinkNonce, localLinkNonce, transferId);
-    body = JSON.parse(_dec.decode(await decryptMeta(key, transferId, flags, payload)));
-  } catch {
-    if (codeExchange === exchange) joinCodeFailed();
-    return;
-  }
-  if (codeExchange === exchange) joinCodeMatched(exchange, body);
-}
-
-async function sendCodeSeal(exchange) {
-  if (codeExchange !== exchange || !transport || !transportOpen) return;
-  // The host hands its passphrase over; the guest's seal only shows it holds the key.
-  const body = exchange.host ? { v: 1, passphrase: getLocalPassphrase() || '' } : { v: 1 };
-  const transferId = makeHandshakeTransferId();
-  const flags = META_FLAG_CODE | META_FLAG_ENCRYPTED;
-  try {
-    const key = await deriveTransferKey(await exchange.key, localLinkNonce, peerLinkNonce, transferId);
-    const sealed = await encryptMeta(key, transferId, flags, _enc.encode(JSON.stringify(body)));
-    const frame = encodeMetaFrame(transferId, flags, sealed);
-    if (frame && codeExchange === exchange) await transport.send(frame);
-  } catch {
-    // The connection is going; the next one checks the code again.
-  }
-}
-
-function joinCodeMatched(exchange, body) {
-  typedJoinCode = null;
-  hostJoinCode = null;
-  addActivity('conn', 'The join code matched on both devices');
-  if (E2E_STATE) E2E_STATE.joinCodeMatched = (E2E_STATE.joinCodeMatched || 0) + 1;
-  const passphrase = exchange.host ? null : sanitizePassphrase(body && body.passphrase);
-  if (exchange.host) {
-    // The guest opens this device's seal with the same key, and so has its passphrase.
-    if (getLocalPassphrase()) peerCryptoMode = 'passphrase';
-  } else if (passphrase && passphraseInput) {
-    passphraseInput.value = passphrase;
-    onPassphraseChanged();
-    // Nobody is typing it: prove it now, not after a typing pause.
-    if (handshakeTypingTimer) {
-      clearTimeout(handshakeTypingTimer);
-      handshakeTypingTimer = null;
-    }
-    maybeSendPassphraseHandshake('join code matched', { force: true }).catch(() => {});
-    ensurePassphraseHandshakeLoop();
-  }
-  renderJoinCode();
-  renderPeerState();
-  updateSendButton();
-}
-
-// A wrong code, on either side, ends the session: the code is spent and nothing was sent.
-function joinCodeFailed() {
-  const host = codeExchange ? codeExchange.host : !typedJoinCode;
-  addActivity('warn', 'The join code did not match');
-  if (E2E_STATE) E2E_STATE.joinCodeFailed = (E2E_STATE.joinCodeFailed || 0) + 1;
-  announceLeaving();
-  cleanup();
-  showNotice({
-    tone: 'error',
-    title: 'The join code did not match',
-    text: host
-      ? 'The device that joined typed a different code, so nothing was sent and the room is closed. Create a room again for a new code.'
-      : 'The code typed here is not the one shown on the other device, so nothing was sent. Each code works once: ask for a new one.',
-  });
 }
 const RECEIPT_TIMEOUT_MS = 120 * 1000;
 
@@ -4993,22 +8804,6 @@ const RECEIPT_TIMEOUT_MS = 120 * 1000;
 const FLOW_WINDOW_CHUNKS = 48;
 const FLOW_ACK_EVERY_CHUNKS = 8;
 const ACK_FRAME_BYTES = 13;
-
-function peerSupportsFlowControl() {
-  return peerSupportsFeature(peerCapabilities, FEATURE_FLOW_CONTROL);
-}
-
-function peerSupportsText() {
-  return peerSupportsFeature(peerCapabilities, FEATURE_TEXT);
-}
-
-function sendFlowAck(transferId, consumedChunks) {
-  if (!transport || !transportOpen) return;
-  const frame = encodeAckFrame(transferId, consumedChunks);
-  if (!frame) return;
-  // Best-effort and never awaited: the receive loop must not stall on its own ACK.
-  transport.send(frame).catch(() => {});
-}
 
 // Control-only META frames (not associated with a TransferSession) MUST use
 // a transferId from a disjoint domain so they can never be routed as session META.
@@ -5028,11 +8823,6 @@ const HANDSHAKE_INBOUND_MIN_MS = 300;
 // After this long without proof, tell the person the passphrases differ.
 const CRYPTO_CHECK_SLOW_MS = 6000;
 const CONNECT_SLOW_MS = 12000;
-
-let handshakeRetryTimer = null;
-let handshakeRetryStep = 0;
-let handshakeTypingTimer = null;
-let handshakeInboundAt = 0;
 
 function encodeAbortFrame(transferId) {
   if (!(transferId instanceof Uint8Array) || transferId.length !== 8) return null;
@@ -5057,102 +8847,6 @@ function encodeMetaFrame(transferId, flags, metaPayload) {
   return msg;
 }
 
-function clearOutboundTransfers() {
-  for (const v of outboundTransfers.values()) {
-    if (v && v.receiptTimer) {
-      try { clearTimeout(v.receiptTimer); } catch {}
-      v.receiptTimer = null;
-    }
-  }
-  outboundTransfers.clear();
-}
-
-function sendPeerAbort(transferId) {
-  if (!transport || !transportOpen) return;
-  const frame = encodeAbortFrame(transferId);
-  if (!frame) return;
-  transport.send(frame).catch(() => {});
-}
-
-function clearHandshakeTimers() {
-  if (handshakeRetryTimer) {
-    clearTimeout(handshakeRetryTimer);
-    handshakeRetryTimer = null;
-  }
-  if (handshakeTypingTimer) {
-    clearTimeout(handshakeTypingTimer);
-    handshakeTypingTimer = null;
-  }
-  if (cryptoCheckTimer) {
-    clearTimeout(cryptoCheckTimer);
-    cryptoCheckTimer = null;
-  }
-  handshakeRetryStep = 0;
-  cryptoCheckSlow = false;
-}
-
-function resetPassphraseVerification() {
-  passphraseVerified = false;
-  handshakeLastSentAt = 0;
-  handshakeSending = false;
-  clearHandshakeTimers();
-  if (E2E_STATE) E2E_STATE.passphraseVerified = false;
-}
-
-function needsPassphraseProof() {
-  return !!(transport && transportOpen && getLocalCryptoMode() === 'passphrase' && !passphraseVerified);
-}
-
-/**
- * Keep proving our passphrase until the peer proves theirs. Without this, a
- * person who types the passphrase a few seconds after connecting could be
- * left waiting forever: the one handshake sent at connect time was already
- * rejected and nothing else would trigger another.
- */
-function ensurePassphraseHandshakeLoop() {
-  if (!needsPassphraseProof()) {
-    if (handshakeRetryTimer) {
-      clearTimeout(handshakeRetryTimer);
-      handshakeRetryTimer = null;
-    }
-    if (cryptoCheckTimer) {
-      clearTimeout(cryptoCheckTimer);
-      cryptoCheckTimer = null;
-    }
-    handshakeRetryStep = 0;
-    cryptoCheckSlow = false;
-    return;
-  }
-
-  if (!cryptoCheckTimer && !cryptoCheckSlow) {
-    cryptoCheckTimer = setTimeout(() => {
-      cryptoCheckTimer = null;
-      if (!needsPassphraseProof()) return;
-      cryptoCheckSlow = true;
-      renderStateStrip();
-    }, CRYPTO_CHECK_SLOW_MS);
-  }
-
-  if (handshakeRetryTimer) return;
-  const index = Math.min(handshakeRetryStep, HANDSHAKE_RETRY_STEPS_MS.length - 1);
-  handshakeRetryTimer = setTimeout(() => {
-    handshakeRetryTimer = null;
-    if (!needsPassphraseProof()) return;
-    handshakeRetryStep += 1;
-    maybeSendPassphraseHandshake('retry', { force: true }).catch(() => {});
-    ensurePassphraseHandshakeLoop();
-  }, HANDSHAKE_RETRY_STEPS_MS[index]);
-}
-
-function schedulePassphraseHandshakeAfterTyping() {
-  if (handshakeTypingTimer) clearTimeout(handshakeTypingTimer);
-  handshakeTypingTimer = setTimeout(() => {
-    handshakeTypingTimer = null;
-    maybeSendPassphraseHandshake('local passphrase changed', { force: true }).catch(() => {});
-    ensurePassphraseHandshakeLoop();
-  }, HANDSHAKE_TYPING_SETTLE_MS);
-}
-
 function makeHandshakeTransferId() {
   const id = new Uint8Array(8);
   crypto.getRandomValues(id);
@@ -5166,137 +8860,6 @@ function isHandshakeTransferId(transferId) {
     transferId.length === 8 &&
     (transferId[0] & HANDSHAKE_DOMAIN_BIT) === HANDSHAKE_DOMAIN_BIT
   );
-}
-
-async function maybeSendPassphraseHandshake(reason, { force = false } = {}) {
-  // Best-effort: confirms both peers share the same passphrase so we don't
-  // waste time/bandwidth sending a large encrypted transfer that will fail.
-  if (!transport || !transportOpen) return;
-  if (getLocalCryptoMode() !== 'passphrase') return;
-
-  const now = Date.now();
-  if (handshakeSending) return;
-  const minGap = force ? HANDSHAKE_FORCE_MIN_MS : HANDSHAKE_DEBOUNCE_MS;
-  if (handshakeLastSentAt && (now - handshakeLastSentAt) < minGap) return;
-
-  const passphrase = getLocalPassphrase();
-  if (!passphrase) return;
-  // The proof is bound to the peer's nonce; its greeting triggers this again.
-  if (!peerLinkNonce) return;
-
-  handshakeSending = true;
-  handshakeLastSentAt = now;
-
-  const transferId = makeHandshakeTransferId();
-
-  try {
-    const aesKey = await deriveOutboundKey(passphrase, transferId);
-    const obj = { v: 1, kind: 'handshake', ts: now, reason: String(reason || '') };
-    const plain = _enc.encode(JSON.stringify(obj));
-    if (plain.byteLength === 0 || plain.byteLength > MAX_HANDSHAKE_PLAINTEXT_BYTES) return;
-
-    const flags = META_FLAG_ENCRYPTED;
-    const encrypted = await encryptMeta(aesKey, transferId, flags, plain);
-    const frame = encodeMetaFrame(transferId, flags, encrypted);
-    if (!frame) return;
-
-    await transport.send(frame);
-  } catch {
-    // Ignore: handshake is UX-only and must never disrupt the app.
-  } finally {
-    handshakeSending = false;
-  }
-}
-
-async function handleInboundHandshakeMetaFrame(frame, transferId) {
-  if (!(frame instanceof Uint8Array) || frame.byteLength < 12) return;
-
-  const flags = frame[9] & 0xff;
-  const metaLen = ((frame[10] << 8) | frame[11]) >>> 0;
-  if (metaLen > 4096) return;
-  if (12 + metaLen !== frame.byteLength) return;
-
-  if ((flags & META_FLAG_CODE) !== 0) {
-    await handleInboundCodeFrame(frame.subarray(12, 12 + metaLen), transferId, flags);
-    return;
-  }
-
-  const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
-  if (!encrypted) {
-    if ((flags & META_FLAG_HELLO) !== 0) handleInboundLinkHello(frame.subarray(12, 12 + metaLen));
-    return;
-  }
-
-  // A well-formed handshake means the peer encrypts with a passphrase, whether
-  // or not we can open it. That is what lets a device that joined without one
-  // ask for it straight away.
-  if (!peerHandshakeSeen) {
-    peerHandshakeSeen = true;
-    if (getLocalCryptoMode() !== 'passphrase') {
-      renderPeerState();
-      updateSendButton();
-    }
-  }
-
-  if (getLocalCryptoMode() !== 'passphrase') return;
-
-  const passphrase = getLocalPassphrase();
-  if (!passphrase) return;
-
-  // Bound the key-derivation work a peer can make this side do.
-  const arrivedAt = Date.now();
-  if (handshakeInboundAt && (arrivedAt - handshakeInboundAt) < HANDSHAKE_INBOUND_MIN_MS) return;
-  handshakeInboundAt = arrivedAt;
-
-  // Only a proof made for this connection, by the other end of it, opens with this key.
-  // This device's own proof sent back to it does not, and neither does an old one.
-  let aesKey = null;
-  try {
-    aesKey = await deriveInboundKey(passphrase, transferId);
-  } catch {
-    return;
-  }
-
-  let payload = frame.subarray(12, 12 + metaLen);
-  try {
-    payload = await decryptMeta(aesKey, transferId, flags, payload);
-  } catch {
-    if (passphraseVerified) {
-      passphraseVerified = false;
-      if (E2E_STATE) E2E_STATE.passphraseVerified = false;
-      renderPeerState();
-      updateSendButton();
-    }
-    ensurePassphraseHandshakeLoop();
-    return;
-  }
-
-  let obj = null;
-  try {
-    obj = JSON.parse(_dec.decode(payload));
-  } catch {
-    return;
-  }
-
-  // Any successful decryption of a reserved-domain handshake META proves the passphrase matches.
-  // Keep the JSON check for debugging / future-proofing, but don't require it for verification.
-  if (!obj || typeof obj !== 'object' || obj.v !== 1 || obj.kind !== 'handshake') {
-    // Still accept as verification if decrypt succeeded.
-  }
-
-  if (!passphraseVerified) {
-    passphraseVerified = true;
-    if (E2E_STATE) E2E_STATE.passphraseVerified = true;
-    ensurePassphraseHandshakeLoop();
-    renderPeerState();
-    updateSendButton();
-    // The peer just proved itself to us; make sure it has our proof too.
-    maybeSendPassphraseHandshake('verified reply', { force: true }).catch(() => {});
-  } else if (obj.reason !== 'verified reply') {
-    // A device still proving itself has not read this one's proof: the last one may have
-    // reached it before it had the passphrase, and this side stopped sending once verified.
-    maybeSendPassphraseHandshake('verified reply', { force: true }).catch(() => {});
-  }
 }
 
 // 'accepted' answers an offer (Stage 33).
@@ -5321,54 +8884,6 @@ function normalizeReceiptReason(value) {
   return typeof value === 'string' && RECEIPT_REASON_RE.test(value) ? value : '';
 }
 
-async function sendReceipt(transferId, { aesKey = null, status = 'ok', sink = 'discarded', bytes = 0, reason = '' } = {}) {
-  if (!transport || !transportOpen) return;
-  if (!(transferId instanceof Uint8Array) || transferId.length !== 8) return;
-
-  const b = Number.isFinite(bytes) && bytes >= 0 ? Math.floor(bytes) : 0;
-  const receipt = {
-    v: 1,
-    kind: 'receipt',
-    status: status === 'ok' ? 'ok' : 'abort',
-    sink: normalizeReceiptSink(sink),
-    bytes: b,
-  };
-  // Optional machine-readable hint so the sender can explain a refusal.
-  const why = normalizeReceiptReason(reason);
-  if (why && receipt.status === 'abort') receipt.reason = why;
-
-  let plain;
-  try {
-    plain = _enc.encode(JSON.stringify(receipt));
-  } catch {
-    return;
-  }
-
-  if (plain.byteLength === 0 || plain.byteLength > MAX_RECEIPT_PLAINTEXT_BYTES) return;
-
-  let flags = 0;
-  let payload = plain;
-
-  if (aesKey) {
-    flags |= META_FLAG_ENCRYPTED;
-    try {
-      // Receipts have their own nonce + AAD domain: the sender already used
-      // this transfer's metadata nonce for the META frame under the same key.
-      payload = await encryptReceipt(aesKey, transferId, flags, plain);
-    } catch {
-      return;
-    }
-  }
-
-  const frame = encodeMetaFrame(transferId, flags, payload);
-  if (!frame) return;
-
-  // Best-effort; never throw.
-  transport.send(frame).catch(() => {});
-  const short = hexId(transferId).slice(0, 8);
-  addActivity('receipt', `Sent receipt ${receipt.status}/${receipt.sink} (${formatBytes(b)}) for ${short}`);
-}
-
 /* ---------- Signaling ---------- */
 
 function clearSignalingReconnect() {
@@ -5387,11 +8902,11 @@ function clearSignalingReconnect() {
  * because the invite it already shared points at it.
  */
 function canRecoverWaitingRoom() {
-  return !!(isInitiator && activeRoomId && !transport && !transportOpen);
+  return !!(isInitiator && activeRoomId && !links.some((l) => l.transport || l.transportOpen));
 }
 
 function sessionWantsSignaling() {
-  return !!(activeRoomId && (transportOpen || linkRecoveryActive || canRecoverWaitingRoom()));
+  return !!(activeRoomId && (anyLinkOpen() || anyLinkRecovering() || canRecoverWaitingRoom()));
 }
 
 function scheduleSignalingReconnect() {
@@ -5436,39 +8951,49 @@ async function handleRoomMessage(msg) {
 
   if (msg.type === 'peer-joined') {
     if (!isInitiator) return true;
-    noteRoomEntered(msg.code === true);
+    const peerId = sanitizePeerId(msg.peerId);
+    if (!peerId) return true;
+    const l = linkForArrival(peerId, isFileId(msg.sid) ? msg.sid : '');
+    noteRoomEntered(msg.code === true, l);
     applyRoomAuthorityFromMessage(msg);
     // A device that has just (re)joined cannot have seen an offer made before it was
     // here: replace an attempt that is still waiting for an answer.
-    if (transport && !transportOpen) resetPeerLink();
+    if (l.transport && !l.transportOpen) l.resetPeerLink();
     // Only negotiate a new connection if we don't already have one.
-    if (!transport) {
+    if (!l.transport) {
       try {
-        await startConnection();
+        await l.startConnection();
       } catch {
         addActivity('warn', 'Could not create the connection offer');
-        if (transport && !transportOpen) handleTransportEnded();
+        if (l.transport && !l.transportOpen) l.handleTransportEnded();
       }
     } else {
       setStatus('Peer joined signaling (P2P active)');
     }
+    renderPeerState();
+    updateSendButton();
     return true;
   }
 
   if (msg.type === 'signal') {
+    const l = linkOfPeer(msg.from);
+    if (!l) return true;
     try {
-      await handleSignal(msg.payload);
+      await l.handleSignal(msg.payload);
     } catch {
       // An offer or answer this browser cannot apply: the attempt cannot succeed.
       addActivity('warn', 'Could not apply the other device\'s connection description');
-      if (transport && !transportOpen) handleTransportEnded();
+      if (l.transport && !l.transportOpen) l.handleTransportEnded();
     }
     return true;
   }
 
   if (msg.type === 'peer-left') {
     applyRoomAuthorityFromMessage(msg);
-    if (transportOpen) {
+    const l = linkOfPeer(msg.peerId);
+    if (!l) return true;
+    if (isInitiator) l.markPeerGone();
+    if (l.transportOpen) {
       // Signaling presence is not authoritative once P2P is established.
       // Transport close is the source of truth.
       setStatus('Peer left signaling (P2P active)');
@@ -5478,14 +9003,21 @@ async function handleRoomMessage(msg) {
     if (isInitiator) {
       // The host keeps the room: the invite it shared must stay valid if
       // the other device reloads or drops out before a channel exists.
-      resetPeerLink();
-      setStatus(linkRecoveryActive
+      l.resetPeerLink();
+      // With other devices in the session, one that left before it was connected leaves
+      // nothing behind but its seat, which waits for it.
+      if (links.length > 1 && !l.linkRecoveryActive) {
+        endLink(l, null, { keepSeat: true });
+        return true;
+      }
+      setStatus(l.linkRecoveryActive
         ? 'The other device dropped off. Waiting for it to come back…'
         : 'The other device left before connecting. Still waiting for it to join.');
+      renderPeerState();
       return true;
     }
 
-    if (linkRecoveryActive) {
+    if (link.linkRecoveryActive) {
       // Its network may have dropped with ours; it rejoins the room when it is back.
       // LINK_RECOVERY_MS bounds the wait.
       setStatus('The other device dropped off. Waiting for it to come back…');
@@ -5518,6 +9050,28 @@ async function handleRoomMessage(msg) {
     } else {
       setStatus('Room auth key rotated by owner');
     }
+    return true;
+  }
+
+  if (msg.type === 'room-seats') {
+    if (Number.isInteger(msg.seats) && msg.roomId === activeRoomId) roomSeats = msg.seats;
+    // A seat nobody has taken gets a code, as a new room does; one taken back loses it.
+    if (!seatFree()) hostJoinCode = null;
+    else if (!hostJoinCode) requestJoinCode();
+    renderJoinCode();
+    renderPeerState();
+    updateSendButton();
+    return true;
+  }
+
+  if (msg.type === 'room-removed') {
+    if (msg.roomId !== activeRoomId) return true;
+    cleanup();
+    showNotice({
+      tone: 'info',
+      title: 'The host removed this device',
+      text: 'The device that made the room disconnected this one. Ask it for a new invite to connect again.',
+    });
     return true;
   }
 
@@ -5557,7 +9111,7 @@ function handleSignalingSocketClosed() {
   // After P2P is established, signaling must not be able to kill an active
   // transfer. Keep the WebRTC transport alive; only renegotiation (ICE
   // restart) waits until signaling returns.
-  if (transportOpen) {
+  if (anyLinkOpen()) {
     setStatus('Signaling disconnected (P2P active)');
     scheduleSignalingReconnect();
     return;
@@ -5575,7 +9129,7 @@ function handleSignalingSocketClosed() {
   // The peer link is being restored (Stage 26). A network change usually takes this
   // socket down as well, a little later; restoring the link needs it back, whichever
   // device this is. LINK_RECOVERY_MS bounds the wait.
-  if (linkRecoveryActive && activeRoomId) {
+  if (anyLinkRecovering() && activeRoomId) {
     setStatus('Lost the connection to the server. Reconnecting…');
     renderStateStrip();
     scheduleSignalingReconnect();
@@ -5612,6 +9166,10 @@ async function attemptSignalingReconnect() {
       return false;
     }
     const initiator = !!isInitiator;
+    // The host comes back as the owner with its key; a guest names its session.
+    const rejoin = initiator && hostKey
+      ? { type: 'join-room', roomId, roomJoinKey, hostKey }
+      : { type: 'join-room', roomId, roomJoinKey, sid: localSessionToken };
 
     // The session this attempt belongs to can end, or be replaced by a new room, while
     // the socket is still connecting. Then it must not be adopted.
@@ -5647,7 +9205,7 @@ async function attemptSignalingReconnect() {
         }
 
         try {
-          socket.send(JSON.stringify({ type: 'join-room', roomId, roomJoinKey }));
+          socket.send(JSON.stringify(rejoin));
         } catch {
           finish(false);
         }
@@ -5689,23 +9247,26 @@ async function attemptSignalingReconnect() {
           // Re-announce readiness state after reconnect so the peer UI remains correct.
           try {
             sendLocalCapabilities('signaling reconnected');
-            sendReadySignal();
+            for (const l of links) l.sendReadySignal();
           } catch {}
 
-          // A connection lost while signaling was down is offered again now (Stage 26).
-          if (initiator && linkRecoveryActive && !transportOpen) scheduleRecoveryOffer();
-          // A room made again has no room number: the code shown gets a new one.
-          if (hostJoinCode && !hostJoinCode.claimed) requestJoinCode();
-
-          // If the transport is unhealthy, try an ICE restart now that signaling is back.
-          try {
-            if (initiator && transport && transport.pc) {
-              const state = transport.pc.iceConnectionState;
-              if (state === 'failed' || state === 'disconnected') {
-                triggerIceRestart('signaling reconnected').catch(() => {});
+          // A room made again holds two devices: ask for the seats it had.
+          if (initiator && roomSeats > DEFAULT_ROOM_SEATS) requestSeats(roomSeats);
+          for (const l of links) {
+            // A connection lost while signaling was down is offered again now (Stage 26).
+            if (initiator && l.linkRecoveryActive && !l.transportOpen) l.scheduleRecoveryOffer();
+            // If the transport is unhealthy, try an ICE restart now that signaling is back.
+            try {
+              if (initiator && l.transport && l.transport.pc) {
+                const state = l.transport.pc.iceConnectionState;
+                if (state === 'failed' || state === 'disconnected') {
+                  l.triggerIceRestart('signaling reconnected').catch(() => {});
+                }
               }
-            }
-          } catch {}
+            } catch {}
+          }
+          // A room made again has no room number: the code shown gets a new one.
+          if (hostJoinCode) requestJoinCode();
 
           setStatus('Signaling reconnected');
           addActivity('conn', 'Signaling reconnect succeeded');
@@ -5733,7 +9294,7 @@ async function attemptSignalingReconnect() {
             triedCreate = true;
             addActivity('conn', 'Reconnect join unavailable; attempting room recreate');
             try {
-              socket.send(JSON.stringify({ type: 'create-room', roomId, roomJoinKey }));
+              socket.send(JSON.stringify({ type: 'create-room', roomId, roomJoinKey, ...(hostKey ? { hostKey } : null) }));
               return;
             } catch {}
           }
@@ -5741,7 +9302,7 @@ async function attemptSignalingReconnect() {
           if (!joinUnavailable && initiator && message === 'Room already exists') {
             // Race: if the peer recreated the room, try join.
             try {
-              socket.send(JSON.stringify({ type: 'join-room', roomId, roomJoinKey }));
+              socket.send(JSON.stringify(rejoin));
               return;
             } catch {}
           }
@@ -5800,6 +9361,7 @@ function connectSignaling(roomId, initiator, roomJoinKey, nameplate = null) {
     const socket = new WebSocket(SIGNALING_URL);
     ws = socket;
     isInitiator = !!initiator;
+    if (initiator) hostKey = generateRoomJoinKey();
     let settled = false;
     const normalizedRoomJoinKey = sanitizeRoomJoinKey(roomJoinKey);
 
@@ -5843,10 +9405,12 @@ function connectSignaling(roomId, initiator, roomJoinKey, nameplate = null) {
         return;
       }
       try {
-        socket.send(JSON.stringify(nameplate ? { type: 'join-code', nameplate } : {
+        // A guest names its session, so that the host knows it again after a drop.
+        socket.send(JSON.stringify(nameplate ? { type: 'join-code', nameplate, sid: localSessionToken } : {
           type: initiator ? 'create-room' : 'join-room',
           roomId,
           roomJoinKey: normalizedRoomJoinKey,
+          ...(initiator ? { hostKey } : { sid: localSessionToken }),
         }));
       } catch {
         failBeforeRoom('Signaling error');
@@ -5925,266 +9489,16 @@ function connectSignaling(roomId, initiator, roomJoinKey, nameplate = null) {
   });
 }
 
-function sendSignal(payload) {
+// `to`: the guest a signal is for, on the device that made the room (Stage 34). Without it
+// a guest's goes to the host, and the host's to every guest.
+function sendSignal(payload, to = null) {
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'signal', payload }));
+    ws.send(JSON.stringify(to ? { type: 'signal', to, payload } : { type: 'signal', payload }));
   }
 }
 
-function sendApp(type, payload) {
-  sendSignal({ app: { type, payload } });
-}
-
-/* ---------- Transport ---------- */
-
-// ABORT and META frames are handled strictly in arrival order. Opening an
-// encrypted receipt takes a key derivation, so without this queue an ABORT
-// sent right after a receipt would overtake it and the reason it carried
-// would be lost.
-let controlFrameTail = Promise.resolve();
-
-function onTransportControlFrame(data) {
-  // Control frames are rare next to CHUNK frames: filter by type first so the
-  // hot path costs one comparison.
-  const frame = data instanceof Uint8Array ? data : new Uint8Array(data);
-  if (frame.byteLength < 9) return;
-
-  const type = frame[0] & 0xff;
-
-  // Flow-control ACK for one of our outbound transfers: open the send window.
-  // Synchronous and order-independent, so it never waits behind the queue.
-  if (type === MSG_ACK) {
-    if (frame.byteLength !== ACK_FRAME_BYTES) return;
-    const flowEntry = outboundTransfers.get(hexId(frame.subarray(1, 9)));
-    if (flowEntry && flowEntry.sender) {
-      flowEntry.sender.handleAck(decodeAckedChunks(frame));
-      // What the receiver has confirmed is what the overall line counts.
-      if (flowEntry.ledgerTransfer && flowEntry.resumeInfo) {
-        updateTransferLedgerTransfer(flowEntry.ledgerTransfer, {
-          confirmedBytes: flowEntry.resumeInfo.resumeFrom + (Number(flowEntry.sender.ackedBytes) || 0),
-        });
-      }
-    } else if (flowEntry && flowEntry.ackTail && flowEntry.ledgerTransfer && flowEntry.resumeInfo) {
-      // Everything has been handed over and the receipt is still to come. An ACK now
-      // opens no window; it says how much more of the file the receiver has. Counted
-      // for the overall line only, and never beyond what was sent.
-      const tail = flowEntry.ackTail;
-      const acked = decodeAckedChunks(frame);
-      let moved = 0;
-      while (Number.isInteger(acked) && tail.ackedChunks < acked && tail.sizes.length > 0) {
-        moved += Number(tail.sizes.shift()) || 0;
-        tail.ackedChunks += 1;
-      }
-      if (moved > 0) {
-        tail.ackedBytes += moved;
-        updateTransferLedgerTransfer(flowEntry.ledgerTransfer, {
-          confirmedBytes: flowEntry.resumeInfo.resumeFrom + tail.ackedBytes,
-        });
-      }
-    }
-    return;
-  }
-
-  if (type !== MSG_ABORT && type !== MSG_META) return;
-
-  // A frame still waiting in this queue when its connection is torn down must not be
-  // applied to the connection that comes next.
-  const epoch = linkEpoch;
-  controlFrameTail = controlFrameTail
-    .then(() => (epoch === linkEpoch ? handleOutboundControlFrame(frame, type) : null))
-    .catch(() => {});
-}
-
-async function handleOutboundControlFrame(frame, type) {
-  const transferId = frame.subarray(1, 9);
-
-  // Passphrase verification handshake (encrypted META in reserved transferId domain).
-  if (type === MSG_META && isHandshakeTransferId(transferId)) {
-    await handleInboundHandshakeMetaFrame(frame, transferId);
-    return;
-  }
-
-  const key = hexId(transferId);
-  const entry = outboundTransfers.get(key);
-  if (!entry) return;
-
-  if (type === MSG_ABORT && entry.offer) {
-    handleOfferAnswer(entry, key, 'refused');
-    return;
-  }
-
-  if (type === MSG_ABORT) {
-    if (entry.receiptTimer) {
-      try { clearTimeout(entry.receiptTimer); } catch {}
-      entry.receiptTimer = null;
-    }
-
-    try { if (entry.row) entry.row.setStatus('Stopped by the other device'); } catch {}
-    try {
-      if (entry.sender) {
-        entry.sender.cancel('Receiver cancelled transfer', { notifyPeer: false });
-      }
-    } catch {}
-    if (IS_E2E && E2E_STATE) {
-      E2E_STATE.sentAbortCount = (E2E_STATE.sentAbortCount || 0) + 1;
-      E2E_STATE.lastOutboundOutcome = 'receiver-cancelled';
-    }
-    if (entry.ledgerTransfer) {
-      updateTransferLedgerTransfer(entry.ledgerTransfer, {
-        state: 'receiver-aborted',
-        detail: `Peer aborted ${entry.ledgerTransfer.title || key.slice(0, 8)}`,
-      });
-    }
-    addActivity('warn', `Outbound ${key.slice(0, 8)} aborted by peer`);
-
-    outboundTransfers.delete(key);
-    renderStateStrip();
-    return;
-  }
-
-  // META receipt frame: [type(1)] [transferId(8)] [flags(1)] [metaLen(2)] [metaPayload]
-  if (frame.byteLength < 12) return;
-  const flags = frame[9] & 0xff;
-  const metaLen = ((frame[10] << 8) | frame[11]) >>> 0;
-  if (metaLen > 4096) return;
-  if (12 + metaLen !== frame.byteLength) return;
-
-  let payload = frame.subarray(12, 12 + metaLen);
-  const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
-
-  // A transfer that went out encrypted is only ever confirmed by an encrypted receipt.
-  // A plaintext one is something anybody on the path could have written.
-  if (entry.encrypted && !encrypted) {
-    addActivity('warn', `Ignored an unauthenticated receipt for ${key.slice(0, 8)}`);
-    return;
-  }
-
-  if (encrypted) {
-    // The key this transfer was sent under, kept with it. Nothing is derived here, so a
-    // peer cannot make this side do key derivations by sending receipts.
-    const aesKey = entry.keyHolder ? entry.keyHolder.key : null;
-    if (!aesKey) return;
-
-    try {
-      payload = await decryptReceipt(aesKey, transferId, flags, payload);
-    } catch {
-      return;
-    }
-  }
-
-  let obj = null;
-  try {
-    obj = JSON.parse(_dec.decode(payload));
-  } catch {
-    return;
-  }
-
-  if (!obj || typeof obj !== 'object' || obj.v !== 1 || obj.kind !== 'receipt') return;
-
-  const status = obj.status === 'ok' ? 'ok' : 'abort';
-  const sink = normalizeReceiptSink(obj.sink);
-
-  // Stage 33: the answer to an offer.
-  if (entry.offer) {
-    const reason = normalizeReceiptReason(obj.reason);
-    handleOfferAnswer(entry, key, status === 'ok' && sink === 'accepted' ? 'accepted' : (reason || 'refused'));
-    return;
-  }
-
-  // The receiver refused or stopped a transfer that is still streaming: stop
-  // sending now and let startOutboundTransfer() settle the row with the reason.
-  if (status !== 'ok' && entry.sender) {
-    entry.sender.peerAbortReason = normalizeReceiptReason(obj.reason);
-    try { entry.sender.cancel('Receiver cancelled transfer', { notifyPeer: false }); } catch {}
-    return;
-  }
-
-  if (entry.receiptTimer) {
-    try { clearTimeout(entry.receiptTimer); } catch {}
-    entry.receiptTimer = null;
-  }
-
-  // "ok" has to be about the whole file. A receiver that confirms a different number of
-  // bytes did not get what was sent.
-  const sentTotal = typeof entry.getSentBytes === 'function' ? entry.getSentBytes() : null;
-  const confirmedBytes = Number.isSafeInteger(obj.bytes) ? obj.bytes : -1;
-  if (status === 'ok' && sentTotal !== null && confirmedBytes !== sentTotal) {
-    try {
-      if (entry.row) {
-        entry.row.setStatus('Not confirmed · sizes differ');
-        entry.row.setProgress(-1);
-        entry.row.setOutcome(
-          `The other device reported ${formatBytes(Math.max(0, confirmedBytes))}, but ${formatBytes(sentTotal)} was sent. Treat this file as not delivered and send it again.`,
-          { warn: true }
-        );
-      }
-    } catch {}
-    if (entry.ledgerTransfer) {
-      updateTransferLedgerTransfer(entry.ledgerTransfer, {
-        state: 'receipt-abort',
-        detail: `Receipt size mismatch for ${entry.ledgerTransfer.title || key.slice(0, 8)}`,
-      });
-    }
-    addActivity('warn', `Receipt size mismatch for ${key.slice(0, 8)}: sent ${sentTotal}, confirmed ${confirmedBytes}`);
-    if (IS_E2E && E2E_STATE) E2E_STATE.receiptMismatchCount = (E2E_STATE.receiptMismatchCount || 0) + 1;
-    outboundTransfers.delete(key);
-    renderStateStrip();
-    return;
-  }
-
-  if (status === 'ok') {
-    const deliveredDetail = {
-      saved: 'Delivered and saved by peer',
-      download: 'Delivered and handed to the peer’s browser as a download',
-      shown: 'Delivered and shown by peer',
-    }[sink] || 'Delivered and discarded by peer';
-    try {
-      if (entry.row) {
-        entry.row.setStatus('Delivered');
-        entry.row.setOutcome(DELIVERED_TEXT[sink] || DELIVERED_TEXT.saved, { ok: sink !== 'discarded', warn: sink === 'discarded' });
-      }
-    } catch {}
-    if (entry.ledgerTransfer) {
-      updateTransferLedgerTransfer(entry.ledgerTransfer, {
-        state: sink === 'shown' ? 'delivered-text' : `delivered-${sink}`,
-        sink,
-        detail: deliveredDetail,
-      });
-    }
-    addActivity('receipt', `Receipt ok (${sink}) for ${key.slice(0, 8)}`);
-    entry.delivered = true;
-    sessionFinishedTransfers += 1;
-    if (IS_E2E && E2E_STATE) {
-      E2E_STATE.deliveredCount = (E2E_STATE.deliveredCount || 0) + 1;
-      if (sink === 'saved') E2E_STATE.deliveredSavedCount = (E2E_STATE.deliveredSavedCount || 0) + 1;
-      if (sink === 'download') E2E_STATE.deliveredDownloadCount = (E2E_STATE.deliveredDownloadCount || 0) + 1;
-      if (sink === 'discarded') E2E_STATE.deliveredDiscardCount = (E2E_STATE.deliveredDiscardCount || 0) + 1;
-      if (sink === 'shown') E2E_STATE.deliveredTextCount = (E2E_STATE.deliveredTextCount || 0) + 1;
-    }
-    renderStateStrip();
-  } else {
-    const reason = normalizeReceiptReason(obj.reason);
-    const refusal = reason ? describeReceiverRefusal(reason) : null;
-    try {
-      if (entry.row) {
-        entry.row.setStatus(refusal ? refusal.status : 'Stopped by the other device');
-        if (refusal) {
-          entry.row.setProgress(-1);
-          entry.row.setOutcome(refusal.outcome, { warn: true });
-        }
-      }
-    } catch {}
-    if (entry.ledgerTransfer) {
-      updateTransferLedgerTransfer(entry.ledgerTransfer, {
-        state: 'receipt-abort',
-        detail: `Receiver aborted ${entry.ledgerTransfer.title || key.slice(0, 8)}`,
-      });
-    }
-    addActivity('receipt', `Receipt abort for ${key.slice(0, 8)}`);
-  }
-
-  outboundTransfers.delete(key);
-  renderStateStrip();
+function sendApp(type, payload, to = null) {
+  sendSignal({ app: { type, payload } }, to);
 }
 
 // How long a connection attempt may stay without an open channel. Network failures are
@@ -6200,333 +9514,17 @@ const E2E_CONNECT_DEADLINE_MS = (() => {
   return Math.min(CONNECT_DEADLINE_MS, Math.max(1000, Math.floor(raw)));
 })();
 
-function createTransport() {
-  linkEpoch += 1;
-  resetLinkBinding();
-  localLinkNonce = createLinkNonce();
-  transport = new EpheraTransport({
-    sendCandidate: (candidate) => sendSignal({ candidate }),
-  }, getIceServers() || undefined, getRtcConfig() || undefined);
-
-  transport.onOpen = () => {
-    transportOpen = true;
-    const recovered = linkRecoveryActive;
-    endLinkRecovery();
-    clearConnectGuidance();
-    clearNotice();
-    if (recovered && (outboundResumables.size > 0 || inboundPartials.size > 0)) {
-      addActivity('transfer', 'Connection back; interrupted transfers continue once both devices are verified');
-    }
-    if (recovered) scheduleOfferReaskCheck();
-    setStatus('P2P connected');
-    sendLocalCapabilities('transport open');
-    // Announce our crypto mode right away (ready or not) so each side can
-    // tell the person whether a passphrase is still missing.
-    try { sendReadySignal(); } catch {}
-    renderPeerState();
-    updateSendButton();
-    if (E2E_STATE) E2E_STATE.transportOpen = true;
-    startLinkLiveness();
-    startRouteProbe();
-    showSecurityCode(transport);
-    // First frame on the channel: the passphrase proof below is bound to both nonces.
-    sendLinkHello();
-    maybeSendPassphraseHandshake('transport open').catch(() => {});
-    ensurePassphraseHandshakeLoop();
-  };
-
-  transport.onClose = handleTransportEnded;
-  transport.onError = handleTransportEnded;
-  transport.onState = handleTransportState;
-
-  // If no channel appears soon, say why that might be.
-  clearConnectGuidance();
-  connectSlowTimer = setTimeout(() => {
-    connectSlowTimer = null;
-    if (transportOpen || !transport) return;
-    connectSlow = true;
-    renderStateStrip();
-  }, CONNECT_SLOW_MS);
-  connectDeadlineTimer = setTimeout(() => {
-    connectDeadlineTimer = null;
-    if (transportOpen || !transport) return;
-    addActivity('warn', 'No connection before the deadline; giving up on this attempt');
-    handleTransportEnded();
-  }, E2E_CONNECT_DEADLINE_MS || CONNECT_DEADLINE_MS);
-
-  // Drain any candidates that arrived before transport existed.
-  if (pendingIce.length > 0) {
-    const list = pendingIce;
-    pendingIce = [];
-    for (const c of list) {
-      transport.addIceCandidate(c).catch(() => {});
-    }
-  }
-
-  initReceiver();
-
-  // Listen for peer control frames (ABORT + META receipt) for outbound transfers.
-  transport.addEventListener('chunk', onTransportControlFrame);
-}
-
-function clearConnectGuidance() {
-  if (connectSlowTimer) {
-    clearTimeout(connectSlowTimer);
-    connectSlowTimer = null;
-  }
-  if (connectDeadlineTimer) {
-    clearTimeout(connectDeadlineTimer);
-    connectDeadlineTimer = null;
-  }
-  connectSlow = false;
-}
-
 const CONNECT_FAILED_TEXT = 'The two browsers could not find a direct route to each other. A strict firewall, a VPN or a mobile carrier is usually what blocks it. Try a different network on one of the devices, or turn the VPN off.';
 
-/**
- * Throw away a half-built connection but keep the room, so the same invite
- * keeps working. Only meaningful for the device that created the room.
- */
-function resetPeerLink() {
-  linkEpoch += 1;
-  resetLinkBinding();
-  resetOutboundQueue();
-  clearConnectGuidance();
-  peerReady = false;
-  peerStateKnown = false;
-  peerSessionToken = '';
-  peerCapabilities = null;
-  capabilitiesCompatible = false;
-  compatibilityReason = 'Protocol negotiation pending';
-  peerCryptoMode = 'none';
-  peerHandshakeSeen = false;
-  peerMeaning = null;
-  resetPassphraseVerification();
-  restartInFlight = false;
-  if (restartTimer) {
-    clearTimeout(restartTimer);
-    restartTimer = null;
-  }
-  pendingIce = [];
-  lastIceState = null;
-
-  if (sessionManager) {
-    sessionManager.handleClose();
-    sessionManager.destroy();
-    sessionManager = null;
-  }
-  if (receiver) {
-    receiver.destroy();
-    receiver = null;
-  }
-  if (transport) {
-    transport.destroy();
-    transport = null;
-  }
-
-  if (E2E_STATE) {
-    E2E_STATE.peerReady = false;
-    E2E_STATE.capabilitiesCompatible = false;
-    E2E_STATE.compatibilityReason = compatibilityReason;
-    E2E_STATE.peerProtocolVersion = null;
-    E2E_STATE.iceConnectionState = null;
-    E2E_STATE.restartInFlight = false;
-    E2E_STATE.liveness = false;
-  }
-
-  renderPeerState();
-  updateSendButton();
-}
-
-// Stage 33: with a device that takes the beat, one that vanishes is noticed in seconds
-// (transport.js startLiveness).
-function startLinkLiveness() {
-  if (!transport || !transportOpen || !capabilitiesCompatible) return;
-  if (!peerSupportsFeature(peerCapabilities, FEATURE_ALIVE)) return;
-  transport.startLiveness(encodeAliveFrame());
-  if (E2E_STATE) E2E_STATE.liveness = true;
-}
-
-/**
- * The WebRTC transport closed or errored. Say what happened instead of
- * silently dropping the person back at the start.
- */
-function handleTransportEnded() {
-  if (transport && transport.wentSilent) {
-    addActivity('conn', `Nothing heard from the other device for ${LIVENESS_QUIET_MS / 1000} seconds`);
-    if (E2E_STATE) E2E_STATE.silentDrops = (E2E_STATE.silentDrops || 0) + 1;
-  }
-  const wasOpen = transportOpen;
-  const hadLiveTransfers = hasLiveTransfers();
-
-  // A working connection dropped, or an attempt to replace one did not work out: keep the
-  // room and connect again, so interrupted transfers can continue (Stage 26). Not when the
-  // other device has said it is leaving.
-  if ((wasOpen || linkRecoveryActive) && activeRoomId && !peerLeftDeliberately) {
-    beginLinkRecovery({ wasOpen, hadLiveTransfers });
-    return;
-  }
-
-  if (!wasOpen && isInitiator && activeRoomId && ws && ws.readyState === WebSocket.OPEN) {
-    resetPeerLink();
-    setStatus('Could not connect to the other device. The room is still open.');
-    showNotice({
-      tone: 'warn',
-      title: 'Could not connect to the other device',
-      text: `${CONNECT_FAILED_TEXT} The room is still open, so they can try the same invite again.`,
-    });
-    return;
-  }
-
-  cleanup();
-
-  if (wasOpen) {
-    showNotice({
-      tone: hadLiveTransfers ? 'error' : 'info',
-      title: 'The connection to the other device ended',
-      text: hadLiveTransfers
-        ? 'A transfer was still running and was stopped. Nothing is kept, so reconnect and send that file again from the start.'
-        : 'They left, closed the tab, or the network dropped. Start or join a room to connect again.',
-    });
-  } else {
-    showNotice({
-      tone: 'warn',
-      title: 'Could not connect to the other device',
-      text: CONNECT_FAILED_TEXT,
-    });
-  }
-}
-
-/**
- * Stage 26: the peer link is gone but the room is not. Running transfers become
- * interrupted ones (kept in memory), the link is reset, and the device that made the
- * room offers a new connection. Whoever comes back has to pass the same checks as before
- * anything continues. If no connection is back within LINK_RECOVERY_MS, the session ends
- * the way it always did.
- */
-function beginLinkRecovery({ wasOpen = false } = {}) {
-  // Senders still running were cut off by the link, not stopped by anybody.
-  for (const s of activeSenders) {
-    try { s.linkLost = true; } catch {}
-  }
-  interruptTransfersAwaitingReceipt();
-  interruptOutboundOffers();
-  interruptInboundOffers();
-
-  resetPeerLink();
-  transportOpen = false;
-  stopRouteProbe();
-  showSecurityCode(null);
-  if (E2E_STATE) {
-    E2E_STATE.transportOpen = false;
-    if (wasOpen) E2E_STATE.linkRecoveries = (E2E_STATE.linkRecoveries || 0) + 1;
-  }
-
-  if (!linkRecoveryActive) {
-    linkRecoveryActive = true;
-    if (E2E_STATE) E2E_STATE.linkRecoveryActive = true;
-    linkRecoveryTimer = setTimeout(giveUpLinkRecovery, LINK_RECOVERY_MS);
-    addActivity('conn', 'Connection to the other device lost; reconnecting in the same room');
-    showNotice({
-      tone: 'warn',
-      title: 'Connection lost. Reconnecting…',
-      text: 'The room is still open. Transfers that were running continue from where they stopped once the other device is back.',
-    });
-  }
-  setStatus('Reconnecting to the other device…');
-
-  if (isInitiator) scheduleRecoveryOffer();
-  else if (!ws || ws.readyState !== WebSocket.OPEN) scheduleSignalingReconnect();
-  updateSendButton();
-  scheduleOverallRender({ now: true });
-}
-
-function endLinkRecovery({ quiet = false } = {}) {
-  if (recoveryOfferTimer) {
-    clearTimeout(recoveryOfferTimer);
-    recoveryOfferTimer = null;
-  }
-  if (linkRecoveryTimer) {
-    clearTimeout(linkRecoveryTimer);
-    linkRecoveryTimer = null;
-  }
-  if (!linkRecoveryActive) return;
-  linkRecoveryActive = false;
-  if (E2E_STATE) E2E_STATE.linkRecoveryActive = false;
-  if (!quiet) addActivity('conn', 'Reconnected to the other device');
-  scheduleOverallRender({ now: true });
-}
-
-function giveUpLinkRecovery({ peerLeft = false } = {}) {
-  linkRecoveryTimer = null;
-  if (!linkRecoveryActive) return;
-  endLinkRecovery({ quiet: true });
-  if (transportOpen) return;
-  const hadInterrupted = outboundResumables.size > 0 || inboundPartials.size > 0;
-  cleanup();
-  let text = 'They left, closed the tab, or the network dropped. Start or join a room to connect again.';
-  if (peerLeft) {
-    text = hadInterrupted
-      ? 'They left the room, so the interrupted transfers were stopped and nothing partial was kept.'
-      : 'They left the room. Start or join a room to connect again.';
-  } else if (hadInterrupted) {
-    text = 'It could not be restored within two minutes, so the interrupted transfers were stopped and nothing partial was kept. Start or join a room to connect again.';
-  }
-  showNotice({
-    tone: peerLeft ? 'info' : 'error',
-    title: 'The connection to the other device ended',
-    text,
-  });
-}
-
-// The device that made the room offers the replacement connection.
-function scheduleRecoveryOffer() {
-  if (!isInitiator || recoveryOfferTimer) return;
-  recoveryOfferTimer = setTimeout(async () => {
-    recoveryOfferTimer = null;
-    if (!linkRecoveryActive || !isInitiator || transportOpen) return;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      // Offered again once signaling is back (attemptSignalingReconnect).
-      scheduleSignalingReconnect();
-      return;
-    }
-    // An attempt nobody answered is replaced, not stacked.
-    if (transport) resetPeerLink();
-    try {
-      await startConnection();
-    } catch {
-      addActivity('warn', 'Could not create the connection offer');
-      if (transport && !transportOpen) handleTransportEnded();
-    }
-  }, 750);
-}
-
-/**
- * A connection offer that is not a renegotiation of the current connection (a new
- * session id in its o= line) means the other device started over after a drop.
- */
-function isFreshConnectionOffer(sdp) {
-  try {
-    const current = transport && transport.pc && transport.pc.remoteDescription
-      ? transport.pc.remoteDescription.sdp
-      : '';
-    const sessionId = (text) => {
-      const m = /^o=\S+\s+(\S+)\s/m.exec(String(text || ''));
-      return m ? m[1] : '';
-    };
-    const next = sessionId(sdp && sdp.sdp);
-    const prev = sessionId(current);
-    return !!(next && prev && next !== prev);
-  } catch {
-    return false;
-  }
-}
-
-function handlePeerProtocolError(reason) {
+function handlePeerProtocolError(reason, l) {
   const hadLiveTransfers = hasLiveTransfers();
   addActivity('warn', `Closing the connection: the other device sent an invalid frame (${reason})`);
   if (E2E_STATE) E2E_STATE.protocolErrorCount = (E2E_STATE.protocolErrorCount || 0) + 1;
-  cleanup();
+  if (!endLink(l, {
+    tone: 'error',
+    title: `The connection to ${deviceLabel(l)} was closed`,
+    text: 'It sent data this version of Ephera does not understand. Reload the page there and connect it again. The other devices are still connected.',
+  })) return;
   showNotice({
     tone: 'error',
     title: 'The connection was closed',
@@ -6534,219 +9532,6 @@ function handlePeerProtocolError(reason) {
       ? 'The other device sent data this version of Ephera does not understand, so the connection was closed and the running transfer was stopped. Reload the page on both devices and connect again.'
       : 'The other device sent data this version of Ephera does not understand. Reload the page on both devices and connect again.',
   });
-}
-
-async function startConnection() {
-  createTransport();
-  const offer = await transport.createOffer();
-  noteDescriptionRetry();
-  sendSignal({ sdp: offer });
-}
-
-// The browser refused a description it had just made, and the transport made it again on
-// a new peer connection (transport.js _startOver).
-function noteDescriptionRetry() {
-  const retries = transport ? transport.takeDescriptionRetries() : 0;
-  if (retries === 0) return;
-  addActivity('warn', 'This browser refused its own connection description; made it again on a new connection');
-  if (E2E_STATE) E2E_STATE.descriptionRetries = (E2E_STATE.descriptionRetries || 0) + retries;
-}
-
-async function handleSignal(payload) {
-  if (!payload || typeof payload !== 'object') return;
-
-  if (payload.app) {
-    handleAppSignal(payload.app);
-  }
-
-  if (payload.sdp) {
-    if (payload.sdp.type === 'offer') {
-      // The other device started over after a drop: the old connection is gone even if
-      // this side has not noticed yet (Stage 26).
-      if (transport && isFreshConnectionOffer(payload.sdp)) {
-        addActivity('conn', 'The other device offered a new connection; replacing the old one');
-        if (transportOpen) beginLinkRecovery({ wasOpen: true });
-        else resetPeerLink();
-      }
-      if (!transport) createTransport();
-      const answer = await transport.handleOffer(payload.sdp);
-      noteDescriptionRetry();
-      sendSignal({ sdp: answer });
-    } else {
-      if (transport) {
-        await transport.handleAnswer(payload.sdp);
-        if (restartInFlight) {
-          restartInFlight = false;
-          if (E2E_STATE) E2E_STATE.restartInFlight = false;
-          setStatus('P2P connected');
-        }
-      }
-    }
-  }
-
-  if (payload.candidate) {
-    if (transport) {
-      try {
-        await transport.addIceCandidate(payload.candidate);
-      } catch {
-        // One unusable candidate does not end the attempt; others may still work.
-      }
-    } else {
-      // Candidate can arrive before offer in some networks.
-      // Queue it until transport exists.
-      if (pendingIce.length < 256) pendingIce.push(payload.candidate);
-    }
-  }
-}
-
-function handleAppSignal(app) {
-  if (!app || typeof app.type !== 'string') return;
-
-  if (app.type === 'capabilities') {
-    const incoming = sanitizeCapabilities(app.payload);
-    if (!incoming) {
-      peerCapabilities = null;
-      capabilitiesCompatible = false;
-      compatibilityReason = 'Invalid peer capabilities payload';
-      if (E2E_STATE) {
-        E2E_STATE.capabilitiesCompatible = false;
-        E2E_STATE.compatibilityReason = compatibilityReason;
-        E2E_STATE.peerProtocolVersion = null;
-      }
-      addActivity('warn', compatibilityReason);
-      setStatus(compatibilityReason);
-      renderPeerState();
-      updateSendButton();
-      if (localReady) {
-        try { sendReadySignal(); } catch {}
-      }
-      return;
-    }
-
-    peerCapabilities = incoming;
-    const result = evaluateCapabilitiesCompatibilityState();
-
-    if (result.ok) {
-      addActivity('conn', `Protocol compatible (negotiated v${result.negotiatedVersion})`);
-      startLinkLiveness();
-      startCodeExchange();
-    } else {
-      addActivity('warn', compatibilityReason);
-      setStatus(compatibilityReason);
-    }
-
-    renderPeerState();
-    updateSendButton();
-    if (localReady) {
-      try { sendReadySignal(); } catch {}
-    }
-    return;
-  }
-
-  if (app.type === 'ready') {
-    // The other device pressed Leave room: nothing will come back, so a connection that
-    // is being restored ends now instead of after LINK_RECOVERY_MS (Stage 26).
-    if (app.payload && app.payload.leaving === true) {
-      addActivity('conn', 'The other device left the room');
-      peerLeftDeliberately = true;
-      if (linkRecoveryActive && !transportOpen) {
-        giveUpLinkRecovery({ peerLeft: true });
-        return;
-      }
-    }
-    peerReady = !!(app.payload && app.payload.value);
-    peerStateKnown = true;
-    peerSessionToken = isFileId(app.payload && app.payload.sid) ? app.payload.sid : '';
-    settleForeignInboundOffers(peerSessionToken);
-    peerCryptoMode = (app.payload && app.payload.cryptoMode === 'passphrase')
-      ? 'passphrase'
-      : 'none';
-    addActivity('conn', `Peer readiness update: ${peerReady ? 'ready' : 'not ready'} (crypto=${peerCryptoMode})`);
-
-    renderPeerState();
-    updateSendButton();
-    maybeSendPassphraseHandshake('peer ready').catch(() => {});
-    ensurePassphraseHandshakeLoop();
-    if (E2E_STATE) E2E_STATE.peerReady = peerReady;
-    return;
-  }
-
-  // Inbound only. This build never sends a file's type or size through the
-  // signaling server (the encrypted peer-to-peer META frame carries them);
-  // an older peer may still send this hint, so it is displayed, not required.
-  if (app.type === 'meaning') {
-    const mr = new MeaningReceiver();
-    mr.onMeaning = (meaning) => {
-      const parts = [];
-      if (meaning.category) parts.push(meaning.category);
-      if (meaning.sizeRange) parts.push(meaning.sizeRange);
-      if (meaning.mimeHint) parts.push(meaning.mimeHint);
-      peerMeaning = parts.join(' / ') || 'unknown';
-      renderPeerState();
-    };
-    mr.handle(app.payload);
-  }
-}
-
-function handleTransportState(e) {
-  const state = e && e.iceConnectionState ? e.iceConnectionState : null;
-  if (E2E_STATE) E2E_STATE.iceConnectionState = state;
-
-  if (!state) return;
-  if (state !== lastIceState) {
-    addActivity('conn', `ICE state: ${state}`);
-    lastIceState = state;
-  }
-  if (!isInitiator) return;
-  if (!transportOpen) return;
-
-  // Attempt ICE restart if the connection looks unhealthy.
-  if (state === 'failed') {
-    triggerIceRestart('ice failed').catch(() => {});
-    return;
-  }
-
-  if (state === 'disconnected') {
-    // Give it a short window to self-heal; restart if it stays disconnected.
-    if (restartTimer) return;
-    restartTimer = setTimeout(() => {
-      restartTimer = null;
-      if (!transport || transport.destroyed) return;
-      if (!transport.pc) return;
-      if (transport.pc.iceConnectionState !== 'disconnected') return;
-      triggerIceRestart('ice disconnected').catch(() => {});
-    }, 1500);
-  }
-}
-
-async function triggerIceRestart(reason) {
-  if (!isInitiator) return;
-  if (restartInFlight) return;
-  if (!ws || ws.readyState !== WebSocket.OPEN) {
-    // Best-effort: try to regain signaling so ICE restart can happen.
-    addActivity('warn', `ICE restart deferred (${reason}): signaling unavailable`);
-    scheduleSignalingReconnect();
-    return;
-  }
-  if (!transport || transport.destroyed) return;
-
-  restartInFlight = true;
-  if (E2E_STATE) {
-    E2E_STATE.restartInFlight = true;
-    E2E_STATE.restartCount = (E2E_STATE.restartCount || 0) + 1;
-  }
-
-  try {
-    const offer = await transport.createOffer({ iceRestart: true });
-    sendSignal({ sdp: offer });
-    addActivity('conn', `ICE restart triggered (${reason})`);
-    setStatus(`Reconnecting (${reason})`);
-  } catch (err) {
-    restartInFlight = false;
-    if (E2E_STATE) E2E_STATE.restartInFlight = false;
-    addActivity('warn', `ICE restart failed (${reason})`);
-    throw err;
-  }
 }
 
 /* ---------- Sender ---------- */
@@ -6787,407 +9572,6 @@ function describeReceiverRefusal(reason) {
   };
 }
 
-async function startOutboundTransfer(entry, { weight, passphrase, markE2E = false, ledgerTransfer = null, resume = null, text = null } = {}) {
-  const file = entry && entry.file ? entry.file : entry;
-  if (!file || !transport) return false;
-
-  const relativePath = sanitizeRelativeTransferPath(entry && entry.relativePath);
-  const displayName = getOutboundEntryDisplayName(entry && entry.file ? entry : { file });
-  const totalBytes = Number(file.size) || 0;
-
-  // Stage 26: a resumed transfer is the same file (same id, same row) continuing from
-  // the point the receiver confirmed. `sentBytes` below counts this transfer only; the
-  // row shows the whole file.
-  const fileId = resume && resume.fileId ? resume.fileId : createFileId();
-  const resumeFrom = resume
-    ? Math.max(0, Math.min(totalBytes, Math.floor(Number(resume.offset) || 0)))
-    : 0;
-  const startSessionEpoch = sessionEpoch;
-  // The device this file is for: the one connected when it was sent.
-  const peerToken = resume ? resume.peerToken : peerSessionToken;
-  let paused = false;
-
-  liveTransferCount += 1;
-  syncTransferWakeLock();
-  // The title says "Transferring…" from here on, as it does when a file comes in.
-  renderStateStrip();
-  addActivity('transfer', resume
-    ? `Outbound resume: ${displayName} from ${formatBytes(resumeFrom)} of ${formatBytes(totalBytes)}`
-    : `Outbound start: ${displayName} (${formatBytes(file.size || 0)})`);
-  if (resume && E2E_STATE) {
-    E2E_STATE.resumedOutboundCount = (E2E_STATE.resumedOutboundCount || 0) + 1;
-    E2E_STATE.lastOutboundResumeOffset = resumeFrom;
-  }
-  if (ledgerTransfer) {
-    updateTransferLedgerTransfer(ledgerTransfer, {
-      title: displayName,
-      totalBytes: totalBytes || 0,
-      state: 'sending',
-      detail: `Streaming ${displayName}`,
-    });
-  }
-  let sentBytes = 0;
-  let lastPct = null;
-  const speedMeter = new RateMeter();
-  let lastSpeedTs = 0;
-  let cancelled = false;
-
-  const row = resume && resume.row ? resume.row : addTransferRow({
-    direction: 'out',
-    title: displayName,
-  });
-  if (text !== null) row.setMessage(text);
-  else if (!resume && canPreview(file.type, totalBytes)) row.setThumbnail(file);
-
-  const srcReader = (resumeFrom > 0 ? file.slice(resumeFrom) : file).stream().getReader();
-  const stream = new ReadableStream({
-    async pull(controller) {
-      let readResult;
-      try {
-        readResult = await srcReader.read();
-      } catch (err) {
-        try { controller.error(err); } catch {}
-        try { srcReader.releaseLock(); } catch {}
-        return;
-      }
-
-      const { done, value } = readResult;
-      if (done) {
-        controller.close();
-        try { srcReader.releaseLock(); } catch {}
-        return;
-      }
-
-      const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
-      sentBytes += u8.byteLength;
-      row.setBytes(resumeFrom + sentBytes);
-      if (ledgerTransfer) {
-        updateTransferLedgerTransfer(ledgerTransfer, {
-          bytes: resumeFrom + sentBytes,
-          state: cancelled ? 'cancelling' : 'sending',
-        });
-      }
-
-      if (markE2E && E2E_STATE) E2E_STATE.sentBytes = sentBytes;
-      if (IS_E2E && E2E_STATE) E2E_STATE.sentTotalBytes += u8.byteLength;
-
-      const now = performance.now();
-      if (now - lastSpeedTs >= 250) {
-        lastSpeedTs = now;
-        speedMeter.sample(now, sentBytes);
-        const bps = speedMeter.rate();
-        if (bps > 0) row.setSpeed(`${formatBytes(bps)}/s`);
-      }
-
-      if (!cancelled && totalBytes > 0) {
-        const pct = Math.min(100, Math.floor(((resumeFrom + sentBytes) / totalBytes) * 100));
-        row.setProgress(pct);
-        if (pct !== lastPct) {
-          lastPct = pct;
-          row.setStatus(resume ? `Continuing · ${pct}%` : `Sending · ${pct}%`);
-        }
-      }
-
-      controller.enqueue(u8);
-    },
-
-    cancel() {
-      try {
-        const p = srcReader.cancel();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-      } catch {}
-      try { srcReader.releaseLock(); } catch {}
-    },
-  });
-
-  // What the receiver needs to show how far the whole run has got (client/tally.js).
-  const runNow = ledgerTransfer && outboundTally.has(ledgerTransfer) ? outboundTally.snapshot() : null;
-
-  // Holds this transfer's key so the receipt can be opened with it later.
-  const keyHolder = { key: null };
-  const localSender = new EpheraSender(transport, {
-    weight,
-    ...(passphrase ? {
-      deriveKey: async (id) => {
-        keyHolder.key = await deriveOutboundKey(passphrase, id);
-        return keyHolder.key;
-      },
-    } : null),
-    // Only apply a window if the peer will actually acknowledge chunks.
-    flowWindowChunks: peerSupportsFlowControl() ? FLOW_WINDOW_CHUNKS : 0,
-    meta: {
-      name: file.name || null,
-      type: file.type || null,
-      // Always stated, zero included: the receiver checks what it got against it. For a
-      // resumed transfer it is what this transfer carries; `total` is the whole file.
-      size: totalBytes - resumeFrom,
-      path: relativePath || null,
-      fid: fileId,
-      ...(text !== null ? { kind: 'text' } : null),
-      // Stage 33: the offer the other device accepted this file under.
-      ...(entry && entry.offerId ? { offer: entry.offerId } : null),
-      ...(resume ? { off: resumeFrom, total: totalBytes } : null),
-      ...(runNow && runNow.runId
-        ? { run: runNow.runId, runFiles: runNow.joined, runBytes: runNow.grossBytes }
-        : null),
-    },
-  });
-  activeSenders.add(localSender);
-
-  row.setStatus(resume ? 'Continuing' : 'Sending');
-  row.setCancel(() => {
-    cancelled = true;
-    row.setStatus('Stopping');
-    addActivity('warn', `Outbound cancel requested: ${displayName}`);
-    if (ledgerTransfer) {
-      updateTransferLedgerTransfer(ledgerTransfer, {
-        state: 'cancelling',
-        detail: `Cancelling ${displayName}`,
-      });
-    }
-    try { localSender.cancel('Transfer cancelled by sender'); } catch {}
-  });
-
-  // Start immediately so transferId is assigned synchronously.
-  const startPromise = localSender.start(stream);
-  const transferId = localSender.transferId;
-  const transferKey = transferId ? hexId(transferId) : null;
-  const clearOutboundTracking = () => {
-    if (!transferKey) return;
-    const tracked = outboundTransfers.get(transferKey);
-    if (tracked && tracked.receiptTimer) {
-      try { clearTimeout(tracked.receiptTimer); } catch {}
-      tracked.receiptTimer = null;
-    }
-    outboundTransfers.delete(transferKey);
-  };
-  if (transferKey) {
-    outboundTransfers.set(transferKey, {
-      row,
-      sender: localSender,
-      receiptTimer: null,
-      delivered: false,
-      ledgerTransfer,
-      // What a genuine receipt has to match.
-      encrypted: !!passphrase,
-      keyHolder,
-      getSentBytes: () => sentBytes,
-      // Stage 26: enough to continue this file if the link drops before the receipt.
-      // A message is not continued after a drop; it is short enough to send again.
-      resumeInfo: text === null ? { fileId, entry, totalBytes, weight, resumeFrom, peerToken } : null,
-      ackedBytesAtFinish: 0,
-      ackTail: null,
-    });
-    addActivity('transfer', `Outbound transfer id=${transferKey.slice(0, 8)} weight=${Math.max(1, Number(weight) || 1)}`);
-  }
-
-  try {
-    await startPromise;
-
-    // The receiver refused or stopped this transfer while the last of it was going out.
-    // The send finished all the same, but nothing was delivered: settle it below like
-    // any other refusal instead of calling it sent.
-    if (!cancelled && localSender.cancelReason) throw new Error(String(localSender.cancelReason));
-
-    row.setBytes(totalBytes || sentBytes);
-    if (totalBytes > 0) row.setProgress(100);
-    row.setSpeed('');
-
-    if (cancelled) {
-      row.setStatus('Cancelled');
-      addActivity('warn', `Outbound cancelled: ${displayName}`);
-      if (ledgerTransfer) {
-        updateTransferLedgerTransfer(ledgerTransfer, {
-          bytes: totalBytes || sentBytes,
-          state: 'cancelled',
-          detail: `Cancelled ${displayName}`,
-        });
-      }
-      if (E2E_STATE) E2E_STATE.lastOutboundOutcome = 'sender-cancelled';
-      clearOutboundTracking();
-      return false;
-    }
-
-    let awaitingReceipt = false;
-    if (transferKey) {
-      const entry = outboundTransfers.get(transferKey);
-      if (entry) {
-        // Release sender reference after successful send; keep row only until receipt or timeout.
-        entry.ackedBytesAtFinish = Number(localSender.ackedBytes) || 0;
-        // What the receiver had not acknowledged yet, so the overall line keeps moving
-        // until the receipt arrives (sizes only; see the ACK branch).
-        const tail = localSender.ackTail;
-        entry.ackTail = tail && Array.isArray(tail.sizes)
-          ? {
-            ackedChunks: Math.max(0, Math.floor(Number(tail.ackedChunks) || 0)),
-            sizes: tail.sizes.slice(),
-            ackedBytes: entry.ackedBytesAtFinish,
-          }
-          : null;
-        entry.sender = null;
-        awaitingReceipt = true;
-
-        entry.receiptTimer = setTimeout(() => {
-          const cur = outboundTransfers.get(transferKey);
-          if (!cur) return;
-          if (!cur.delivered) {
-            try { if (cur.row) cur.row.setStatus('Sent · the other device did not confirm'); } catch {}
-            if (cur.ledgerTransfer) {
-              updateTransferLedgerTransfer(cur.ledgerTransfer, {
-                state: 'receipt-timeout',
-                detail: `Receipt timeout for ${cur.ledgerTransfer.title || transferKey.slice(0, 8)}`,
-              });
-            }
-            addActivity('warn', `Receipt timeout for ${transferKey.slice(0, 8)}`);
-          }
-          outboundTransfers.delete(transferKey);
-          renderStateStrip();
-        }, RECEIPT_TIMEOUT_MS);
-      }
-    }
-
-    row.setStatus(awaitingReceipt ? 'Sent · waiting for the other device to confirm' : 'Sent');
-    if (ledgerTransfer) {
-      updateTransferLedgerTransfer(ledgerTransfer, {
-        bytes: totalBytes || sentBytes,
-        state: awaitingReceipt ? 'awaiting-receipt' : 'sent',
-        detail: awaitingReceipt
-          ? `Awaiting receiver receipt for ${displayName}`
-          : `Sent ${displayName}`,
-      });
-    }
-    addActivity('transfer', awaitingReceipt
-      ? `Outbound sent: ${displayName} (awaiting receipt)`
-      : `Outbound sent: ${displayName}`);
-    if (IS_E2E && E2E_STATE) E2E_STATE.sentDoneCount = (E2E_STATE.sentDoneCount || 0) + 1;
-    if (markE2E && E2E_STATE) E2E_STATE.sentDone = true;
-    return true;
-  } catch (err) {
-    const cancellationReason = String(localSender.cancelReason || '').trim();
-    const receiverCancelled = cancellationReason === 'Receiver cancelled transfer';
-
-    // Stage 26: cut off by the link, not stopped by anybody. Keep what is needed to
-    // continue from the point the receiver confirmed, while this session lasts.
-    if (!cancelled && !cancellationReason && localSender.linkLost && text === null
-      && sessionEpoch === startSessionEpoch && activeRoomId) {
-      clearOutboundTracking();
-      paused = true;
-      registerOutboundResumable({
-        fileId,
-        entry,
-        totalBytes,
-        weight,
-        row,
-        ledgerTransfer,
-        offset: resumeFrom + (Number(localSender.ackedBytes) || 0),
-        peerToken,
-      });
-      return false;
-    }
-
-    if (cancelled || cancellationReason) {
-      const state = receiverCancelled ? 'receiver-cancelled' : 'cancelled';
-      const refusal = receiverCancelled ? describeReceiverRefusal(localSender.peerAbortReason) : null;
-      const status = refusal ? refusal.status : 'Cancelled';
-      row.setStatus(status);
-      row.setProgress(-1);
-      row.setSpeed('');
-      if (refusal) row.setOutcome(refusal.outcome, { warn: true });
-      addActivity('warn', `Outbound ${status}: ${displayName}`);
-      if (ledgerTransfer) {
-        updateTransferLedgerTransfer(ledgerTransfer, {
-          bytes: totalBytes || sentBytes,
-          state,
-          detail: receiverCancelled
-            ? `Receiver cancelled ${displayName}`
-            : `Cancelled ${displayName}`,
-        });
-      }
-      if (E2E_STATE) {
-        E2E_STATE.lastOutboundOutcome = receiverCancelled
-          ? 'receiver-cancelled'
-          : 'sender-cancelled';
-      }
-      clearOutboundTracking();
-      return false;
-    }
-
-    row.setStatus('Failed');
-    addActivity('warn', `Outbound aborted: ${displayName} (${err && err.message ? err.message : 'send failed'})`);
-    if (ledgerTransfer) {
-      updateTransferLedgerTransfer(ledgerTransfer, {
-        bytes: totalBytes || sentBytes,
-        state: 'aborted',
-        detail: `Aborted ${displayName}`,
-        outcome: err && err.message ? err.message : 'send failed',
-      });
-    }
-    if (IS_E2E && E2E_STATE) E2E_STATE.sentAbortCount = (E2E_STATE.sentAbortCount || 0) + 1;
-    if (IS_E2E && E2E_STATE && !E2E_STATE.error) {
-      const detail = err && err.message ? err.message : 'send failed';
-      const name = displayName || 'unknown';
-      E2E_STATE.error = `send failed (${name}): ${detail}`;
-    }
-
-    clearOutboundTracking();
-    return false;
-  } finally {
-    activeSenders.delete(localSender);
-    // A paused transfer keeps the Cancel button registerOutboundResumable() gave it.
-    if (!paused) row.setCancel(null);
-    liveTransferCount = Math.max(0, liveTransferCount - 1);
-    renderStateStrip();
-  }
-}
-
-/* ---------- Resume after a dropped connection (Stage 26) ---------- */
-
-function peerSupportsResume() {
-  return peerSupportsFeature(peerCapabilities, FEATURE_RESUME);
-}
-
-function registerOutboundResumable({ fileId, entry, totalBytes, weight, row = null, ledgerTransfer = null, offset = 0, peerToken = '' }) {
-  if (!fileId || !entry) return;
-  const previous = outboundResumables.get(fileId);
-  if (previous && previous.expiryTimer) clearTimeout(previous.expiryTimer);
-
-  const total = Math.max(0, Number(totalBytes) || 0);
-  const rec = {
-    fileId,
-    entry,
-    totalBytes: total,
-    weight,
-    row,
-    ledgerTransfer,
-    offset: Math.max(0, Math.min(total, Math.floor(Number(offset) || 0))),
-    peerToken: typeof peerToken === 'string' ? peerToken : '',
-    expiryTimer: null,
-  };
-  rec.expiryTimer = setTimeout(() => dropOutboundResumable(fileId, 'expired'), RESUME_HOLD_MS);
-  outboundResumables.set(fileId, rec);
-
-  const pct = total > 0 ? Math.floor((rec.offset / total) * 100) : 0;
-  if (row) {
-    row.setStatus(`Paused at ${pct}% · connection lost`);
-    row.setBytes(rec.offset);
-    if (total > 0) row.setProgress(pct);
-    row.setSpeed('');
-    row.setOutcome('Continues from here once the other device is back.', {});
-    row.setCancel(() => dropOutboundResumable(fileId, 'cancelled'));
-  }
-  if (ledgerTransfer) {
-    updateTransferLedgerTransfer(ledgerTransfer, {
-      bytes: rec.offset,
-      confirmedBytes: rec.offset,
-      state: 'interrupted',
-      detail: `Paused at ${pct}%: waiting for the connection`,
-    });
-  }
-  addActivity('transfer', `Outbound paused at ${formatBytes(rec.offset)} of ${formatBytes(total)} (connection lost)`);
-  if (E2E_STATE) E2E_STATE.outboundResumablesCount = outboundResumables.size;
-  updateSendButton();
-}
-
 const RESUME_DROP_TEXT = Object.freeze({
   cancelled: 'Cancelled while paused.',
   unsupported: 'The other device runs a version of Ephera that cannot continue a file. Send it again.',
@@ -7216,160 +9600,19 @@ function settleDroppedResumable(rec, why) {
   addActivity('warn', `Paused transfer not continued (${why})`);
 }
 
-function dropOutboundResumable(fileId, why) {
-  const rec = outboundResumables.get(fileId);
-  if (!rec) return;
-  outboundResumables.delete(fileId);
-  settleDroppedResumable(rec, why);
-  if (E2E_STATE) E2E_STATE.outboundResumablesCount = outboundResumables.size;
-  renderStateStrip();
-}
-
-// Transfers that were fully sent but not yet confirmed when the link dropped: the
-// receiver may or may not have the whole file, so they are continued like the others.
-function interruptTransfersAwaitingReceipt() {
-  for (const [key, tracked] of Array.from(outboundTransfers.entries())) {
-    if (!tracked || tracked.sender || tracked.delivered || !tracked.resumeInfo) continue;
-    if (tracked.receiptTimer) {
-      try { clearTimeout(tracked.receiptTimer); } catch {}
-      tracked.receiptTimer = null;
-    }
-    outboundTransfers.delete(key);
-    const info = tracked.resumeInfo;
-    registerOutboundResumable({
-      fileId: info.fileId,
-      entry: info.entry,
-      totalBytes: info.totalBytes,
-      weight: info.weight,
-      row: tracked.row,
-      ledgerTransfer: tracked.ledgerTransfer,
-      offset: info.resumeFrom + (Number(tracked.ackedBytesAtFinish) || 0),
-      peerToken: info.peerToken,
-    });
-  }
-}
-
-// Called whenever the send gate may have changed: continue paused transfers once the new
-// connection has passed every check a new transfer would have to pass.
-function maybeResumeInterrupted() {
-  if ((outboundResumables.size === 0 && !hasOffersToResend()) || resumeScheduled) return;
-  if (!transportOpen || !getSendGateState({ ignoreFiles: true }).enabled) return;
-  resumeScheduled = true;
-  setTimeout(() => {
-    resumeScheduled = false;
-    resumeInterruptedNow();
-  }, 0);
-}
-
-function resumeInterruptedNow() {
-  if (!transportOpen || !getSendGateState({ ignoreFiles: true }).enabled) return;
-  // Stage 33: offers not answered before the drop are offered again first.
-  resendOutboundOffers();
-  if (outboundResumables.size === 0) return;
-  if (!peerSupportsResume()) {
-    for (const fileId of Array.from(outboundResumables.keys())) dropOutboundResumable(fileId, 'unsupported');
-    return;
-  }
-
-  const passphrase = getLocalPassphrase();
-  const records = Array.from(outboundResumables.values());
-  outboundResumables.clear();
-  if (E2E_STATE) E2E_STATE.outboundResumablesCount = 0;
-
-  // Only for the device they were sent to. Whoever else has joined the room in the
-  // meantime gets nothing that was not sent to them on purpose.
-  const sameDevice = records.filter((rec) => rec.peerToken && rec.peerToken === peerSessionToken);
-  const otherDevice = records.filter((rec) => !sameDevice.includes(rec));
-  for (const rec of otherDevice) settleDroppedResumable(rec, 'different');
-  if (otherDevice.length > 0) {
-    if (E2E_STATE) E2E_STATE.resumeDroppedDifferent = (E2E_STATE.resumeDroppedDifferent || 0) + otherDevice.length;
-    showNotice({
-      tone: 'warn',
-      title: 'A different device connected',
-      text: 'Transfers that were paused for the previous device were not continued. Send again if this device should have those files.',
-    });
-    renderStateStrip();
-  }
-  if (sameDevice.length === 0) return;
-  addActivity('transfer', `Continuing ${sameDevice.length} interrupted transfer(s)`);
-
-  for (const rec of sameDevice) {
-    if (rec.expiryTimer) {
-      clearTimeout(rec.expiryTimer);
-      rec.expiryTimer = null;
-    }
-    if (rec.row) {
-      rec.row.setCancel(null);
-      rec.row.setStatus('Waiting to continue');
-    }
-    setTimeout(async () => {
-      const slot = await acquireOutboundSlot();
-      if (slot === null || !transport || !transportOpen) {
-        // The link dropped again before this one started: it stays paused.
-        if (slot !== null) releaseOutboundSlot(slot);
-        if (activeRoomId) registerOutboundResumable(rec);
-        return;
-      }
-      try {
-        await startOutboundTransfer(rec.entry, {
-          weight: rec.weight,
-          passphrase,
-          ledgerTransfer: rec.ledgerTransfer,
-          resume: rec,
-        });
-      } catch {
-        // startOutboundTransfer settles its own row.
-      } finally {
-        releaseOutboundSlot(slot);
-      }
-    }, 0);
-  }
-}
-
 // Files are sent a few at a time; the rest wait their turn. One data channel is no
 // faster with more of them in flight, every running transfer holds a window of memory
 // on the other device, and that device refuses more than 64 at once.
 const MAX_CONCURRENT_OUTBOUND = 8;
-let outboundRunning = 0;
-let outboundQueueEpoch = 0;
-const outboundWaiters = [];
-
-// Resolves with a token once a slot is free, or with null if the connection the file
-// was queued for has gone in the meantime.
-function acquireOutboundSlot() {
-  const epoch = outboundQueueEpoch;
-  if (outboundRunning < MAX_CONCURRENT_OUTBOUND) {
-    outboundRunning += 1;
-    return Promise.resolve(epoch);
-  }
-  return new Promise((resolve) => {
-    outboundWaiters.push(() => resolve(epoch === outboundQueueEpoch ? epoch : null));
-  });
-}
-
-function releaseOutboundSlot(token) {
-  // A slot from an earlier connection is no longer counted.
-  if (token === null || token !== outboundQueueEpoch) return;
-  const next = outboundWaiters.shift();
-  if (next) next();
-  else outboundRunning = Math.max(0, outboundRunning - 1);
-}
-
-// The peer link is gone: nothing that was waiting may be sent to whoever connects next.
-function resetOutboundQueue() {
-  outboundQueueEpoch += 1;
-  outboundRunning = 0;
-  const waiting = outboundWaiters.splice(0);
-  for (const wake of waiting) wake();
-}
 
 async function sendSelectedFile() {
-  if (!transport) return;
+  const targets = sendTargets();
+  if (!targets.length || targets.some((l) => !l.transport)) return;
 
   const all = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.slice() : [];
   if (all.length === 0) return;
 
-  const gate = getSendGateState();
+  const gate = getPageSendGate();
   if (!gate.enabled) {
     setStatus(gate.reason || 'Send blocked');
     return;
@@ -7384,99 +9627,13 @@ async function sendSelectedFile() {
   // scenario can send without asking, or under an offer that was never made, to check
   // that the other device refuses what it did not accept.
   const skipOffer = IS_E2E ? window.__e2eSkipOffer : undefined;
-  if (peerSupportsOffers() && !skipOffer) {
-    offerBatch(all, { weight });
-    return;
-  }
   const forged = typeof skipOffer === 'string' && isFileId(skipOffer) ? skipOffer : '';
-  await launchOutboundBatch(forged ? all.map((entry) => ({ ...entry, offerId: forged })) : all, {
-    weight,
-    peerToken: peerSessionToken,
-  });
-}
-
-// Sends a batch: a few files at a time, each with its own row, all in one run.
-async function launchOutboundBatch(files, { weight, peerToken }) {
-  setStatus(files.length === 1 ? 'Sending 1 file' : `Sending ${files.length} files`);
-
-  const passphrase = getLocalPassphrase();
-  const source = inferOutboundSource(files);
-  const totalBytes = files.reduce((sum, current) => {
-    const file = current && current.file ? current.file : null;
-    return sum + Math.max(0, Number(file && file.size) || 0);
-  }, 0);
-  const batchRoot = source === 'folder' ? getOutboundBatchRoot(files) : '';
-  // A new run, unless the previous one is still going: then these files join it.
-  if (outboundTally.snapshot().open === 0) outboundTally.reset(createFileId());
-  const ledgerEntry = createTransferLedgerEntry({
-    direction: 'out',
-    source,
-    count: files.length,
-    totalBytes,
-    title: buildOutboundBatchTitle(files, source),
-    detail: source === 'folder'
-      ? `Streaming folder payloads${batchRoot ? ` from ${batchRoot}` : ''}`
-      : `Streaming ${files.length} file payload${files.length === 1 ? '' : 's'}`,
-  });
-
-  // Start transfers on a new task so the click handler returns immediately,
-  // even when many files are queued.
-  const tasks = files.map((entry, i) => new Promise((resolve) => {
-    const displayName = getOutboundEntryDisplayName(entry);
-    const transfer = createTransferLedgerTransfer(ledgerEntry, {
-      title: displayName,
-      totalBytes: Number(entry && entry.file && entry.file.size) || 0,
-      state: 'queued',
-    });
-    outboundTally.join(transfer);
-    setTimeout(async () => {
-      const slot = await acquireOutboundSlot();
-      if (slot === null && linkRecoveryActive && activeRoomId) {
-        // Queued when the link dropped: it starts once the connection is back.
-        registerOutboundResumable({
-          fileId: createFileId(),
-          entry,
-          totalBytes: Number(entry && entry.file && entry.file.size) || 0,
-          weight,
-          ledgerTransfer: transfer,
-          offset: 0,
-          peerToken,
-        });
-        resolve(false);
-        return;
-      }
-      if (slot === null) {
-        updateTransferLedgerTransfer(transfer, {
-          state: 'cancelled',
-          detail: `Not sent: the connection ended before ${displayName} was started`,
-        });
-        resolve(false);
-        return;
-      }
-      try {
-        resolve(await startOutboundTransfer(entry, {
-          weight,
-          passphrase,
-          markE2E: IS_E2E && i === 0,
-          ledgerTransfer: transfer,
-        }));
-      } catch {
-        resolve(false);
-      } finally {
-        releaseOutboundSlot(slot);
-      }
-    }, 0);
+  // Each device gets the batch on its own connection: the same files, read once per device.
+  await Promise.all(targets.map((l) => {
+    const entries = all.map((entry) => (forged ? { ...entry, offerId: forged } : { ...entry }));
+    if (l.peerSupportsOffers() && !skipOffer) return l.offerBatch(entries, { weight });
+    return l.launchOutboundBatch(entries, { weight, peerToken: l.peerSessionToken });
   }));
-  scheduleOverallRender({ now: true });
-  const results = await Promise.all(tasks);
-
-  const ok = results.filter(Boolean).length;
-  const fail = results.length - ok;
-  if (fail > 0 && (linkRecoveryActive || outboundResumables.size > 0)) {
-    setStatus('Connection lost. Paused transfers continue once the other device is back.');
-    return;
-  }
-  setStatus(fail === 0 ? 'Sent' : `Send complete: ${ok} sent, ${fail} failed/cancelled`);
 }
 
 /* ---------- Offers: each batch is accepted first (Stage 33, client/offer.js) ---------- */
@@ -7503,35 +9660,6 @@ const OFFER_SETTLED_TEXT = Object.freeze({
   failed: { status: 'Not sent', outcome: 'The other device could not take the offer. Send the files again.' },
   changed: { status: 'Not sent', outcome: 'The connection changed before the other device answered, so nothing was sent. Send the files again.' },
 });
-
-function peerSupportsOffers() {
-  return peerSupportsFeature(peerCapabilities, FEATURE_OFFER);
-}
-
-// Whether files can be sent to the other device now. One that is asked before each batch
-// takes an offer whether or not it has chosen where files go; an older one has to choose
-// first. Either way, not before it has said where it stands.
-function peerAcceptsFiles() {
-  return peerReady || (peerStateKnown && peerSupportsOffers());
-}
-
-// Offers whose row shows. For its first OFFER_ROW_DELAY_MS an offer counts as files on
-// their way, so a device that accepts at once never shows a wait.
-function countWaitingOutboundOffers() {
-  let n = 0;
-  for (const offer of outboundOffers.values()) {
-    if (!offer.rowTimer) n += 1;
-  }
-  return n;
-}
-
-function countPendingInboundOffers() {
-  let n = 0;
-  for (const rec of inboundOffers.values()) {
-    if (rec.state === 'pending') n += 1;
-  }
-  return n;
-}
 
 // The name this device gives an incoming file: its folder path, or else its name. Applied
 // alike to a file's metadata and to the list in an offer, so that the two compare.
@@ -7675,48 +9803,6 @@ function buildOfferBody({ files, more = null, thumbs = [] }) {
   return body;
 }
 
-/* Sending: offer, wait for the answer, then send what was accepted. */
-
-async function offerBatch(entries, { weight }) {
-  const offer = {
-    id: createFileId(),
-    entries,
-    weight,
-    // The device it is offered to, and the only one its files go to.
-    peerToken: peerSessionToken,
-    totalBytes: entries.reduce((sum, entry) => sum + Math.max(0, Number(entry.file && entry.file.size) || 0), 0),
-    thumbs: [],
-    body: null,
-    row: null,
-    rowTimer: null,
-    sender: null,
-    transferId: null,
-    transferKey: '',
-    // Delivered again once the connection is back.
-    resend: false,
-  };
-  outboundOffers.set(offer.id, offer);
-  // Its place among the rows is kept from now; it is shown once the delay is over.
-  addOutboundOfferRow(offer);
-  offer.rowTimer = setTimeout(() => {
-    offer.rowTimer = null;
-    if (outboundOffers.get(offer.id) !== offer) return;
-    offer.row.reveal();
-    renderStateStrip();
-  }, OFFER_ROW_DELAY_MS);
-  setStatus(entries.length === 1 ? 'Asking the other device to accept 1 file' : `Asking the other device to accept ${entries.length} files`);
-  addActivity('transfer', `Offering ${entries.length} file(s) (${formatBytes(offer.totalBytes)})`);
-  if (E2E_STATE) E2E_STATE.offersMade = (E2E_STATE.offersMade || 0) + 1;
-  renderStateStrip();
-
-  const thumbs = await makeOfferThumbnails(entries);
-  if (outboundOffers.get(offer.id) !== offer) return;
-  offer.thumbs = thumbs;
-  offer.body = writeOffer(entries.map(outboundOfferListing), thumbs);
-  if (thumbs.length > 0) offer.row.setBody(buildOfferBody(outboundOfferView(offer)));
-  deliverOffer(offer);
-}
-
 function outboundOfferView(offer) {
   return {
     files: offer.entries.map((entry) => ({
@@ -7727,522 +9813,11 @@ function outboundOfferView(offer) {
   };
 }
 
-function addOutboundOfferRow(offer) {
-  const view = outboundOfferView(offer);
-  const row = addTransferRow({
-    direction: 'out',
-    title: describeOfferTitle(offer.entries.length, view.files[0] && view.files[0].label),
-    hidden: true,
-  });
-  offer.row = row;
-  row.setBytes(offer.totalBytes);
-  row.setBody(buildOfferBody(view));
-  row.setStatus('Waiting for the other device to accept');
-  row.setCancel(() => withdrawOutboundOffer(offer));
-}
-
-async function deliverOffer(offer) {
-  if (outboundOffers.get(offer.id) !== offer || !offer.body) return;
-  if (!transport || !transportOpen) {
-    offer.resend = true;
-    return;
-  }
-  const passphrase = getLocalPassphrase();
-  const keyHolder = { key: null };
-  const sender = new EpheraSender(transport, {
-    weight: 8,
-    ...(passphrase ? {
-      deriveKey: async (id) => {
-        keyHolder.key = await deriveOutboundKey(passphrase, id);
-        return keyHolder.key;
-      },
-    } : null),
-    flowWindowChunks: peerSupportsFlowControl() ? FLOW_WINDOW_CHUNKS : 0,
-    meta: { name: 'offer', type: 'application/json', size: offer.body.byteLength, kind: 'offer', offer: offer.id },
-  });
-  activeSenders.add(sender);
-  const sending = sender.start(new Blob([offer.body]).stream());
-  const key = hexId(sender.transferId);
-  offer.sender = sender;
-  offer.transferId = sender.transferId;
-  offer.transferKey = key;
-  offer.resend = false;
-  // Test-only: known before its first frame goes out, so the harness can tell an offer's
-  // frames from those of the files it tampers with.
-  if (IS_E2E && E2E_STATE) E2E_STATE.offerTransferIds = [...(E2E_STATE.offerTransferIds || []), key];
-  offer.row.setStatus('Waiting for the other device to accept');
-  // Tracked like a transfer, so that flow control, the answer and a refusal find it.
-  outboundTransfers.set(key, {
-    offer,
-    row: null,
-    sender,
-    receiptTimer: null,
-    delivered: false,
-    ledgerTransfer: null,
-    encrypted: !!passphrase,
-    keyHolder,
-    getSentBytes: null,
-    resumeInfo: null,
-    ackedBytesAtFinish: 0,
-    ackTail: null,
-  });
-  try {
-    await sending;
-    if (sender.cancelReason) throw new Error(String(sender.cancelReason));
-    const tracked = outboundTransfers.get(key);
-    if (tracked && tracked.offer === offer) tracked.sender = null;
-  } catch {
-    const tracked = outboundTransfers.get(key);
-    if (tracked && tracked.offer === offer) outboundTransfers.delete(key);
-    if (outboundOffers.get(offer.id) !== offer || offer.transferKey !== key) return;
-    // Cut off by the link: offered again once it is back.
-    if (sender.linkLost && linkRecoveryActive) {
-      offer.resend = true;
-      return;
-    }
-    const refused = sender.cancelReason === 'Receiver cancelled transfer';
-    settleOutboundOffer(offer, refused && sender.peerAbortReason === 'busy' ? 'busy' : 'failed');
-  } finally {
-    if (offer.sender === sender) offer.sender = null;
-    activeSenders.delete(sender);
-  }
-}
-
-// The other device answered (a receipt), or refused the offer (an ABORT).
-function handleOfferAnswer(entry, key, answer) {
-  const offer = entry.offer;
-  outboundTransfers.delete(key);
-  if (outboundOffers.get(offer.id) !== offer || offer.transferKey !== key) return;
-  if (answer === 'accepted') {
-    startAcceptedOffer(offer);
-    return;
-  }
-  if (entry.sender) {
-    // Refused while still arriving: deliverOffer() settles it once the sender stops.
-    entry.sender.peerAbortReason = answer;
-    try { entry.sender.cancel('Receiver cancelled transfer', { notifyPeer: false }); } catch {}
-    return;
-  }
-  settleOutboundOffer(offer, answer === 'declined' || answer === 'busy' ? answer : 'failed');
-}
-
-function startAcceptedOffer(offer) {
-  // Only to the device it was offered to, and only while the link passes every check.
-  if (offer.peerToken !== peerSessionToken || !getSendGateState({ ignoreFiles: true }).enabled) {
-    settleOutboundOffer(offer, 'changed');
-    return;
-  }
-  outboundOffers.delete(offer.id);
-  if (offer.rowTimer) {
-    clearTimeout(offer.rowTimer);
-    offer.rowTimer = null;
-  }
-  offer.row.destroy();
-  addActivity('transfer', `Offer accepted: ${offer.entries.length} file(s)`);
-  if (E2E_STATE) E2E_STATE.lastOfferOutcome = 'accepted';
-  // Test-only: send other files than the ones accepted, to check they are refused.
-  const swap = IS_E2E && Array.isArray(window.__e2eOfferSwap) ? window.__e2eOfferSwap.map((file) => ({ file })) : null;
-  const entries = (swap || offer.entries).map((entry) => ({ ...entry, offerId: offer.id }));
-  launchOutboundBatch(entries, { weight: offer.weight, peerToken: offer.peerToken });
-}
-
-function settleOutboundOffer(offer, why) {
-  if (outboundOffers.get(offer.id) !== offer) return;
-  outboundOffers.delete(offer.id);
-  if (offer.rowTimer) {
-    clearTimeout(offer.rowTimer);
-    offer.rowTimer = null;
-  }
-  if (offer.transferKey) {
-    const tracked = outboundTransfers.get(offer.transferKey);
-    if (tracked && tracked.offer === offer) outboundTransfers.delete(offer.transferKey);
-  }
-  const text = OFFER_SETTLED_TEXT[why] || OFFER_SETTLED_TEXT.failed;
-  const { row } = offer;
-  row.reveal();
-  row.setCancel(null);
-  row.setStatus(text.status);
-  row.setOutcome(text.outcome, { warn: why !== 'withdrawn' });
-  addActivity(why === 'withdrawn' ? 'transfer' : 'warn', `Offer not sent (${why})`);
-  if (E2E_STATE) E2E_STATE.lastOfferOutcome = why;
-  setStatus(text.status === 'Declined' ? 'The other device declined the files' : text.outcome);
-  renderStateStrip();
-}
-
-function withdrawOutboundOffer(offer) {
-  if (outboundOffers.get(offer.id) !== offer) return;
-  if (offer.sender) {
-    // Still on its way: stopping it tells the other device.
-    try { offer.sender.cancel('Transfer cancelled by sender'); } catch {}
-  } else if (offer.transferId && !offer.resend) {
-    // Arrived: the same ABORT, after the fact, withdraws it there.
-    sendPeerAbort(offer.transferId);
-  }
-  settleOutboundOffer(offer, 'withdrawn');
-}
-
-// The link dropped: offers not answered yet are delivered again once it is back, to the
-// same device only.
-function interruptOutboundOffers() {
-  for (const offer of outboundOffers.values()) {
-    if (offer.transferKey) {
-      const tracked = outboundTransfers.get(offer.transferKey);
-      if (tracked && tracked.offer === offer) outboundTransfers.delete(offer.transferKey);
-    }
-    if (offer.body) offer.resend = true;
-    offer.row.setStatus('Paused · connection lost');
-  }
-}
-
-function hasOffersToResend() {
-  for (const offer of outboundOffers.values()) {
-    if (offer.resend) return true;
-  }
-  return false;
-}
-
-function resendOutboundOffers() {
-  for (const offer of Array.from(outboundOffers.values())) {
-    if (!offer.resend) continue;
-    if (!offer.peerToken || offer.peerToken !== peerSessionToken || !peerSupportsOffers()) {
-      settleOutboundOffer(offer, 'different');
-      continue;
-    }
-    deliverOffer(offer);
-  }
-}
-
-/* Receiving: show the offer, take the answer, and keep to it. */
-
-// An offer read in full. Offered again after the connection came back, it is answered as
-// before; otherwise it is shown, or taken at once when this device does not ask.
-function receiveOffer(id, offer, transferKey, reply) {
-  const known = inboundOffers.get(id);
-  if (known) {
-    if (known.state !== 'pending' && known.state !== 'accepted' && known.state !== 'declined') return;
-    known.reply = reply;
-    known.transferKey = transferKey;
-    known.away = false;
-    inboundOfferByTransfer.set(transferKey, id);
-    if (known.state === 'accepted') {
-      reply({ status: 'ok', sink: 'accepted', bytes: 0 }).catch(() => {});
-      if (known.row) {
-        known.row.destroy();
-        known.row = null;
-      }
-    } else if (known.state === 'declined') {
-      reply({ status: 'abort', reason: 'declined' }).catch(() => {});
-    } else {
-      renderInboundOfferChoices(known);
-    }
-    return;
-  }
-  // Withdrawn before it had been read to the end.
-  if (strayAborts.includes(transferKey)) return;
-  if (countPendingInboundOffers() >= OFFER_PENDING_MAX) {
-    reply({ status: 'abort', reason: 'busy' }).catch(() => {});
-    addActivity('warn', 'Refused an offer: too many waiting for an answer');
-    return;
-  }
-
-  const rec = {
-    id,
-    offer,
-    state: 'pending',
-    reply,
-    transferKey,
-    peerToken: peerSessionToken,
-    admission: null,
-    row: null,
-    // The connection dropped since it arrived; it should be offered again once back.
-    away: false,
-  };
-  inboundOffers.set(id, rec);
-  inboundOfferByTransfer.set(transferKey, id);
-  addActivity('transfer', `Offer of ${offer.count} file(s) (${formatBytes(offer.totalBytes)})`);
-  if (E2E_STATE) E2E_STATE.offersReceived = (E2E_STATE.offersReceived || 0) + 1;
-  if (!askEachBatch && localReady) {
-    acceptInboundOffer(rec);
-    return;
-  }
-  showInboundOffer(rec);
-}
-
-function showInboundOffer(rec) {
-  const { offer } = rec;
-  const files = offer.files.map((f) => ({ label: inboundFileName(f.name, f.path) || 'Unnamed file', size: f.size }));
-  const row = addTransferRow({ direction: 'in', title: describeOfferTitle(offer.count, files[0] && files[0].label) });
-  rec.row = row;
-  row.setBytes(offer.totalBytes);
-  row.setBody(buildOfferBody({
-    files,
-    more: offer.more,
-    thumbs: offer.thumbs.map((t) => ({ index: t.index, src: jpegDataUrl(t.bytes) })),
-  }));
-  renderInboundOfferChoices(rec);
-  setStatus(offer.count === 1 ? 'The other device wants to send a file' : `The other device wants to send ${offer.count} files`);
-  if (E2E_STATE) {
-    E2E_STATE.offersShown = (E2E_STATE.offersShown || 0) + 1;
-    E2E_STATE.lastOfferShown = { count: offer.count, totalBytes: offer.totalBytes, names: files.map((f) => f.label), thumbs: offer.thumbs.length };
-  }
-  renderStateStrip();
-}
-
-// Accept and Decline, or the choice of where the files go if none has been made yet.
-function renderInboundOfferChoices(rec) {
-  const row = rec.row;
-  if (!row || rec.state !== 'pending') return;
-  const decline = { label: 'Decline', onClick: () => declineInboundOffer(rec) };
-  const pf = getPreflightState();
-  const downloading = localReady ? receiveSinkMode === 'download' && !receiveDirHandle : !pf.folderSaveCapable;
-  const tooLarge = downloading && !downloadBudget.canHold(rec.offer.totalBytes)
-    ? ` Download mode holds ${formatBytes(downloadBudget.limitBytes)} at a time here; a file that does not fit is refused.`
-    : '';
-  row.setStatus(rec.away ? 'Waiting for your answer · connection lost' : 'Waiting for your answer');
-  if (localReady) {
-    const state = getReceiveDestinationState();
-    let where = 'Test mode: accepted files are checked and not kept.';
-    if (state.mode === 'saved') where = `Accepting saves them into “${state.folderName || 'the chosen folder'}”.`;
-    else if (state.mode === 'download') where = 'Accepting downloads each one when it is complete.';
-    row.setActions([{ label: 'Accept', primary: true, onClick: () => acceptInboundOffer(rec) }, decline]);
-    row.setOutcome(`${where}${tooLarge}`, { warn: state.mode === 'discard' || !!tooLarge });
-    return;
-  }
-  const actions = [];
-  if (pf.folderSaveCapable) {
-    actions.push({
-      label: 'Save to a folder',
-      primary: true,
-      onClick: async () => {
-        if (await chooseReceiveFolder()) acceptInboundOffer(rec);
-      },
-    });
-  }
-  actions.push({
-    label: 'Download',
-    primary: !pf.folderSaveCapable,
-    onClick: () => {
-      chooseReceiveDownload();
-      acceptInboundOffer(rec);
-    },
-  });
-  actions.push(decline);
-  row.setActions(actions);
-  row.setOutcome(`Choose where these files go, or decline them.${tooLarge}`, { warn: !!tooLarge });
-}
-
-function refreshInboundOfferChoices() {
-  for (const rec of inboundOffers.values()) renderInboundOfferChoices(rec);
-}
-
-function acceptInboundOffer(rec) {
-  if (rec.state !== 'pending') return;
-  rec.state = 'accepted';
-  rec.admission = new OfferAdmission(rec.offer, inboundFileName);
-  rec.offer = null;
-  addActivity('transfer', 'Accepted an offer');
-  if (E2E_STATE) E2E_STATE.offersAccepted = (E2E_STATE.offersAccepted || 0) + 1;
-  if (transportOpen && !rec.away) {
-    rec.reply({ status: 'ok', sink: 'accepted', bytes: 0 }).catch(() => {});
-    // The files' own rows follow.
-    if (rec.row) {
-      rec.row.destroy();
-      rec.row = null;
-    }
-  } else if (rec.row) {
-    // Sent when the other device offers it again, once the connection is back.
-    rec.row.setActions([]);
-    rec.row.setStatus('Accepted · waiting for the connection');
-  }
-  setStatus('Accepted. The files are on their way.');
-  renderStateStrip();
-}
-
-function declineInboundOffer(rec) {
-  if (rec.state !== 'pending') return;
-  rec.state = 'declined';
-  rec.offer = null;
-  if (transportOpen && !rec.away) rec.reply({ status: 'abort', reason: 'declined' }).catch(() => {});
-  if (rec.row) {
-    rec.row.setActions([]);
-    rec.row.setStatus('Declined');
-    rec.row.setOutcome('Nothing was sent to this device.', {});
-  }
-  addActivity('transfer', 'Declined an offer');
-  if (E2E_STATE) E2E_STATE.offersDeclined = (E2E_STATE.offersDeclined || 0) + 1;
-  setStatus('Declined');
-  renderStateStrip();
-}
-
-// The offer will not be sent after all: withdrawn by the other device, or from a device
-// that is no longer the one connected.
-function withdrawInboundOffer(rec, text) {
-  if (rec.state !== 'pending' && rec.state !== 'accepted') return;
-  const wasPending = rec.state === 'pending';
-  rec.state = 'withdrawn';
-  rec.offer = null;
-  rec.admission = null;
-  for (const [fileId, admitted] of admittedFiles) {
-    if (admitted.offerId === rec.id) admittedFiles.delete(fileId);
-  }
-  if (rec.row) {
-    rec.row.setActions([]);
-    rec.row.setStatus(wasPending ? 'Withdrawn' : 'Not sent');
-    rec.row.setOutcome(text, {});
-  }
-  addActivity('transfer', 'An offer was withdrawn');
-  if (E2E_STATE) E2E_STATE.offersWithdrawn = (E2E_STATE.offersWithdrawn || 0) + 1;
-  renderStateStrip();
-}
-
-// An ABORT for a transfer that is over: the sender withdrawing an offer it made.
-function handleStrayAbort(transferId) {
-  const transferKey = hexId(transferId);
-  const id = inboundOfferByTransfer.get(transferKey);
-  const rec = id ? inboundOffers.get(id) : null;
-  if (!rec) {
-    strayAborts.push(transferKey);
-    if (strayAborts.length > STRAY_ABORTS_KEPT) strayAborts.shift();
-    return;
-  }
-  // An earlier delivery of an offer sent again since: that one is not withdrawn.
-  if (rec.transferKey !== transferKey) return;
-  withdrawInboundOffer(rec, 'The other device cancelled before anything was sent.');
-}
-
-// The link dropped: unanswered offers wait for the sender to offer them again.
-function interruptInboundOffers() {
-  for (const rec of inboundOffers.values()) {
-    if (rec.state !== 'pending' && rec.state !== 'accepted' && rec.state !== 'declined') continue;
-    rec.away = true;
-    renderInboundOfferChoices(rec);
-  }
-}
-
-// The connection is back. The other device offers again what it still means to send; an
-// offer it does not, it has withdrawn in the meantime.
-function scheduleOfferReaskCheck() {
-  if (offerReaskTimer) clearTimeout(offerReaskTimer);
-  offerReaskTimer = setTimeout(() => {
-    offerReaskTimer = null;
-    if (!transportOpen) return;
-    for (const rec of inboundOffers.values()) {
-      if (!rec.away) continue;
-      rec.away = false;
-      if (rec.state === 'pending' || (rec.state === 'accepted' && rec.row)) {
-        withdrawInboundOffer(rec, 'The other device did not offer these again after the connection came back.');
-      }
-    }
-  }, OFFER_REASK_MS);
-}
-
-// A different device has connected: what the previous one offered is void.
-function settleForeignInboundOffers(token) {
-  if (!token) return;
-  for (const rec of inboundOffers.values()) {
-    if (rec.peerToken && rec.peerToken !== token) {
-      withdrawInboundOffer(rec, 'The device that offered these files is no longer connected.');
-    }
-  }
-}
-
-// Whether this device takes an incoming file: one it accepted as part of an offer (each
-// listed file once), or the rest of a file already let in. Without an offer, only when
-// this device does not ask first and has chosen where files go, as with an older Ephera.
-function admitInboundFile({ offerId, name, path, size, fileId }) {
-  const label = inboundFileName(name, path);
-  const previous = fileId ? admittedFiles.get(fileId) : null;
-  if (previous) {
-    return previous.offerId === offerId && previous.name === label && previous.size === size;
-  }
-  if (offerId) {
-    const rec = inboundOffers.get(offerId);
-    if (!rec || rec.state !== 'accepted' || !rec.admission) return false;
-    if (!rec.admission.admit(name, path, size)) return false;
-    if (rec.admission.remaining === 0) rec.admission = null;
-  } else if (askEachBatch || !localReady) {
-    return false;
-  }
-  if (fileId) admittedFiles.set(fileId, { offerId, name: label, size });
-  return true;
-}
-
 class NotAcceptedError extends Error {
   constructor() {
     super('Not part of an accepted batch');
     this.name = 'NotAcceptedError';
   }
-}
-
-function clearOffers() {
-  for (const offer of outboundOffers.values()) {
-    if (offer.rowTimer) clearTimeout(offer.rowTimer);
-  }
-  outboundOffers.clear();
-  inboundOffers.clear();
-  inboundOfferByTransfer.clear();
-  admittedFiles.clear();
-  strayAborts.length = 0;
-  if (offerReaskTimer) {
-    clearTimeout(offerReaskTimer);
-    offerReaskTimer = null;
-  }
-  legacyRefusalNoticeShown = false;
-}
-
-/* ---------- Receiver ---------- */
-
-function initReceiver() {
-  if (!transport) return;
-
-  // Reset old layers if any (new transport)
-  if (receiver) {
-    receiver.destroy();
-    receiver = null;
-  }
-  if (sessionManager) {
-    sessionManager.handleClose();
-    sessionManager.destroy();
-    sessionManager = null;
-  }
-
-  receiver = new EpheraReceiver(transport);
-  const receiverEpoch = linkEpoch;
-  receiver.onProtocolError = (reason) => {
-    // Decoding has stopped for good. Finish the frame that is being handled, then end
-    // the connection: transfers would otherwise wait forever on both devices.
-    setTimeout(() => {
-      if (receiverEpoch === linkEpoch) handlePeerProtocolError(reason);
-    }, 0);
-  };
-
-  sessionManager = new SessionManager();
-
-  receiver.onSessionEvent = (event) => sessionManager.handleEvent(event);
-
-  // A transfer this side will not take (a transfer id it has already seen, or too many
-  // at once) is aborted so the sender does not wait for it.
-  let limitNoticeShown = false;
-  sessionManager.onRefuse = (transferId, reason) => {
-    addActivity('warn', `Refused inbound transfer ${hexId(transferId).slice(0, 8)} (${reason})`);
-    if (E2E_STATE) E2E_STATE.refusedInboundCount = (E2E_STATE.refusedInboundCount || 0) + 1;
-    sendPeerAbort(transferId);
-    if (reason === 'connection_limit' && !limitNoticeShown) {
-      limitNoticeShown = true;
-      showNotice({
-        tone: 'warn',
-        title: 'This connection has carried as many files as it can',
-        text: 'Disconnect and connect again to keep sending. Files already delivered are not affected.',
-      });
-    }
-  };
-
-  sessionManager.onSession = (session) => {
-    handleIncomingSession(session);
-  };
-  sessionManager.onStrayAbort = handleStrayAbort;
-
-  receiver.start();
 }
 
 /* ---------- Interrupted inbound files (Stage 26) ---------- */
@@ -8290,1048 +9865,53 @@ function dropTransferLedgerEntry(entry) {
   if (counted) scheduleOverallRender({ now: true });
 }
 
-function keepInboundPartial(partial) {
-  // Bounded: the oldest is let go of first.
-  if (inboundPartials.size >= MAX_INBOUND_PARTIALS) {
-    const oldest = inboundPartials.values().next().value;
-    discardInboundPartial(oldest, 'limit');
-  }
-  partial.expiryTimer = setTimeout(() => discardInboundPartial(partial, 'expired'), RESUME_HOLD_MS);
-  inboundPartials.set(partial.fileId, partial);
-
-  const pct = partial.totalBytes > 0 ? Math.floor((partial.writtenBytes / partial.totalBytes) * 100) : 0;
-  const row = partial.row;
-  row.setStatus(`Paused at ${pct}% · connection lost`);
-  row.setSpeed('');
-  row.setOutcome('Kept open in this tab until the other device is back, then it continues from here.', {});
-  row.setCancel(() => discardInboundPartial(partial, 'cancelled'), { label: 'Discard' });
-  updateTransferLedgerTransfer(partial.ledgerTransfer, {
-    state: 'interrupted',
-    detail: `Paused at ${pct}%: waiting for the connection`,
-  });
-  addActivity('transfer', `Inbound paused at ${formatBytes(partial.writtenBytes)} of ${formatBytes(partial.totalBytes)} (connection lost)`);
-  if (E2E_STATE) E2E_STATE.inboundPartialsKept = (E2E_STATE.inboundPartialsKept || 0) + 1;
-  renderStateStrip();
-}
-
-function takeInboundPartial(fileId) {
-  const partial = inboundPartials.get(fileId) || null;
-  if (!partial) return null;
-  inboundPartials.delete(fileId);
-  if (partial.expiryTimer) {
-    clearTimeout(partial.expiryTimer);
-    partial.expiryTimer = null;
-  }
-  return partial;
-}
-
-async function discardInboundPartial(partial, why) {
-  if (!partial || partial.discarded) return;
-  partial.discarded = true;
-  if (inboundPartials.get(partial.fileId) === partial) inboundPartials.delete(partial.fileId);
-  if (partial.expiryTimer) {
-    clearTimeout(partial.expiryTimer);
-    partial.expiryTimer = null;
-  }
-  if (partial.memorySink) {
-    try { partial.memorySink.abort(); } catch {}
-    partial.memorySink = null;
-  }
-  if (partial.writable) {
-    try { await partial.writable.abort(); } catch {}
-    partial.writable = null;
-  }
-  await removeUnfinishedReceiveFile(partial.createdTarget);
-  partial.createdTarget = null;
-
-  const text = why === 'expired'
-    ? 'The other device did not come back in time. Nothing partial was kept.'
-    : 'Nothing partial was kept.';
-  try {
-    partial.row.setCancel(null);
-    partial.row.setProgress(-1);
-    partial.row.setStatus(why === 'cancelled' ? 'Discarded' : 'Stopped');
-    partial.row.setOutcome(text, { warn: true });
-  } catch {}
-  updateTransferLedgerTransfer(partial.ledgerTransfer, { state: 'aborted', detail: text });
-  renderStateStrip();
-}
-
-function rememberCompletedFile(fileId, totalBytes, sink) {
-  if (!fileId) return;
-  const now = Date.now();
-  for (const [key, value] of inboundCompleted) {
-    if (value.expiresAt <= now) inboundCompleted.delete(key);
-  }
-  while (inboundCompleted.size >= MAX_COMPLETED_FILE_IDS) {
-    inboundCompleted.delete(inboundCompleted.keys().next().value);
-  }
-  inboundCompleted.set(fileId, { totalBytes, sink, expiresAt: now + RESUME_HOLD_MS });
-}
-
-function getCompletedFile(fileId) {
-  const value = inboundCompleted.get(fileId) || null;
-  if (!value) return null;
-  if (value.expiresAt <= Date.now()) {
-    inboundCompleted.delete(fileId);
-    return null;
-  }
-  return value;
-}
-
 // Stage 26: one receive loop per file at a time. An earlier attempt at a file can still be
 // running here when its continuation arrives: it had the rest of the file queued when the
 // link dropped, or it is in the middle of a write. What it leaves behind (the complete
 // file, a partial one, or nothing) decides what the continuation is, so the continuation
 // waits for it. Bounded by the number of transfers that can be open at once.
 const INBOUND_ATTEMPT_WAIT_MS = 60 * 1000;
-const inboundAttempts = new Map();
-
-// Resolves with this loop's claim on the file once no earlier loop is working on it, or
-// with null if one still is after INBOUND_ATTEMPT_WAIT_MS. Looking and claiming happen in
-// one step, so two loops that waited for the same one cannot both go ahead.
-async function claimInboundAttempt(fileId) {
-  const deadline = Date.now() + INBOUND_ATTEMPT_WAIT_MS;
-  for (;;) {
-    const earlier = inboundAttempts.get(fileId);
-    if (!earlier) {
-      const attempt = { fileId, settled: null, done: null };
-      attempt.settled = new Promise((resolve) => { attempt.done = resolve; });
-      inboundAttempts.set(fileId, attempt);
-      return attempt;
-    }
-    const left = deadline - Date.now();
-    if (left <= 0) return null;
-    if (E2E_STATE) E2E_STATE.inboundAttemptWaits = (E2E_STATE.inboundAttemptWaits || 0) + 1;
-    let timer = null;
-    // eslint-disable-next-line no-await-in-loop
-    await Promise.race([
-      earlier.settled,
-      new Promise((resolve) => { timer = setTimeout(resolve, left); }),
-    ]);
-    clearTimeout(timer);
-  }
-}
-
-function releaseInboundAttempt(attempt) {
-  if (!attempt) return;
-  if (inboundAttempts.get(attempt.fileId) === attempt) inboundAttempts.delete(attempt.fileId);
-  attempt.done();
-}
-
-// The session is over: nothing interrupted outlives it.
-function clearResumeState() {
-  endLinkRecovery({ quiet: true });
-  for (const rec of outboundResumables.values()) {
-    if (rec.expiryTimer) clearTimeout(rec.expiryTimer);
-  }
-  outboundResumables.clear();
-  for (const partial of Array.from(inboundPartials.values())) {
-    discardInboundPartial(partial, 'ended');
-  }
-  inboundPartials.clear();
-  inboundCompleted.clear();
-  resumeScheduled = false;
-  peerLeftDeliberately = false;
-  peerSessionToken = '';
-  // The next session is not linkable to this one by its marker.
-  localSessionToken = createFileId();
-  if (E2E_STATE) E2E_STATE.outboundResumablesCount = 0;
-}
-
-async function handleIncomingSession(session) {
-  if (IS_E2E && E2E_STATE && Array.isArray(E2E_STATE.sessionWeakRefs) && typeof WeakRef !== 'undefined') {
-    try { E2E_STATE.sessionWeakRefs.push(new WeakRef(session)); } catch {}
-  }
-
-  const id = hexId(session.transferId);
-
-  // Shown once its metadata says what it is: an offer gets no row of its own (Stage 33).
-  let row = addTransferRow({
-    direction: 'in',
-    title: id,
-    hidden: true,
-  });
-  const ledgerEntry = createTransferLedgerEntry({
-    direction: 'in',
-    source: 'incoming',
-    count: 1,
-    totalBytes: 0,
-    title: `Inbound transfer · ${id.slice(0, 8)}`,
-    detail: 'Waiting for metadata and destination policy',
-  });
-  let ledgerTransfer = createTransferLedgerTransfer(ledgerEntry, {
-    title: id,
-    totalBytes: 0,
-    state: 'receiving',
-  });
-  row.setStatus('Receiving');
-  row.setOutcome(describeReceiveDestination(), {
-    warn: getReceiveDestinationState().mode === 'discard',
-    ok: getReceiveDestinationState().mode === 'saved',
-  });
-  addActivity('transfer', `Inbound start: ${id.slice(0, 8)}`);
-
-  if (!capabilitiesCompatible) {
-    const reason = compatibilityReason || 'Protocol incompatible with peer';
-    row.reveal();
-    row.setStatus('Failed · the two devices run different versions');
-    updateTransferLedgerTransfer(ledgerTransfer, {
-      state: 'blocked',
-      detail: `Blocked ${id.slice(0, 8)}: ${reason}`,
-      outcome: reason,
-    });
-    addActivity('warn', `Inbound blocked for ${id.slice(0, 8)}: ${reason}`);
-    setStatus(reason);
-    sendPeerAbort(session.transferId);
-    return;
-  }
-
-  // Stage 33: nothing comes in from a device whose join code is not checked yet.
-  if (heldJoinCode()) {
-    row.destroy();
-    updateTransferLedgerTransfer(ledgerTransfer, {
-      state: 'blocked',
-      detail: `Blocked ${id.slice(0, 8)}: the join code is not checked yet`,
-      outcome: 'join code not checked',
-    });
-    addActivity('warn', `Inbound blocked for ${id.slice(0, 8)}: the join code is not checked yet`);
-    sendPeerAbort(session.transferId);
-    return;
-  }
-
-  const stream = session.getStream();
-  if (!stream) {
-    row.reveal();
-    row.setStatus('Failed');
-    updateTransferLedgerTransfer(ledgerTransfer, {
-      state: 'aborted',
-      detail: `Inbound stream unavailable for ${id.slice(0, 8)}`,
-      outcome: 'stream unavailable',
-    });
-    addActivity('warn', `Inbound aborted before stream open: ${id.slice(0, 8)}`);
-    return;
-  }
-
-  let cancelled = false;
-  let bytes = 0;
-  let expectedBytes = null;
-  let lastPct = null;
-  const speedMeter = new RateMeter();
-  let lastSpeedTs = 0;
-
-  const reader = stream.getReader();
-  let writable = null;
-  let discard = false;
-  let aesKey = null;
-  let chunkIndex = 0;
-  // Stage 22: tell the sender how far this side has actually consumed, but
-  // only if it advertised support (an older peer would reject the frame type).
-  const ackFlow = peerSupportsFlowControl();
-  let consumedChunks = 0;
-
-  let abortSignaled = false;
-  const signalAbortOnce = () => {
-    if (abortSignaled) return;
-    abortSignaled = true;
-    sendPeerAbort(session.transferId);
-    addActivity('warn', `Sent abort for inbound ${id.slice(0, 8)}`);
-  };
-
-  const DEFAULT_NAME = `ephera-${id}.bin`;
-  let saveName = DEFAULT_NAME;
-  let saveRelativePath = '';
-  let outputName = saveName;
-  let outputRelativePath = '';
-  let metaType = '';
-  let memorySink = null;
-  let sinkMode = 'discard'; // 'folder' | 'download' | 'discard' | 'text'
-
-  let metaEvent = null;
-  // The file this transfer created in the receive folder, until it is complete.
-  let createdTarget = null;
-
-  // Stage 26: which file this is, and where this transfer starts in it.
-  let resumeFields = null;
-  // The run this file belongs to, as the sender stated it (client/tally.js).
-  let metaRun = null;
-  // Stage 32: a message is collected here and shown, never written anywhere. Stage 33: so
-  // is an offer, which is then asked about.
-  let isText = false;
-  let offerKind = false;
-  let offerId = '';
-  let inlineParts = null;
-  let inlineLimit = 0;
-  let inlineError = '';
-  // Stage 33: what a file's metadata says it is, and the offer it was accepted under.
-  let fileName = null;
-  let filePath = null;
-  let fileOfferId = '';
-  // The file this transfer saved in the receive folder, for its thumbnail.
-  let savedFileHandle = null;
-  let baseOffset = 0;
-  let totalExpected = null;
-  let targetReady = false;
-  let keptAsPartial = false;
-  let alreadyComplete = null;
-  let inboundAttempt = null;
-  const sessionEpochAtStart = sessionEpoch;
-
-  // At most one receipt per transfer: the receipt has a single nonce under the transfer
-  // key, so a second one with different content would reuse it.
-  let receiptSent = false;
-  const sendReceiptOnce = (details) => {
-    if (receiptSent) return Promise.resolve();
-    receiptSent = true;
-    return sendReceipt(session.transferId, { aesKey, ...details });
-  };
-
-  /**
-   * Read the sender's metadata (name, folder path, size, type). Called once, when the
-   * first CHUNK or END has arrived: the sender puts META between START and the first
-   * CHUNK, so it is here by then if it exists at all.
-   *
-   * With a passphrase the metadata is not optional. It is the only authenticated
-   * statement of how long the file is, and without it nothing would notice a transfer
-   * that was cut short on the way.
-   */
-  async function applyMeta() {
-    const mustBeAuthentic = !!aesKey;
-
-    if (!metaEvent) {
-      if (mustBeAuthentic) throw new Error('Encrypted transfer arrived without metadata');
-      return;
-    }
-
-    const flags = (metaEvent.flags || 0) & 0xff;
-    const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
-
-    let payload = metaEvent.meta;
-    if (!(payload instanceof Uint8Array)) {
-      if (mustBeAuthentic) throw new Error('Encrypted transfer arrived without metadata');
-      return;
-    }
-
-    if (encrypted && !aesKey) throw new Error('Encrypted transfer requires passphrase');
-    if (!encrypted && aesKey) throw new Error('Unencrypted metadata on an encrypted transfer');
-    if (encrypted) payload = await decryptMeta(aesKey, session.transferId, flags, payload);
-
-    let obj = null;
-    try {
-      obj = JSON.parse(_dec.decode(payload));
-    } catch {
-      obj = null;
-    }
-
-    if (!obj || typeof obj !== 'object' || obj.v !== 1) {
-      if (mustBeAuthentic) throw new Error('Encrypted transfer metadata is unreadable');
-      return;
-    }
-
-    const safePath = sanitizeRelativeTransferPath(obj.path);
-    const safeName = sanitizeFileName(obj.name);
-    const displayName = safePath || safeName;
-    if (displayName) {
-      row.setTitle(displayName);
-      ledgerEntry.title = `Inbound transfer · ${displayName}`;
-      updateTransferLedgerTransfer(ledgerTransfer, {
-        title: displayName,
-        detail: `Receiving ${displayName}`,
-      });
-      if (E2E_STATE) E2E_STATE.recvTitle = displayName;
-      if (IS_E2E && E2E_STATE && Array.isArray(E2E_STATE.recvTitles)) {
-        E2E_STATE.recvTitles.push(displayName);
-      }
-    }
-
-    if (safePath) {
-      saveRelativePath = safePath;
-      const baseName = getTransferPathBasename(safePath);
-      if (baseName) saveName = baseName;
-    }
-
-    if (safeName) saveName = safeName;
-
-    if (Number.isSafeInteger(obj.size) && obj.size >= 0) {
-      expectedBytes = obj.size;
-      updateTransferLedgerTransfer(ledgerTransfer, {
-        totalBytes: expectedBytes,
-      });
-    }
-
-    if (mustBeAuthentic && expectedBytes === null) {
-      throw new Error('Encrypted transfer metadata does not state the file size');
-    }
-
-    if (typeof obj.type === 'string') {
-      // Only used to label a download-mode Blob; never trusted beyond that.
-      const t = obj.type.trim().toLowerCase();
-      if (/^[a-z0-9][a-z0-9.+-]{0,60}\/[a-z0-9][a-z0-9.+-]{0,60}$/.test(t)) metaType = t;
-    }
-
-    // Throws if the resume fields contradict each other or the stated size.
-    resumeFields = readResumeFields(obj, expectedBytes);
-    metaRun = readRunFields(obj);
-
-    // A message joins no run and is never continued after a drop.
-    if (obj.kind === 'text') {
-      if (expectedBytes === null || expectedBytes > TEXT_MAX_BYTES) throw new Error('Message too long');
-      isText = true;
-      resumeFields = null;
-      metaRun = null;
-    } else if (obj.kind === 'offer') {
-      // Stage 33: neither does an offer.
-      offerKind = true;
-      if (!isFileId(obj.offer) || expectedBytes === null || expectedBytes > OFFER_MAX_BYTES) throw new Error('Offer unreadable');
-      offerId = obj.offer;
-      resumeFields = null;
-      metaRun = null;
-    } else {
-      fileName = obj.name;
-      filePath = obj.path;
-      fileOfferId = isFileId(obj.offer) ? obj.offer : '';
-    }
-  }
-
-  session.onMeta = (e) => {
-    metaEvent = e;
-  };
-
-  // META can arrive before app wiring attaches the callback.
-  try {
-    if (!metaEvent && session && typeof session.getMeta === 'function') {
-      metaEvent = session.getMeta();
-    }
-  } catch {}
-
-  const onInboundCancel = () => {
-    cancelled = true;
-    row.setStatus('Stopping');
-    addActivity('warn', `Inbound cancel requested: ${id.slice(0, 8)}`);
-    updateTransferLedgerTransfer(ledgerTransfer, {
-      state: 'cancelling',
-      detail: `Cancelling ${(ledgerTransfer && ledgerTransfer.title) || id.slice(0, 8)}`,
-    });
-    signalAbortOnce();
-    try {
-      if (writable) writable.abort();
-    } catch {}
-    try {
-      const p = reader.cancel();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
-    } catch {}
-  };
-  row.setCancel(onInboundCancel, { label: 'Stop' });
-
-  liveTransferCount += 1;
-  renderStateStrip();
-
-  try {
-    const passphrase = getLocalPassphrase();
-    if (passphrase) {
-      row.setStatus('Preparing');
-      aesKey = await deriveInboundKey(passphrase, session.transferId);
-    }
-
-    // Nothing is named or opened before the first CHUNK (or END) is here. Deciding any
-    // earlier would be deciding before the sender's metadata has arrived, and the file
-    // would be saved under a placeholder name.
-    let next = await reader.read();
-    if (cancelled) throw new Error('cancelled');
-    await applyMeta();
-
-    if (offerKind) {
-      // Stage 33: an offer is a question for this device, not a transfer.
-      row.destroy();
-      dropTransferLedgerEntry(ledgerEntry);
-      row = SILENT_ROW;
-      ledgerTransfer = null;
-    } else {
-      row.reveal();
-      // Stage 33: a file is taken only as part of a batch this device accepted.
-      const wholeSize = resumeFields && Number.isSafeInteger(resumeFields.total) ? resumeFields.total : expectedBytes;
-      if (!isText && !admitInboundFile({
-        offerId: fileOfferId,
-        name: fileName,
-        path: filePath,
-        size: wholeSize,
-        fileId: resumeFields ? resumeFields.fileId : '',
-      })) {
-        throw new NotAcceptedError();
-      }
-    }
-
-    // Stage 26: an earlier attempt at this same file may still be finishing here. Let it,
-    // before deciding what this transfer is: decided any sooner, a continuation would be
-    // refused, or saved as a second copy, while the first attempt completes the file.
-    if (resumeFields) {
-      inboundAttempt = await claimInboundAttempt(resumeFields.fileId);
-      if (cancelled) throw new Error('cancelled');
-      if (!inboundAttempt) throw new ResumeRefusedError();
-    }
-
-    // Stage 26: the rest of a file that was cut off, a file this device already has, or
-    // a new file (client/resume.js).
-    const resumePlan = planInboundResume(resumeFields, {
-      partial: resumeFields ? (inboundPartials.get(resumeFields.fileId) || null) : null,
-      completed: resumeFields ? getCompletedFile(resumeFields.fileId) : null,
-    });
-    totalExpected = resumeFields && Number.isSafeInteger(resumeFields.total)
-      ? resumeFields.total
-      : expectedBytes;
-
-    if (resumePlan.action === 'refuse') {
-      if (resumePlan.dropPartial) {
-        await discardInboundPartial(inboundPartials.get(resumeFields.fileId), 'replaced');
-      }
-      throw new ResumeRefusedError();
-    }
-
-    if (resumePlan.action === 'already') {
-      // Completed here before the link dropped; the confirmation was lost with it. Take
-      // the bytes without keeping them and confirm again.
-      alreadyComplete = getCompletedFile(resumeFields.fileId);
-      row.destroy();
-      dropTransferLedgerEntry(ledgerEntry);
-      row = SILENT_ROW;
-      ledgerTransfer = null;
-      discard = true;
-      sinkMode = 'discard';
-      targetReady = true;
-      joinInboundRun(null, metaRun);
-    } else if (resumePlan.action === 'resume') {
-      const partial = takeInboundPartial(resumeFields.fileId);
-      row.destroy();
-      dropTransferLedgerEntry(ledgerEntry);
-      row = partial.row;
-      ledgerTransfer = partial.ledgerTransfer;
-      joinInboundRun(ledgerTransfer, metaRun, resumeFields.fileId);
-      row.setCancel(onInboundCancel, { label: 'Stop' });
-      sinkMode = partial.sinkMode;
-      discard = partial.discard;
-      writable = partial.writable;
-      memorySink = partial.memorySink;
-      createdTarget = partial.createdTarget;
-      outputName = partial.outputName;
-      outputRelativePath = partial.outputRelativePath;
-      if (partial.metaType) metaType = partial.metaType;
-      baseOffset = resumePlan.offset;
-      // The sender continues from the last point it knows was stored, which can be a
-      // little before what arrived here: everything after it is written again.
-      if (writable) await writable.seek(baseOffset);
-      if (memorySink) memorySink.truncate(baseOffset);
-      targetReady = true;
-      const pct = totalExpected > 0 ? Math.floor((baseOffset / totalExpected) * 100) : 0;
-      row.setStatus(`Continuing from ${pct}%`);
-      row.setOutcome('Continuing after the connection came back.', {});
-      updateTransferLedgerTransfer(ledgerTransfer, {
-        state: 'receiving',
-        detail: `Resumed at ${formatBytes(baseOffset)}`,
-      });
-      addActivity('transfer', `Inbound resume: ${outputRelativePath || outputName} from ${formatBytes(baseOffset)}`);
-      if (E2E_STATE) {
-        E2E_STATE.resumedInboundCount = (E2E_STATE.resumedInboundCount || 0) + 1;
-        E2E_STATE.lastResumeOffset = baseOffset;
-        E2E_STATE.recvBytes = 0;
-      }
-    } else {
-      joinInboundRun(ledgerTransfer, metaRun, resumeFields ? resumeFields.fileId : '');
-      outputName = saveName || DEFAULT_NAME;
-      outputRelativePath = saveRelativePath || outputName;
-
-      if (isText || offerKind) {
-        // Shown whatever this device chose for files: nothing is saved.
-        inlineParts = [];
-        inlineLimit = isText ? TEXT_MAX_BYTES : OFFER_MAX_BYTES;
-        inlineError = isText ? 'Message too long' : 'Offer unreadable';
-        sinkMode = isText ? 'text' : 'offer';
-        row.setStatus('Receiving');
-        updateTransferLedgerTransfer(ledgerTransfer, {
-          state: 'receiving',
-          detail: 'Receiving a message',
-        });
-      } else if (receiveDirHandle && typeof receiveDirHandle.getFileHandle === 'function') {
-        const target = await resolveReceiveWriteTargetExclusive(receiveDirHandle, id, {
-          relativePath: saveRelativePath,
-          fallbackName: saveName || DEFAULT_NAME,
-        });
-        createdTarget = target;
-        outputName = target.fileName;
-        outputRelativePath = target.savedRelativePath || target.fileName;
-        const fileHandle = target.fileHandle;
-        savedFileHandle = fileHandle;
-        writable = await fileHandle.createWritable();
-        row.setTitle(outputRelativePath);
-        row.setStatus('Receiving');
-        row.setOutcome(`Saving to ${buildReceiveDestinationPath(outputRelativePath)}`, { ok: true });
-        updateTransferLedgerTransfer(ledgerTransfer, {
-          title: outputRelativePath,
-          state: 'receiving',
-          detail: `Saving into ${buildReceiveDestinationPath(outputRelativePath)}`,
-        });
-        sinkMode = 'folder';
-      } else if (receiveSinkMode === 'download') {
-        // Download mode: collect in bounded memory, then hand the browser a file.
-        sinkMode = 'download';
-        if (Number.isFinite(expectedBytes) && expectedBytes > 0 && !downloadBudget.canHold(expectedBytes)) {
-          throw new DownloadBudgetExceededError(downloadBudget.limitBytes);
-        }
-        memorySink = new MemoryDownloadSink(downloadBudget);
-        row.setTitle(outputRelativePath || outputName);
-        row.setStatus('Receiving');
-        row.setOutcome(RECEIVE_DOWNLOAD_TEXT, {});
-        updateTransferLedgerTransfer(ledgerTransfer, {
-          title: outputRelativePath || outputName,
-          state: 'receiving',
-          detail: `Receiving ${outputRelativePath || outputName} for download`,
-        });
-      } else {
-        discard = true;
-        sinkMode = 'discard';
-        row.setTitle(outputRelativePath || outputName);
-        row.setStatus('Receiving · test mode');
-        row.setOutcome(RECEIVE_TEST_TEXT, { warn: true });
-        updateTransferLedgerTransfer(ledgerTransfer, {
-          title: outputRelativePath || outputName,
-          state: 'receiving',
-          detail: `Discarding ${outputRelativePath || outputName} after verification`,
-        });
-      }
-      targetReady = true;
-    }
-
-    const modeNote = sinkMode !== 'download' && discard ? ' · test mode' : '';
-
-    while (true) {
-      const { done, value } = next;
-      if (done) break;
-      if (cancelled) break;
-
-      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
-      let out = chunk;
-      if (aesKey) {
-        out = await decryptChunk(aesKey, session.transferId, chunkIndex, chunk);
-        chunkIndex++;
-      }
-
-      bytes += out.byteLength;
-      row.setBytes(baseOffset + bytes);
-      updateTransferLedgerTransfer(ledgerTransfer, {
-        bytes: baseOffset + bytes,
-        state: 'receiving',
-      });
-      if (E2E_STATE && !offerKind) E2E_STATE.recvBytes = bytes;
-      if (IS_E2E && E2E_STATE && !offerKind) E2E_STATE.recvTotalBytes += out.byteLength;
-
-      const now = performance.now();
-      if (now - lastSpeedTs >= 250) {
-        lastSpeedTs = now;
-        speedMeter.sample(now, bytes);
-        const bps = speedMeter.rate();
-        if (bps > 0) row.setSpeed(`${formatBytes(bps)}/s`);
-      }
-
-      if (inlineParts) {
-        if (bytes > inlineLimit) throw new Error(inlineError);
-        inlineParts.push(out);
-      } else if (memorySink) {
-        // Throws DownloadBudgetExceededError once the shared limit is hit.
-        memorySink.write(out);
-      } else if (!discard && writable) {
-        await writable.write(out);
-      }
-
-      if (totalExpected && totalExpected > 0) {
-        const pct = Math.min(100, Math.floor(((baseOffset + bytes) / totalExpected) * 100));
-        row.setProgress(pct);
-        if (pct !== lastPct) {
-          lastPct = pct;
-          row.setStatus(`Receiving · ${pct}%${modeNote}`);
-        }
-      }
-
-      if (IS_E2E && E2E_RECV_DELAY_MS > 0 && !alreadyComplete) {
-        // Test-only slow consumer simulation. With flow control negotiated the
-        // sender is paced to this rate; without it the bounded receive queue
-        // overflows and the transfer aborts by design.
-        // eslint-disable-next-line no-await-in-loop
-        await new Promise((r) => setTimeout(r, E2E_RECV_DELAY_MS));
-      }
-
-      consumedChunks++;
-      if (ackFlow && (consumedChunks % FLOW_ACK_EVERY_CHUNKS) === 0) {
-        sendFlowAck(session.transferId, consumedChunks);
-      }
-
-      // eslint-disable-next-line no-await-in-loop
-      next = await reader.read();
-    }
-
-    // The sender said how long the file is. Anything else is not the file: keep nothing.
-    if (!cancelled && expectedBytes !== null && bytes !== expectedBytes) {
-      throw new Error(`Incomplete transfer: received ${bytes} of ${expectedBytes} bytes`);
-    }
-
-    if (writable && !cancelled) {
-      await writable.close();
-      writable = null;
-      createdTarget = null;
-    }
-
-    if (cancelled) {
-      if (memorySink) {
-        memorySink.abort();
-        memorySink = null;
-      }
-      if (writable) {
-        try { await writable.abort(); } catch {}
-        writable = null;
-      }
-      await removeUnfinishedReceiveFile(createdTarget);
-      createdTarget = null;
-      row.setStatus('Stopped');
-      row.setProgress(-1);
-      row.setSpeed('');
-      row.setOutcome('Stopped before the file was complete. Nothing partial was kept.', { warn: true });
-      addActivity('warn', `Inbound cancelled: ${id.slice(0, 8)}`);
-      updateTransferLedgerTransfer(ledgerTransfer, {
-        bytes: baseOffset + bytes,
-        state: 'cancelled',
-        detail: `Cancelled ${(ledgerTransfer && ledgerTransfer.title) || id.slice(0, 8)}`,
-      });
-      return;
-    }
-
-    if (alreadyComplete) {
-      sendReceiptOnce({ status: 'ok', sink: alreadyComplete.sink, bytes }).catch(() => {});
-      addActivity('receipt', `Confirmed again a file that was already complete (${id.slice(0, 8)})`);
-      return;
-    }
-
-    if (offerKind) {
-      const offer = readOffer(new Uint8Array(await new Blob(inlineParts).arrayBuffer()));
-      inlineParts = null;
-      receiveOffer(offerId, offer, id, sendReceiptOnce);
-      return;
-    }
-
-    if (isText) {
-      const text = await new Blob(inlineParts).text();
-      inlineParts = null;
-      showReceivedMessage(row, text);
-      row.setProgress(100);
-      row.setSpeed('');
-      updateTransferLedgerTransfer(ledgerTransfer, {
-        bytes,
-        state: 'received-text',
-        sink: 'shown',
-        detail: 'Message shown',
-        outcome: 'Message shown',
-      });
-      addActivity('transfer', `Inbound message (${formatBytes(bytes)})`);
-      sessionFinishedTransfers += 1;
-      sendReceiptOnce({ status: 'ok', sink: 'shown', bytes }).catch(() => {});
-      if (E2E_STATE) E2E_STATE.receivedMessages = [...(E2E_STATE.receivedMessages || []), text];
-      return;
-    }
-
-    const finalLabel = outputRelativePath || outputName;
-    const receiptSink = sinkMode === 'download' ? 'download' : (discard ? 'discarded' : 'saved');
-    let outcomeText = discard
-      ? `discarded -> ${finalLabel}`
-      : `saved -> ${buildReceiveDestinationPath(finalLabel)}`;
-
-    if (sinkMode === 'download') {
-      const held = memorySink.finish(metaType);
-      memorySink = null;
-      const downloadName = sanitizeFileName(getTransferPathBasename(finalLabel) || finalLabel) || DEFAULT_NAME;
-      const offered = offerHeldDownload(row, held, downloadName);
-      if (!offered) throw new Error('Could not hand the file to the browser');
-      if (canPreview(metaType, bytes)) row.setThumbnail(offered.url);
-      outcomeText = `downloaded -> ${downloadName}`;
-      // Received in full; whether the browser has saved it is for the line below to say.
-      row.setStatus('Received');
-      row.setOutcome(
-        'The download has started. If your browser asked for permission or blocked it, press Save again. The file stays in this tab’s memory until you press Remove or leave the room.',
-        { ok: true }
-      );
-    } else {
-      row.setStatus(discard ? 'Checked · test mode' : 'Saved');
-      if (savedFileHandle && canPreview(metaType, bytes)) {
-        savedFileHandle.getFile().then((saved) => row.setThumbnail(saved)).catch(() => {});
-      }
-    }
-    updateTransferLedgerTransfer(ledgerTransfer, {
-      bytes: baseOffset + bytes,
-      state: sinkMode === 'download' ? 'received-download' : (discard ? 'received-discarded' : 'received-saved'),
-      sink: receiptSink,
-      detail: outcomeText,
-      outcome: outcomeText,
-    });
-    if (sinkMode !== 'download') {
-      row.setOutcome(
-        discard
-          ? 'Checked and not kept: this device receives in test mode.'
-          : `Saved to ${buildReceiveDestinationPath(finalLabel)}`,
-        { ok: !discard, warn: discard }
-      );
-    }
-    addActivity('transfer', `Inbound complete: ${finalLabel} (${formatBytes(baseOffset + bytes)}) [${outcomeText}]`);
-    if (totalExpected && totalExpected > 0) row.setProgress(100);
-    row.setSpeed('');
-    sessionFinishedTransfers += 1;
-    // A resumed copy of this file that arrives after a lost confirmation is confirmed
-    // again instead of being saved twice.
-    if (resumeFields) rememberCompletedFile(resumeFields.fileId, totalExpected, receiptSink);
-    // The receipt counts the bytes of this transfer: that is what the sender checks.
-    sendReceiptOnce({
-      status: 'ok',
-      sink: receiptSink,
-      bytes,
-    }).catch(() => {});
-    if (IS_E2E && E2E_STATE) E2E_STATE.recvDoneCount = (E2E_STATE.recvDoneCount || 0) + 1;
-    if (E2E_STATE) E2E_STATE.recvDone = true;
-    if (E2E_STATE) E2E_STATE.lastInboundOutcome = outcomeText;
-  } catch (err) {
-    if (offerKind) {
-      // Stage 33: an offer that cannot be read is refused whole, and leaves no row.
-      row.destroy();
-      dropTransferLedgerEntry(ledgerEntry);
-      try {
-        const p = reader.cancel();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-      } catch {}
-      if (!isLinkLossError(err)) {
-        signalAbortOnce();
-        if (E2E_STATE) E2E_STATE.offersRefused = (E2E_STATE.offersRefused || 0) + 1;
-      }
-      addActivity('warn', `Offer ${id.slice(0, 8)} not read (${err && err.message ? err.message : 'failed'})`);
-      return;
-    }
-    row.reveal();
-
-    const cutOffByLink = !cancelled && isLinkLossError(err)
-      && sessionEpoch === sessionEpochAtStart && !!activeRoomId;
-
-    // Stage 26: cut off before anything of this transfer was stored (or while re-reading a
-    // file this device already has). Nothing to keep and nothing to report: once the
-    // devices are connected again the sender starts it again.
-    if (cutOffByLink && (alreadyComplete || (!targetReady && !writable && !memorySink && !createdTarget))) {
-      if (!alreadyComplete) {
-        row.destroy();
-        dropTransferLedgerEntry(ledgerEntry);
-      }
-      addActivity('transfer', `Inbound ${id.slice(0, 8)} cut off before it started`);
-      return;
-    }
-
-    // Stage 26: cut off by the link, not stopped by anybody. Keep the file open in this
-    // tab so the sender can continue it once the connection is back.
-    if (cutOffByLink && targetReady && resumeFields) {
-      keepInboundPartial({
-        fileId: resumeFields.fileId,
-        totalBytes: totalExpected,
-        writtenBytes: baseOffset + bytes,
-        sinkMode,
-        discard,
-        writable,
-        memorySink,
-        createdTarget,
-        outputName,
-        outputRelativePath,
-        metaType,
-        row,
-        ledgerTransfer,
-        expiryTimer: null,
-        discarded: false,
-      });
-      writable = null;
-      memorySink = null;
-      createdTarget = null;
-      keptAsPartial = true;
-      return;
-    }
-
-    const overLimit = err instanceof DownloadBudgetExceededError;
-    const refused = err instanceof ResumeRefusedError;
-    const notAccepted = err instanceof NotAcceptedError;
-    if (memorySink) {
-      memorySink.abort();
-      memorySink = null;
-    }
-    row.setProgress(-1);
-    row.setSpeed('');
-    if (overLimit) {
-      const limitText = formatBytes(downloadBudget.limitBytes);
-      row.setStatus('Too large for download mode');
-      row.setOutcome(
-        `Download mode can hold ${limitText} at a time in this tab’s memory, and this file does not fit. Choose “Save to a folder” (Chrome or Edge on a computer), or remove finished downloads, then ask for the file again.`,
-        { warn: true }
-      );
-      showNotice({
-        tone: 'warn',
-        title: 'That file is too large for download mode',
-        text: `This browser can hold ${limitText} of incoming files in memory at a time. Switch to “Save to a folder” to receive larger files, then ask the other device to send it again.`,
-      });
-      // Tell the sender why. The receipt has to be queued before the abort
-      // below (frames are sent in order), or the sender would stop tracking
-      // this transfer before the explanation arrives.
-      try {
-        await sendReceiptOnce({ status: 'abort', reason: 'too_large' });
-      } catch {}
-    } else if (refused) {
-      row.setStatus('Could not continue');
-      row.setOutcome('The other device tried to continue a file this device does not have the first part of. Ask them to send it again.', { warn: true });
-      // Queued before the abort below, so the sender learns why.
-      try {
-        await sendReceiptOnce({ status: 'abort', reason: 'cannot_resume' });
-      } catch {}
-    } else if (notAccepted) {
-      row.setStatus('Refused · not accepted');
-      row.setOutcome(
-        askEachBatch
-          ? 'Not part of a batch you accepted, so it was not taken. Nothing was kept.'
-          : 'Not taken: choose where incoming files go in the Receive box first. Nothing was kept.',
-        { warn: true }
-      );
-      try {
-        await sendReceiptOnce({ status: 'abort', reason: 'not_accepted' });
-      } catch {}
-      // An older Ephera cannot offer its files first.
-      if (askEachBatch && !fileOfferId && !peerSupportsOffers() && !legacyRefusalNoticeShown) {
-        legacyRefusalNoticeShown = true;
-        showNotice({
-          tone: 'warn',
-          title: 'The other device runs an older Ephera',
-          text: 'It cannot show you its files before sending them, so they were not taken. Ask them to reload the page, or untick “Ask me before each batch of files” to take their files without being asked.',
-        });
-      }
-    } else {
-      row.setStatus(cancelled ? 'Stopped' : 'Failed');
-      row.setOutcome(
-        cancelled ? 'Stopped before the file was complete.' : 'The transfer failed before the file was complete.',
-        { warn: true }
-      );
-    }
-    try {
-      if (writable) await writable.abort();
-    } catch {}
-    writable = null;
-    await removeUnfinishedReceiveFile(createdTarget);
-    createdTarget = null;
-    try {
-      const p = reader.cancel();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
-    } catch {}
-    if (!cancelled) signalAbortOnce();
-    if (!cancelled && IS_E2E && E2E_STATE) E2E_STATE.recvAbortCount = (E2E_STATE.recvAbortCount || 0) + 1;
-    if (!cancelled && !refused && !notAccepted && E2E_STATE) E2E_STATE.error = err && err.message ? err.message : 'receive failed';
-    if (refused && E2E_STATE) E2E_STATE.resumeRefusedCount = (E2E_STATE.resumeRefusedCount || 0) + 1;
-    if (notAccepted && E2E_STATE) E2E_STATE.notAcceptedCount = (E2E_STATE.notAcceptedCount || 0) + 1;
-    if (E2E_STATE && !cancelled) E2E_STATE.lastInboundOutcome = 'inbound aborted';
-    const ledgerLabel = (ledgerTransfer && ledgerTransfer.title) || id.slice(0, 8);
-    updateTransferLedgerTransfer(ledgerTransfer, {
-      bytes: baseOffset + bytes,
-      state: cancelled ? 'cancelled' : 'aborted',
-      detail: cancelled ? `Cancelled ${ledgerLabel}` : `Aborted ${ledgerLabel}`,
-      outcome: err && err.message ? err.message : 'receive failed',
-    });
-    addActivity('warn', `Inbound ${cancelled ? 'cancelled' : 'aborted'}: ${id.slice(0, 8)} (${err && err.message ? err.message : 'receive failed'})`);
-  } finally {
-    // Whatever this attempt leaves behind is in place by now: a continuation may decide.
-    releaseInboundAttempt(inboundAttempt);
-    try { reader.releaseLock(); } catch {}
-    // A paused file keeps the Discard button keepInboundPartial() gave its row.
-    if (!keptAsPartial) row.setCancel(null);
-    liveTransferCount = Math.max(0, liveTransferCount - 1);
-    renderStateStrip();
-  }
-}
 
 /* ---------- Cleanup ---------- */
 
 function cleanup() {
   addActivity('conn', 'Session cleanup');
   sessionEpoch += 1;
-  linkEpoch += 1;
-  resetLinkBinding();
-  resetOutboundQueue();
   if (E2E_STATE) E2E_STATE.linkBound = false;
-  transportOpen = false;
-  stopRouteProbe();
-  showSecurityCode(null);
-  peerReady = false;
-  peerStateKnown = false;
-  peerCapabilities = null;
-  capabilitiesCompatible = false;
-  compatibilityReason = 'Protocol negotiation pending';
-  peerCryptoMode = 'none';
-  resetPassphraseVerification();
-  peerMeaning = null;
   localReady = false;
   isInitiator = false;
   activeRoomId = null;
   activeRoomJoinKey = null;
   resetRoomAuthority();
   clearSignalingReconnect();
-  if (E2E_STATE) E2E_STATE.signalingConnected = false;
-  if (E2E_STATE) E2E_STATE.transportOpen = false;
-  if (E2E_STATE) E2E_STATE.peerReady = false;
-  if (E2E_STATE) E2E_STATE.capabilitiesCompatible = false;
-  if (E2E_STATE) E2E_STATE.compatibilityReason = compatibilityReason;
-  if (E2E_STATE) E2E_STATE.peerProtocolVersion = null;
-  if (E2E_STATE) E2E_STATE.iceConnectionState = null;
-  lastIceState = null;
-  restartInFlight = false;
-  if (E2E_STATE) E2E_STATE.restartInFlight = false;
-  if (restartTimer) {
-    clearTimeout(restartTimer);
-    restartTimer = null;
+  if (E2E_STATE) {
+    E2E_STATE.signalingConnected = false;
+    E2E_STATE.transportOpen = false;
+    E2E_STATE.peerReady = false;
+    E2E_STATE.capabilitiesCompatible = false;
+    E2E_STATE.compatibilityReason = 'Protocol negotiation pending';
+    E2E_STATE.peerProtocolVersion = null;
+    E2E_STATE.iceConnectionState = null;
+    E2E_STATE.restartInFlight = false;
   }
   receiveDirHandle = null;
   receiveSinkMode = 'discard';
-  pendingIce = [];
-  peerHandshakeSeen = false;
   hostJoinCode = null;
   typedJoinCode = null;
   renderJoinCode();
   securityPromptShown = false;
   sessionFinishedTransfers = 0;
   liveTransferCount = 0;
-  clearConnectGuidance();
   releaseHeldDownloads();
-  clearOutboundTransfers();
-  clearResumeState();
-  clearOffers();
+  for (const l of links) l.destroy();
+  link = createPeerLink();
+  links = [link];
+  roomSeats = DEFAULT_ROOM_SEATS;
+  hostKey = null;
+  renderDevices();
+  // The next session is not linkable to this one by its marker.
+  localSessionToken = createFileId();
   resetOverallProgress();
-
-  // Cleanup structured layers first
-  if (sessionManager) {
-    // Channel death semantics: abort all active sessions immediately.
-    sessionManager.handleClose();
-    sessionManager.destroy();
-    sessionManager = null;
-  }
-
-  // Cleanup protocol layer (detaches transport)
-  if (receiver) {
-    receiver.destroy();
-    receiver = null;
-  }
-
-  // Cleanup active senders (may be multiple concurrent transfers)
-  if (activeSenders.size > 0) {
-    for (const s of activeSenders) {
-      try { s.destroy(); } catch {}
-    }
-    activeSenders.clear();
-  }
-
-  // Cleanup transport (closes DataChannel)
-  if (transport) {
-    transport.destroy();
-    transport = null;
-  }
 
   if (ws) {
     // Its handlers see that it is no longer the live socket and stand down; an attempt
@@ -9639,7 +10219,7 @@ async function handleSendDrop(event) {
 // device, whatever it chose for files. It does not wait for a free file slot.
 function getMessageGateState(text) {
   const bytes = _enc.encode(text).byteLength;
-  const gate = getSendGateState({ text: true });
+  const gate = getPageSendGate({ text: true });
   if (!gate.enabled) return { enabled: false, reason: gate.reason, bytes };
   if (!text.trim()) return { enabled: false, idle: true, reason: 'Type a message or paste a link', bytes };
   if (bytes > TEXT_MAX_BYTES) {
@@ -9666,27 +10246,27 @@ async function sendMessage() {
   }
   messageInputEl.value = '';
   renderMessageComposer();
+  const targets = sendTargets();
   const ledgerEntry = createTransferLedgerEntry({
     direction: 'out',
     source: 'text',
-    count: 1,
-    totalBytes: gate.bytes,
+    count: targets.length,
+    totalBytes: gate.bytes * targets.length,
     title: 'Message',
     detail: 'Sending a message',
   });
-  const ledgerTransfer = createTransferLedgerTransfer(ledgerEntry, {
-    title: 'Message',
-    totalBytes: gate.bytes,
-    state: 'queued',
-  });
   const file = new File([text], 'Message', { type: 'text/plain' });
   // A higher weight takes it past files already moving.
-  await startOutboundTransfer({ file }, {
+  await Promise.all(targets.map((l) => l.startOutboundTransfer({ file }, {
     weight: 8,
     passphrase: getLocalPassphrase(),
-    ledgerTransfer,
+    ledgerTransfer: createTransferLedgerTransfer(ledgerEntry, {
+      title: 'Message',
+      totalBytes: gate.bytes,
+      state: 'queued',
+    }),
     text,
-  });
+  })));
 }
 
 // The message is one web address and nothing else: offer to open it.
@@ -9727,7 +10307,7 @@ function showReceivedMessage(row, text) {
 // Pasted files (a screenshot, files copied in a file manager) are chosen as if dropped;
 // pasted text outside a text field goes into the message box.
 function handlePaste(event) {
-  if (!transportOpen || !event.clipboardData) return;
+  if (!anyLinkOpen() || !event.clipboardData) return;
   const target = event.target instanceof Element ? event.target : null;
   const inField = !!(target && target.closest('input, textarea, [contenteditable]'));
   const files = Array.from(event.clipboardData.files || []);
@@ -10092,7 +10672,7 @@ function enteredRoomAsGuest() {
   // E2E automation: signal "ready" without requiring a folder picker.
   if (IS_E2E && E2E_AUTO_READY) {
     localReady = true;
-    sendReadySignal();
+    for (const l of links) l.sendReadySignal();
     renderPeerState();
     syncReceiveDestinationUI();
   }
@@ -10169,6 +10749,9 @@ function announceLeaving() {
   } catch {}
 }
 
+if (addDeviceBtn) addDeviceBtn.onclick = addDevice;
+if (withdrawSeatBtn) withdrawSeatBtn.onclick = withdrawSeat;
+
 disconnectBtn.onclick = () => {
   clearNotice();
   announceLeaving();
@@ -10179,7 +10762,7 @@ sendFileBtn.onclick = sendSelectedFile;
 // Closing or reloading mid-transfer loses the transfer for good, so ask first.
 // The teardown itself runs on pagehide, i.e. only once the page really goes.
 window.addEventListener('beforeunload', (event) => {
-  if (!hasLiveTransfers() && outboundResumables.size === 0 && inboundPartials.size === 0) return;
+  if (!hasLiveTransfers() && !links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0)) return;
   event.preventDefault();
   // Legacy browsers need a return value to show their own generic prompt.
   event.returnValue = '';
@@ -10234,7 +10817,7 @@ if (generateRoomJoinKeyBtn && roomJoinKeyInput) {
 if (launchpadHostBtn) {
   launchpadHostBtn.onclick = () => {
     if (roomEntryInFlight) return;
-    if (createRoomBtn.disabled || activeRoomId || transportOpen || (ws && ws.readyState === WebSocket.OPEN)) {
+    if (createRoomBtn.disabled || activeRoomId || link.transportOpen || (ws && ws.readyState === WebSocket.OPEN)) {
       setStatus('Already connected. Disconnect first to host a new session.');
       return;
     }
@@ -10252,7 +10835,7 @@ if (launchpadHostBtn) {
 if (launchpadJoinBtn) {
   launchpadJoinBtn.onclick = () => {
     if (roomEntryInFlight) return;
-    if (joinRoomBtn.disabled || activeRoomId || transportOpen || (ws && ws.readyState === WebSocket.OPEN)) {
+    if (joinRoomBtn.disabled || activeRoomId || link.transportOpen || (ws && ws.readyState === WebSocket.OPEN)) {
       setStatus('Already connected. Disconnect first to join another session.');
       return;
     }
@@ -10504,7 +11087,7 @@ function generateEphemeralPassphrase() {
 }
 
 function onPassphraseChanged() {
-  resetPassphraseVerification();
+  for (const l of links) l.resetPassphraseVerification();
 
   // Update UI and send button gating.
   renderPeerState();
@@ -10512,15 +11095,17 @@ function onPassphraseChanged() {
   updateJoinLink();
   if (sharePassphraseBtn) sharePassphraseBtn.disabled = !getLocalPassphrase();
 
-  // Keep the peer informed of our crypto mode, ready or not.
-  if (localReady || transportOpen) {
-    try { sendReadySignal(); } catch {}
-  }
+  for (const l of links) {
+    // Keep the peer informed of our crypto mode, ready or not.
+    if (localReady || l.transportOpen) {
+      try { l.sendReadySignal(); } catch {}
+    }
 
-  // Prove the new passphrase once the person stops typing, then keep proving
-  // it until the peer answers with theirs.
-  if (transportOpen && getLocalCryptoMode() === 'passphrase') {
-    schedulePassphraseHandshakeAfterTyping();
+    // Prove the new passphrase once the person stops typing, then keep proving
+    // it until the peer answers with theirs.
+    if (l.transportOpen && getLocalCryptoMode() === 'passphrase') {
+      l.schedulePassphraseHandshakeAfterTyping();
+    }
   }
 }
 
@@ -10550,7 +11135,7 @@ if (iceRelayOnlyInput) {
       setIceState(`${formatIceState(servers)}${iceRelayOnly ? '; relay-only policy' : ''}`);
     }
     updateJoinLink();
-    if (ws || transport) setStatus('ICE policy updated (reconnect to apply)');
+    if (ws || link.transport) setStatus('ICE policy updated (reconnect to apply)');
   };
 }
 
@@ -10651,8 +11236,10 @@ async function chooseReceiveFolder() {
     receiveSinkMode = 'folder';
     localReady = true;
     syncReceiveDestinationUI();
-    sendReadySignal();
-    refreshInboundOfferChoices();
+    for (const l of links) {
+      l.sendReadySignal();
+      l.refreshInboundOfferChoices();
+    }
     // Locally we are "ready"; peer readiness is separate.
     setStatus('Ready to receive');
     return true;
@@ -10668,8 +11255,10 @@ function chooseReceiveDownload() {
   receiveSinkMode = 'download';
   localReady = true;
   syncReceiveDestinationUI();
-  sendReadySignal();
-  refreshInboundOfferChoices();
+  for (const l of links) {
+    l.sendReadySignal();
+    l.refreshInboundOfferChoices();
+  }
   setStatus('Ready to receive (download when finished)');
 }
 
@@ -10678,8 +11267,10 @@ function chooseReceiveDiscard() {
   receiveSinkMode = 'discard';
   localReady = true;
   syncReceiveDestinationUI();
-  sendReadySignal();
-  refreshInboundOfferChoices();
+  for (const l of links) {
+    l.sendReadySignal();
+    l.refreshInboundOfferChoices();
+  }
   setStatus('Ready to receive (discarding)');
 }
 
@@ -10776,13 +11367,13 @@ if (IS_E2E) {
 
   if (E2E_STATE) {
     // Expose a minimal API for automation only.
-    E2E_STATE.restartIce = () => triggerIceRestart('e2e');
+    E2E_STATE.restartIce = () => link.triggerIceRestart('e2e');
     E2E_STATE.refreshPreflight = () => {
       try { renderStateStrip(); } catch {}
     };
     E2E_STATE.getBufferedAmount = () => {
       try {
-        const ch = transport && transport.channel ? transport.channel : null;
+        const ch = link.transport && link.transport.channel ? link.transport.channel : null;
         const n = ch && typeof ch.bufferedAmount === 'number' ? ch.bufferedAmount : 0;
         return Number.isFinite(n) ? n : 0;
       } catch {
@@ -10795,7 +11386,7 @@ if (IS_E2E) {
     // Test-only: drop the peer-to-peer link the way a network failure does (both devices
     // see the data channel close), while the room and signaling stay up.
     E2E_STATE.dropLink = () => {
-      try { if (transport && transport.channel) transport.channel.close(); } catch {}
+      try { if (link.transport && link.transport.channel) link.transport.channel.close(); } catch {}
     };
     E2E_STATE.disconnect = () => {
       try { disconnectBtn.click(); } catch {}

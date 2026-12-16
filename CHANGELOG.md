@@ -2,6 +2,23 @@
 
 ## 2026-12-16
 
+### Several devices at once (Stage 34)
+
+- **Send to several devices.** Once one device is connected, Add a device opens the room to
+  one more: the invite and a new join code are for it, up to eight devices besides yours.
+  Cancel takes the seat back, and its code stops working.
+- **Choose where files go.** The devices are listed above Send, each with its kind and
+  browser, such as "Android phone · Chrome", and a tick box. Files and messages go to every
+  ticked device; each accepts or declines its own batch, each row says which device it is
+  for, and every device can send back.
+- **One security code per device**, and Remove to take a device out of the room. A device
+  that leaves gives its seat up, so an invite somebody else holds gets nobody in where it was.
+- **The devices you add connect only to yours.** The server passes connection messages only
+  between the device that made the room and each of the others, never between two of them.
+- **The host keeps its room.** When the device that made a room of several drops off the
+  server for a moment, the room waits for it and is its own again when it is back. In a room
+  of two the other device takes over, as before.
+
 ### Accept each batch, join codes, and a lost device noticed in seconds (Stage 33)
 
 - **Accept or decline each batch.** Before anything is sent, the receiving device sees the

@@ -237,6 +237,12 @@ function makeFuzzPayload(op, rng, token) {
       return { kind: 'json', data: { type: 'room-code' } };
     case 13:
       return { kind: 'json', data: { type: 'join-code', nameplate: pickInt(rng, 0, 1) ? String(pickInt(rng, 0, 999)).padStart(3, '0') : token } };
+    case 14:
+      return { kind: 'json', data: { type: 'room-seats', seats: pickInt(rng, 0, 1) ? pickInt(rng, -2, 12) : token } };
+    case 15:
+      return { kind: 'json', data: { type: 'remove-peer', peerId: pickInt(rng, 0, 1) ? token : pickInt(rng, 0, 9) } };
+    case 16:
+      return { kind: 'json', data: { type: 'signal', to: pickInt(rng, 0, 1) ? token : [token], payload: { fuzz: token } } };
     default:
       return { kind: 'json', data: { type: 'join-room', roomId: `x-${token}`, roomJoinKey: 'bad' } };
   }
@@ -292,7 +298,7 @@ async function testSeededMalformedTraffic(cfg) {
       const ws = sockets[c];
       for (let r = 0; r < cfg.roundsPerClient; r++) {
         if (ws.readyState !== WebSocket.OPEN) break;
-        const op = pickInt(rng, 0, 14);
+        const op = pickInt(rng, 0, 17);
         const token = `${c}-${r}-${pickInt(rng, 0, 1_000_000)}`;
         const payload = makeFuzzPayload(op, rng, token);
         try {

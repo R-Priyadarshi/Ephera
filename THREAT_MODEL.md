@@ -3,7 +3,7 @@
 **Document Type:** Security Analysis  
 **Scope:** Architecture-level reasoning  
 **First written:** 2025-12-24  
-**Revised:** 2026-11-27 (Stages 21-24: nonce domains, flow control, download mode, session recovery)
+**Revised:** 2026-11-27 (Stages 21-24: nonce domains, flow control, download mode, session recovery); 2026-12-16 (Stages 33-34: join codes, several devices)
 
 ---
 
@@ -304,6 +304,23 @@ passphrase, so a code is never used as one: the two devices check it with CPace
   check with probability 99,999 in 100,000, and spends that code; the host sees the mismatch
   and makes a new one.
 - The check digit only catches typing mistakes; it is public and adds no secrecy.
+
+### 2.7 Several devices (Stage 34)
+
+The device that made a room can add seats to it, one device at a time, up to eight guests. Each
+guest has its own connection to the host, checked on its own: its own passphrase proof or join
+code, its own security code, its own transfers and offers. Guests never connect to each other,
+and the server tells only the host about a guest arriving or leaving.
+
+| Attack | Outcome |
+|--------|---------|
+| Take a seat with an invite link that leaked | The same as with one guest: only while a seat is free. A room holds two devices until its host adds a seat, and a seat goes again when its device is gone for good or the host takes it back |
+| Join with the right code's room number and a wrong code | That device is disconnected on both screens and its seat goes. The other devices stay connected and are never sent to it |
+| Guess codes while a host adds devices | Each seat that waits has its own code, which works once; twelve room numbers a minute per address, as before |
+| A guest signals another guest | Not delivered: the server passes signals only between the host and one guest |
+| Pose as another guest | Each connection is its own DTLS session with its own security code. A device's name in the list is what it says about itself (its kind and browser), so two can look alike: they are numbered, and the codes tell them apart |
+| Stay in the room after being removed | The server takes it out and its seat with it; it can only come back through a seat the host adds |
+| Take the room over while its host reconnects | A room made with a host key keeps a seat for its host and passes to nobody; only that key makes a device its owner again |
 
 ---
 

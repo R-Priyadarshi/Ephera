@@ -1458,17 +1458,29 @@ function inbox(ws) {
     raw.push(String(data));
     let msg;
     try { msg = JSON.parse(String(data)); } catch { return; }
-    const i = waiters.findIndex((w) => w.type === msg.type);
+    const i = waiters.findIndex((w) => w.types.includes(msg.type));
     if (i >= 0) waiters.splice(i, 1)[0].resolve(msg);
     else queue.push(msg);
   });
+  // The first message of any of these types; a wait that times out stops waiting, so it
+  // cannot take a message meant for a later one.
+  function takeAny(types, ms = 2000) {
+    const i = queue.findIndex((m) => types.includes(m.type));
+    if (i >= 0) return Promise.resolve(queue.splice(i, 1)[0]);
+    const waiter = { types, resolve: null };
+    const arrived = new Promise((resolve) => {
+      waiter.resolve = resolve;
+      waiters.push(waiter);
+    });
+    return withTimeout(arrived, ms, `waiting for ${types.join(' or ')}`).finally(() => {
+      const k = waiters.indexOf(waiter);
+      if (k >= 0) waiters.splice(k, 1);
+    });
+  }
   return {
     raw,
-    take(type, ms = 2000) {
-      const i = queue.findIndex((m) => m.type === type);
-      if (i >= 0) return Promise.resolve(queue.splice(i, 1)[0]);
-      return withTimeout(new Promise((resolve) => waiters.push({ type, resolve })), ms, `waiting for ${type}`);
-    },
+    take: (type, ms = 2000) => takeAny([type], ms),
+    takeAny,
   };
 }
 
@@ -1723,6 +1735,205 @@ function testNameplatesGrowWhenCrowded() {
   store.destroyAll();
 }
 
+// Stage 34: a room its owner opens takes more guests. Each guest deals with the owner only.
+const HOST_KEY = 'host-key-0123456789abcdef';
+
+async function enter(url, msg, label) {
+  const ws = await openClient(url);
+  const box = inbox(ws);
+  ws.send(JSON.stringify(msg));
+  const reply = await box.takeAny(['room-joined', 'room-created', 'error'], 1000);
+  return { ws, box, reply, label, send: (m) => ws.send(JSON.stringify(m)) };
+}
+
+async function nothingArrives(box, type, ms = 150) {
+  await assert.rejects(box.take(type, ms), /waiting for/);
+}
+
+async function testOwnerAddsSeats() {
+  await withServer({ joinDenyDelayMs: 0, maxSeatsPerRoom: 4 }, async ({ url }) => {
+    const a = await enter(url, { type: 'create-room', roomId: 'seat-room', hostKey: HOST_KEY }, 'host');
+    assert.strictEqual(a.reply.type, 'room-created');
+    const key = a.reply.roomJoinKey;
+    const join = () => ({ type: 'join-room', roomId: 'seat-room', roomJoinKey: key });
+    const seats = async (n) => {
+      a.send({ type: 'room-seats', seats: n });
+      return (await a.box.take('room-seats')).seats;
+    };
+
+    const b = await enter(url, join(), 'b');
+    assert.strictEqual(b.reply.type, 'room-joined');
+    assert.strictEqual((await a.box.take('peer-joined')).peerId, b.reply.peerId);
+    // Two devices, as always, until the owner adds a seat.
+    assert.strictEqual((await enter(url, join(), 'c refused')).reply.message, 'Join unavailable');
+    b.send({ type: 'room-seats', seats: 3 });
+    assert.strictEqual((await b.box.take('error')).message, 'Owner privileges required');
+    a.send({ type: 'room-seats', seats: 'many' });
+    assert.strictEqual((await a.box.take('error')).message, 'Invalid seats');
+    assert.strictEqual(await seats(1), 2);
+    assert.strictEqual(await seats(99), 4);
+
+    // A code works next to the invite, and an entry by invite leaves it for the next device.
+    a.send({ type: 'room-code' });
+    const code = await a.box.take('room-code');
+    const c = await enter(url, join(), 'c');
+    assert.strictEqual(c.reply.type, 'room-joined');
+    const d = await enter(url, { type: 'join-code', nameplate: code.nameplate }, 'd by code');
+    assert.strictEqual(d.reply.type, 'room-joined');
+    assert.strictEqual((await a.box.take('peer-joined')).peerId, c.reply.peerId);
+    const byCode = await a.box.take('peer-joined');
+    assert.strictEqual(byCode.peerId, d.reply.peerId);
+    assert.strictEqual(byCode.code, true);
+    // Full at four: nobody else, and no new code.
+    assert.strictEqual((await enter(url, join(), 'e refused')).reply.message, 'Join unavailable');
+    a.send({ type: 'room-code' });
+    assert.strictEqual((await a.box.take('error')).message, 'Room not waiting');
+    // Seats cannot go below the devices in the room.
+    assert.strictEqual(await seats(2), 4);
+    // Guests hear nothing of each other.
+    await nothingArrives(b.box, 'peer-joined');
+
+    // The owner reaches one guest by name; a guest reaches the owner only.
+    a.send({ type: 'signal', to: c.reply.peerId, payload: { n: 1 } });
+    const toC = await c.box.take('signal');
+    assert.strictEqual(toC.from, a.reply.peerId);
+    assert.deepStrictEqual(toC.payload, { n: 1 });
+    c.send({ type: 'signal', payload: { n: 2 } });
+    const fromC = await a.box.take('signal');
+    assert.strictEqual(fromC.from, c.reply.peerId);
+    assert.deepStrictEqual(fromC.payload, { n: 2 });
+    c.send({ type: 'signal', to: b.reply.peerId, payload: { n: 3 } });
+    c.send({ type: 'signal', to: a.reply.peerId, payload: { n: 4 } });
+    assert.deepStrictEqual((await a.box.take('signal')).payload, { n: 4 });
+    await nothingArrives(b.box, 'signal');
+    await nothingArrives(d.box, 'signal');
+    c.send({ type: 'signal', to: 7, payload: {} });
+    assert.strictEqual((await c.box.take('error')).message, 'Invalid signal target');
+
+    // A guest leaving is news to the owner only, and its seat waits for it.
+    d.ws.close();
+    assert.strictEqual((await a.box.take('peer-left')).peerId, d.reply.peerId);
+    await nothingArrives(b.box, 'peer-left');
+    a.send({ type: 'room-code' });
+    const spare = await a.box.take('room-code');
+    // The seat of one gone for good goes too, and the code with it once the room is full.
+    a.send({ type: 'remove-peer', peerId: d.reply.peerId });
+    assert.strictEqual((await a.box.take('room-seats')).seats, 3);
+
+    // The owner sends a guest out: it is told, the owner hears it left, and its seat is gone.
+    a.send({ type: 'remove-peer', peerId: a.reply.peerId });
+    assert.strictEqual((await a.box.take('error')).message, 'Invalid peer');
+    b.send({ type: 'remove-peer', peerId: c.reply.peerId });
+    assert.strictEqual((await b.box.take('error')).message, 'Owner privileges required');
+    a.send({ type: 'remove-peer', peerId: c.reply.peerId });
+    assert.deepStrictEqual(await c.box.take('room-removed'), { type: 'room-removed', roomId: 'seat-room' });
+    assert.strictEqual((await a.box.take('peer-left')).peerId, c.reply.peerId);
+    assert.strictEqual((await a.box.take('room-seats')).seats, 2);
+    c.send({ type: 'signal', payload: { n: 5 } });
+    assert.strictEqual((await c.box.take('error')).message, 'Not in a room');
+    assert.strictEqual((await enter(url, join(), 'removed comes back')).reply.message, 'Join unavailable');
+
+    // A seat free again does not bring back the code that went with the removal.
+    assert.strictEqual(await seats(3), 3);
+    assert.strictEqual((await enter(url, { type: 'join-code', nameplate: spare.nameplate }, 'code of a removed seat')).reply.message, 'Join unavailable');
+    // That seat taken back: its code stops working, even once a seat comes free.
+    a.send({ type: 'room-code' });
+    const again = await a.box.take('room-code');
+    assert.strictEqual(await seats(2), 2);
+    assert.strictEqual((await enter(url, join(), 'withdrawn invite')).reply.message, 'Join unavailable');
+    b.ws.close();
+    assert.strictEqual((await a.box.take('peer-left')).peerId, b.reply.peerId);
+    assert.strictEqual((await enter(url, { type: 'join-code', nameplate: again.nameplate }, 'withdrawn code')).reply.message, 'Join unavailable');
+
+    await closeAll([a.ws, c.ws]);
+  });
+}
+
+async function testHostKeepsItsRoom() {
+  await withServer({ joinDenyDelayMs: 0 }, async ({ url }) => {
+    const a = await enter(url, { type: 'create-room', roomId: 'host-room', hostKey: HOST_KEY }, 'host');
+    const key = a.reply.roomJoinKey;
+    const join = (extra) => ({ type: 'join-room', roomId: 'host-room', roomJoinKey: key, ...extra });
+    a.send({ type: 'room-seats', seats: 3 });
+    await a.box.take('room-seats');
+    const sid = crypto.randomBytes(16).toString('hex');
+    const b = await enter(url, join({ sid }), 'guest');
+    await a.box.take('peer-joined');
+    const c = await enter(url, join(), 'second guest');
+    await a.box.take('peer-joined');
+
+    // The host drops out: the guests are told, and neither becomes the owner.
+    a.ws.close();
+    assert.strictEqual((await b.box.take('peer-left')).peerId, a.reply.peerId);
+    assert.strictEqual((await c.box.take('peer-left')).peerId, a.reply.peerId);
+    await nothingArrives(b.box, 'room-owner-changed');
+    b.send({ type: 'room-seats', seats: 4 });
+    assert.strictEqual((await b.box.take('error')).message, 'Owner privileges required');
+    // Its seat is kept: no other guest gets in, with or without a wrong host key.
+    assert.strictEqual((await enter(url, join(), 'stranger')).reply.message, 'Join unavailable');
+    assert.strictEqual((await enter(url, join({ hostKey: 'wrong-key-0123456789abcd' }), 'wrong key')).reply.message, 'Join unavailable');
+
+    // Back with its key, it is the owner again, and the guests' signals reach it.
+    const a2 = await enter(url, join({ hostKey: HOST_KEY }), 'host back');
+    assert.strictEqual(a2.reply.type, 'room-joined');
+    assert.strictEqual(a2.reply.role, 'owner');
+    assert.strictEqual(a2.reply.roomOwnerPeerId, a2.reply.peerId);
+    for (const g of [b, c]) {
+      assert.strictEqual((await g.box.take('peer-joined')).peerId, a2.reply.peerId);
+      assert.strictEqual((await g.box.take('room-owner-changed')).roomOwnerPeerId, a2.reply.peerId);
+    }
+    // It hears of the guests that are there, which may have come back while it was away.
+    const present = new Map();
+    for (let i = 0; i < 2; i += 1) {
+      const m = await a2.box.take('peer-joined');
+      present.set(m.peerId, m.sid);
+    }
+    assert.deepStrictEqual([...present.keys()].sort(), [b.reply.peerId, c.reply.peerId].sort());
+    assert.strictEqual(present.get(b.reply.peerId), sid);
+    assert.strictEqual(present.get(c.reply.peerId), undefined);
+    b.send({ type: 'signal', payload: { back: true } });
+    assert.strictEqual((await a2.box.take('signal')).from, b.reply.peerId);
+    // Its key does not make a second owner while it is there.
+    assert.strictEqual((await enter(url, join({ hostKey: HOST_KEY }), 'second host')).reply.message, 'Join unavailable');
+
+    const bad = await enter(url, { type: 'create-room', roomId: 'bad-host-key', hostKey: 'short' }, 'bad key');
+    assert.strictEqual(bad.reply.message, 'Invalid hostKey');
+    await closeAll([a2.ws, b.ws, c.ws, bad.ws]);
+  });
+}
+
+// A room of two with a host key behaves as before: when its host drops out, the guest
+// becomes the owner, and the host comes back as a guest.
+async function testRoomOfTwoPassesToTheGuest() {
+  await withServer({ joinDenyDelayMs: 0 }, async ({ url }) => {
+    const a = await enter(url, { type: 'create-room', roomId: 'two-room', hostKey: HOST_KEY }, 'host');
+    const join = (extra) => ({ type: 'join-room', roomId: 'two-room', roomJoinKey: a.reply.roomJoinKey, ...extra });
+    const b = await enter(url, join(), 'guest');
+    await a.box.take('peer-joined');
+    a.ws.close();
+    assert.strictEqual((await b.box.take('room-owner-changed')).roomOwnerPeerId, b.reply.peerId);
+    const a2 = await enter(url, join({ hostKey: HOST_KEY }), 'host back');
+    assert.strictEqual(a2.reply.role, 'peer');
+    assert.strictEqual(a2.reply.roomOwnerPeerId, b.reply.peerId);
+    await closeAll([a2.ws, b.ws]);
+  });
+}
+
+async function testSessionMarkerReachesTheOwner() {
+  await withServer({ joinDenyDelayMs: 0 }, async ({ url }) => {
+    const sid = crypto.randomBytes(16).toString('hex');
+    const a = await enter(url, { type: 'create-room', roomId: 'marker-room', hostKey: HOST_KEY }, 'host');
+    a.send({ type: 'room-seats', seats: 3 });
+    await a.box.take('room-seats');
+    const join = (extra) => ({ type: 'join-room', roomId: 'marker-room', roomJoinKey: a.reply.roomJoinKey, ...extra });
+    const b = await enter(url, join({ sid }), 'with marker');
+    assert.strictEqual((await a.box.take('peer-joined')).sid, sid);
+    const c = await enter(url, join({ sid: 'NOT-A-MARKER' }), 'bad marker');
+    assert.strictEqual((await a.box.take('peer-joined')).sid, undefined);
+    await closeAll([a.ws, b.ws, c.ws]);
+  });
+}
+
 async function runSignalingTestSuite() {
   // Keep output terse; failures will throw.
   await testRelaySignal();
@@ -1770,6 +1981,10 @@ async function runSignalingTestSuite() {
   await testJoinCodeEndsWithItsRoom();
   await testJoinCodeCostsMore();
   testNameplatesGrowWhenCrowded();
+  await testOwnerAddsSeats();
+  await testHostKeepsItsRoom();
+  await testRoomOfTwoPassesToTheGuest();
+  await testSessionMarkerReachesTheOwner();
 }
 
 module.exports = {

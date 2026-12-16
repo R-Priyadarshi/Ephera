@@ -15,7 +15,7 @@
 
 const net = require('net');
 const { WebSocketServer } = require('ws');
-const { randomBytes } = require('crypto');
+const { randomBytes, timingSafeEqual } = require('crypto');
 const { createRoomStore } = require('./rooms');
 const { createNearby } = require('./nearby');
 
@@ -28,6 +28,8 @@ const IP_RATE_SWEEP_INTERVAL_MS = 30 * 1000;
 const MAX_TRUSTED_PROXY_HOPS = 8;
 
 const DEFAULT_MAX_PEERS_PER_ROOM = 2;
+// Stage 34: the most devices a room holds once its owner adds seats: the owner and eight.
+const DEFAULT_MAX_SEATS_PER_ROOM = 9;
 const DEFAULT_MAX_PAYLOAD_BYTES = 256 * 1024; // signaling-only; must still allow SDP + ICE
 const DEFAULT_PING_INTERVAL_MS = 30 * 1000;
 const DEFAULT_MAX_CONNECTIONS = 2048;
@@ -89,6 +91,17 @@ function sanitizeRoomJoinKey(value) {
 // The room number at the start of a join code (Stage 33).
 function sanitizeNameplate(value) {
   return typeof value === 'string' && /^[0-9]{3,8}$/.test(value) ? value : null;
+}
+
+// A page's marker for its session (Stage 34): passed on to the room's owner, so a device
+// that comes back is known as the one that left. It is no secret and proves nothing.
+function sanitizeSessionMarker(value) {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) ? value : null;
+}
+
+function sameSecret(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  return timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
 
 function generateRoomJoinKey() {
@@ -318,6 +331,9 @@ function createSignalingServer(options = {}) {
   const maxPeersPerRoom = Number.isFinite(options.maxPeersPerRoom)
     ? Math.max(1, Math.floor(options.maxPeersPerRoom))
     : DEFAULT_MAX_PEERS_PER_ROOM;
+  const maxSeatsPerRoom = Number.isFinite(options.maxSeatsPerRoom)
+    ? Math.max(maxPeersPerRoom, Math.floor(options.maxSeatsPerRoom))
+    : Math.max(maxPeersPerRoom, DEFAULT_MAX_SEATS_PER_ROOM);
 
   const maxPayloadBytes = Number.isFinite(options.maxPayloadBytes)
     ? Math.max(1024, Math.floor(options.maxPayloadBytes))
@@ -477,8 +493,7 @@ function createSignalingServer(options = {}) {
     }
 
     const leavingPeerId = room.peerIds.get(socket) || null;
-    const peers = rooms.getPeers(roomId, socket);
-    for (const peer of peers) {
+    for (const peer of roomAudience(room, socket)) {
       safeSend(peer, { type: 'peer-left', roomId, peerId: leavingPeerId });
     }
 
@@ -683,11 +698,46 @@ function createSignalingServer(options = {}) {
     return room;
   }
 
+  function ownerSocket(room) {
+    if (!room.ownerPeerId) return null;
+    for (const [peer, peerId] of room.peerIds) {
+      if (peerId === room.ownerPeerId) return peer;
+    }
+    return null;
+  }
+
+  // Who hears about a device arriving or leaving (Stage 34): about the owner, everyone; about
+  // a guest, only the owner. Guests never deal with each other.
+  function roomAudience(room, socket) {
+    const peers = rooms.getPeers(room.id, socket);
+    if (room.ownerPeerId && room.peerIds.get(socket) === room.ownerPeerId) return peers;
+    const owner = ownerSocket(room);
+    return owner && owner !== socket && peers.includes(owner) ? [owner] : [];
+  }
+
+  function roomCapacity(room) {
+    return room.seats || maxPeersPerRoom;
+  }
+
+  // Whether one more guest fits. A room with a host key keeps a seat for its host while it
+  // is away, so a guest cannot take the room over by joining while the host reconnects.
+  function guestSeatFree(room, socket) {
+    if (room.peers.has(socket)) return true;
+    const reserved = room.hostKey && !ownerSocket(room) ? 1 : 0;
+    return room.peers.size + reserved < roomCapacity(room);
+  }
+
   // Seats a socket in a room it may enter, and tells the device already there. viaCode
-  // says it came with a join code, which that device then has to check.
-  function admitToRoom(socket, state, room, viaCode) {
+  // says it came with a join code, which that device then has to check. asHost: the device
+  // that made the room, back with its host key.
+  function admitToRoom(socket, state, room, viaCode, { sid = null, asHost = false } = {}) {
     rooms.joinRoom(room.id, socket, state.peerId);
     state.currentRoomId = room.id;
+    state.sid = sid;
+    if (asHost) room.ownerPeerId = state.peerId;
+    // Whoever enters uses up a seat; a room with none left has no use for its number. A
+    // number used for entry was released when it was claimed.
+    if (!guestSeatFree(room, null)) rooms.releaseRoomNameplate(room.id);
 
     safeSend(socket, {
       type: 'room-joined',
@@ -706,7 +756,22 @@ function createSignalingServer(options = {}) {
       roomOwnerPeerId: room.ownerPeerId || null,
     };
     if (viaCode) notice.code = true;
-    for (const peer of rooms.getPeers(room.id, socket)) safeSend(peer, notice);
+    if (sid) notice.sid = sid;
+    for (const peer of roomAudience(room, socket)) safeSend(peer, notice);
+    if (asHost) {
+      for (const peer of rooms.getPeers(room.id, socket)) {
+        safeSend(peer, { type: 'room-owner-changed', roomId: room.id, roomOwnerPeerId: room.ownerPeerId });
+        // Guests that came back while the host was away are new to it.
+        const peerState = socketStates.get(peer);
+        safeSend(socket, {
+          type: 'peer-joined',
+          roomId: room.id,
+          peerId: room.peerIds.get(peer) || null,
+          roomOwnerPeerId: room.ownerPeerId,
+          ...(peerState && peerState.sid ? { sid: peerState.sid } : null),
+        });
+      }
+    }
   }
 
   // Sockets that passed the admission checks below and have not closed yet. Refused and
@@ -790,6 +855,8 @@ function createSignalingServer(options = {}) {
     const state = {
       peerId: generatePeerId(),
       currentRoomId: null,
+      // The session marker a page entered its room with (Stage 34).
+      sid: null,
       rateWindowStartedAt: Date.now(),
       rateCount: 0,
       kicked: false,
@@ -910,9 +977,19 @@ function createSignalingServer(options = {}) {
             roomJoinKey = generateRoomJoinKey();
           }
 
+          let hostKey = null;
+          if (message.hostKey !== undefined) {
+            hostKey = sanitizeRoomJoinKey(message.hostKey);
+            if (!hostKey) {
+              safeSend(socket, { type: 'error', message: 'Invalid hostKey' });
+              return;
+            }
+          }
+
           const room = rooms.createRoom(roomId, {
             joinKey: roomJoinKey,
             ownerPeerId: state.peerId,
+            hostKey,
           });
           rooms.joinRoom(roomId, socket, state.peerId);
           state.currentRoomId = roomId;
@@ -963,12 +1040,14 @@ function createSignalingServer(options = {}) {
             return;
           }
 
-          if (!room.peers.has(socket) && room.peers.size >= maxPeersPerRoom) {
+          // The device that made the room, back after a drop, is its owner again.
+          const asHost = !!(room.hostKey && !ownerSocket(room) && sameSecret(message.hostKey, room.hostKey));
+          if (!asHost && !guestSeatFree(room, socket)) {
             sendJoinUnavailable(socket);
             return;
           }
 
-          admitToRoom(socket, state, room, false);
+          admitToRoom(socket, state, room, false, { sid: sanitizeSessionMarker(message.sid), asHost });
           break;
         }
 
@@ -978,7 +1057,7 @@ function createSignalingServer(options = {}) {
           const room = ownedRoom(socket, state, clientIp);
           if (!room) return;
 
-          if (room.peers.size > 1) {
+          if (!guestSeatFree(room, null)) {
             safeSend(socket, { type: 'error', message: 'Room not waiting' });
             return;
           }
@@ -1013,12 +1092,53 @@ function createSignalingServer(options = {}) {
           }
 
           const room = rooms.claimNameplate(nameplate);
-          if (!room || room.peers.size >= maxPeersPerRoom) {
+          if (!room || !guestSeatFree(room, socket)) {
             sendJoinUnavailable(socket);
             return;
           }
 
-          admitToRoom(socket, state, room, true);
+          admitToRoom(socket, state, room, true, { sid: sanitizeSessionMarker(message.sid) });
+          break;
+        }
+
+        // Stage 34: the owner says how many devices the room holds, itself included: one
+        // more to add a device, one less to take that back. Never fewer than are in it or
+        // than a room holds anyway. A seat a device dropped out of stays its seat, so a
+        // leaked invite gets in no more than it would have before.
+        case 'room-seats': {
+          const room = ownedRoom(socket, state, clientIp);
+          if (!room) return;
+
+          const seats = message.seats;
+          if (!Number.isInteger(seats)) {
+            safeSend(socket, { type: 'error', message: 'Invalid seats' });
+            return;
+          }
+          room.seats = Math.min(maxSeatsPerRoom, Math.max(maxPeersPerRoom, room.peers.size, seats));
+          if (!guestSeatFree(room, null)) rooms.releaseRoomNameplate(room.id);
+          safeSend(socket, { type: 'room-seats', roomId: room.id, seats: room.seats });
+          break;
+        }
+
+        // Stage 34: a guest's seat goes, and the guest with it if it is still in the room: the
+        // owner sent it out, or it is gone for good. Done here in one step, so a device on its
+        // way out cannot keep its seat for somebody else.
+        case 'remove-peer': {
+          const room = ownedRoom(socket, state, clientIp);
+          if (!room) return;
+
+          if (typeof message.peerId !== 'string' || message.peerId === state.peerId) {
+            safeSend(socket, { type: 'error', message: 'Invalid peer' });
+            return;
+          }
+          for (const [peer, peerId] of room.peerIds) {
+            if (peerId !== message.peerId) continue;
+            detachFromRoom(peer, socketStates.get(peer));
+            safeSend(peer, { type: 'room-removed', roomId: room.id });
+          }
+          room.seats = Math.max(maxPeersPerRoom, room.peers.size, roomCapacity(room) - 1);
+          if (!guestSeatFree(room, null)) rooms.releaseRoomNameplate(room.id);
+          safeSend(socket, { type: 'room-seats', roomId: room.id, seats: room.seats });
           break;
         }
 
@@ -1094,11 +1214,31 @@ function createSignalingServer(options = {}) {
             return;
           }
 
-          const peers = rooms.getPeers(state.currentRoomId, socket);
-          for (const peer of peers) {
+          // Stage 34: a signal goes between the owner and one guest, never between guests. The
+          // owner names the guest; a guest's goes to the owner. Without a name, as from an
+          // older page, the owner's goes to everyone.
+          const fromOwner = !!(room.ownerPeerId && room.ownerPeerId === state.peerId);
+          let targets = [];
+          if (message.to !== undefined) {
+            if (typeof message.to !== 'string') {
+              safeSend(socket, { type: 'error', message: 'Invalid signal target' });
+              return;
+            }
+            for (const [peer, peerId] of room.peerIds) {
+              if (peerId === message.to && peer !== socket && (fromOwner || peerId === room.ownerPeerId)) targets.push(peer);
+            }
+          } else if (fromOwner) {
+            targets = rooms.getPeers(state.currentRoomId, socket);
+          } else {
+            const owner = ownerSocket(room);
+            if (owner && owner !== socket) targets = [owner];
+          }
+          for (const peer of targets) {
+            if (peer.readyState !== 1) continue;
             safeSend(peer, {
               type: 'signal',
               roomId: state.currentRoomId,
+              from: state.peerId,
               payload, // opaque relay only
             });
           }
@@ -1213,6 +1353,7 @@ function createSignalingServer(options = {}) {
 
 module.exports = {
   DEFAULT_MAX_PEERS_PER_ROOM,
+  DEFAULT_MAX_SEATS_PER_ROOM,
   DEFAULT_MAX_PAYLOAD_BYTES,
   DEFAULT_PING_INTERVAL_MS,
   DEFAULT_MAX_CONNECTIONS,

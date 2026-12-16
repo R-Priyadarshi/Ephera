@@ -325,5 +325,17 @@
   - A verified device answers a passphrase proof from a device still proving itself
   - A page looks for devices nearby only once it has started, so a page opened from an
     invite link is never listed
+- Several Devices (Stage 34):
+  - A room holds two devices until its owner adds a seat, at most nine with the owner; a seat
+    goes when its device is gone for good, is removed, or the owner takes it back
+  - Signals pass only between the owner and one guest; a guest hears of no other guest
+  - Every guest has its own connection, checked on its own (passphrase proof or join code),
+    with its own security code, transfers and offers; a batch goes only to ticked devices that
+    pass their own checks, and the Send gate names the device that blocks it
+  - One device leaving, failing its code or being removed ends only its own connection; the
+    session ends with the last one, as with a single guest
+  - A room made with a host key passes to no guest while its owner reconnects; only that key
+    makes a device its owner again
+  - A device's name is its kind and browser from the user agent, and nothing else
 
 If a behavior is not listed here, it is forbidden.

@@ -6222,7 +6222,8 @@ async function run() {
         if (await host.evaluate(() => window.__epheraE2E.joinCode) !== '') throw new Error('The used code is still shown');
 
         const asked = await guest.evaluate(() => window.__wsSent.map((m) => JSON.parse(m)).filter((m) => m.type === 'join-code'));
-        if (JSON.stringify(asked) !== JSON.stringify([{ type: 'join-code', nameplate: code.slice(0, 3) }])) throw new Error(`Join requests: ${JSON.stringify(asked)}`);
+        if (asked.length !== 1 || JSON.stringify(Object.keys(asked[0]).sort()) !== '["nameplate","sid","type"]'
+          || asked[0].nameplate !== code.slice(0, 3) || !/^[0-9a-f]{32}$/.test(asked[0].sid)) throw new Error(`Join requests: ${JSON.stringify(asked)}`);
         // Connection descriptions are full of numbers of their own; nothing else may hold the digits.
         for (const [name, page] of [['host', host], ['guest', guest]]) {
           const leaked = await page.evaluate((secret) => window.__wsSent
@@ -6284,6 +6285,151 @@ async function run() {
         try { await hostCtx.close(); } catch {}
         try { await guestCtx.close(); } catch {}
         try { await lateCtx.close(); } catch {}
+      }
+    }
+
+    // Stage 34: several devices at once. The host adds one seat at a time, and a device takes
+    // it with the invite or with a code. Files go to the ticked devices, each device answers
+    // its own offer, a guest sends back, and a device leaving or being removed leaves the
+    // others alone.
+    function devicesOf(page) {
+      return page.evaluate(() => window.__epheraE2E.devices || []);
+    }
+
+    async function waitDevices(page, verified, what, timeout = 25_000) {
+      try {
+        await page.waitForFunction((n) => (window.__epheraE2E.devices || []).length === n
+          && window.__epheraE2E.devices.every((d) => d.verified), verified, { timeout });
+      } catch {
+        throw new Error(`${what}: ${JSON.stringify(await devicesOf(page))}`);
+      }
+    }
+
+    async function addSeat(host, seats) {
+      await host.click('#add-device');
+      await host.waitForFunction((n) => window.__epheraE2E.roomSeats === n && !document.getElementById('invite-card').hidden
+        && /^[0-9]{9}$/.test(window.__epheraE2E.joinCode || ''), seats, { timeout: 10_000 });
+      return host.evaluate(() => window.__epheraE2E.joinCode);
+    }
+
+    async function runSeveralDevicesScenario() {
+      const label = 'several-devices';
+      const { host, guest: first, hostCtx, guestCtx, roomId, roomJoinKey } = await connectPair({ label, guestExtra: '&autoReady=1&askEachBatch=1' });
+      const contexts = [hostCtx, guestCtx];
+      const recvDone = (page) => page.evaluate(() => window.__epheraE2E.recvDoneCount || 0);
+      const file = (name) => ({ name, mimeType: 'application/octet-stream', buffer: crypto.randomBytes(200 * 1024) });
+      try {
+        await host.evaluate(() => document.getElementById('ready-discard').click());
+        // With one device the list only names it, and nothing else changes.
+        await host.waitForFunction(() => document.querySelectorAll('#device-list .device').length === 1
+          && !document.getElementById('add-device').hidden
+          && !document.body.classList.contains('multi-device'), null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): a second device with the invite ---`);
+        await addSeat(host, 3);
+        const secondCtx = await newContext();
+        contexts.push(secondCtx);
+        const second = await secondCtx.newPage();
+        await second.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}&autoReady=1#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`, { waitUntil: 'domcontentloaded' });
+        await waitLinkVerified(second);
+        await waitDevices(host, 2, 'Two devices');
+        if (!(await host.evaluate(() => document.getElementById('invite-card').hidden))) throw new Error('The invite is still shown with no seat left');
+
+        console.log(`--- E2E (${label}): a third with a code; a wrong code from a fourth leaves the others alone ---`);
+        const code = await addSeat(host, 4);
+        const { guest: third, guestCtx: thirdCtx } = await openCodeGuest('&autoReady=1');
+        contexts.push(thirdCtx);
+        await typeJoinCode(third, code);
+        await waitLinkVerified(third);
+        await waitDevices(host, 3, 'Three devices');
+
+        const next = await addSeat(host, 5);
+        const { guest: wrong, guestCtx: wrongCtx } = await openCodeGuest();
+        contexts.push(wrongCtx);
+        const wrongCode = await wrong.evaluate(async (right) => {
+          const { makeJoinCode } = await import(new URL('join-code.js', location.href).href);
+          let other = right;
+          while (other === right) other = makeJoinCode(right.slice(0, 3));
+          return other;
+        }, next);
+        await typeJoinCode(wrong, wrongCode);
+        await waitNotice(wrong, 'The join code did not match');
+        await host.waitForFunction(() => / typed a different join code$/.test(window.__epheraE2E.notice || '')
+          && window.__epheraE2E.roomSeats === 4, null, { timeout: 15_000 });
+        await waitDevices(host, 3, 'Three devices after a wrong code');
+        const names = await host.evaluate(() => Array.from(document.querySelectorAll('#device-list .device-name')).map((n) => n.textContent));
+        if (new Set(names).size !== 3) throw new Error(`Devices are not told apart: ${JSON.stringify(names)}`);
+        // Each line shows its own security code, and the passphrase card shows none of them.
+        const codes = await host.evaluate(() => ({
+          rows: Array.from(document.querySelectorAll('#device-list .device-code')).map((c) => (c.hidden ? '' : c.lastChild.textContent)),
+          own: window.__epheraE2E.devices.map((d) => d.securityCode),
+          single: !document.getElementById('security-code').hidden,
+        }));
+        if (codes.single || codes.rows.some((c) => !c) || codes.rows.join() !== codes.own.join()) throw new Error(`Security codes: ${JSON.stringify(codes)}`);
+
+        console.log(`--- E2E (${label}): to every device; the first declines ---`);
+        await host.setInputFiles('#file-input', [file('to-all.bin')]);
+        await host.waitForFunction(() => !document.getElementById('send-file').disabled
+          && document.getElementById('send-file').textContent === 'Send 1 file to 3 devices', null, { timeout: 10_000 });
+        await host.evaluate(() => document.getElementById('send-file').click());
+        await waitOfferRows(first, 'in', (rows) => rows.length === 1, 'The first device was not asked');
+        await clickOfferAction(first, 0, 'Decline');
+        await host.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 2, null, { timeout: 20_000 });
+        await waitOfferRows(host, 'out', (rows) => rows.some((r) => r.status === 'Declined'), 'No declined row on the host');
+        const labelled = await host.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-out .transfer-device'))
+          .filter((el) => getComputedStyle(el).display !== 'none').map((el) => el.textContent));
+        if (new Set(labelled).size !== 3) throw new Error(`Rows do not name their device: ${JSON.stringify(labelled)}`);
+        if (await recvDone(first) !== 0 || await recvDone(second) !== 1 || await recvDone(third) !== 1) throw new Error('A batch reached the wrong devices');
+
+        console.log(`--- E2E (${label}): only to the ticked devices ---`);
+        await host.click('#device-list .device:nth-child(1) input');
+        await selectAndSend(host, [file('to-two.bin')]);
+        await host.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 4, null, { timeout: 20_000 });
+        if ((await offerCounts(first)).received !== 1 || await recvDone(second) !== 2 || await recvDone(third) !== 2) throw new Error('An unticked device was sent to');
+        const NOTE = 'To the ticked devices';
+        await host.fill('#message-input', NOTE);
+        await host.waitForFunction(() => !document.getElementById('send-message').disabled, null, { timeout: 10_000 });
+        await host.click('#send-message');
+        for (const g of [second, third]) {
+          await g.waitForFunction((t) => (window.__epheraE2E.receivedMessages || []).includes(t), NOTE, { timeout: 15_000 });
+        }
+        await host.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 6, null, { timeout: 15_000 });
+        if ((await first.evaluate(() => window.__epheraE2E.receivedMessages || [])).length) throw new Error('A message reached an unticked device');
+
+        console.log(`--- E2E (${label}): a guest sends back ---`);
+        await selectAndSend(second, [file('back.bin')]);
+        await second.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 1, null, { timeout: 20_000 });
+        if (await recvDone(host) !== 1) throw new Error('The host did not get the file sent back');
+
+        console.log(`--- E2E (${label}): the host's link to the server drops; it keeps its room ---`);
+        const hostPeer = await host.evaluate(() => window.__epheraE2E.peerId);
+        await host.evaluate(() => window.__epheraE2E.closeSignaling());
+        await host.waitForFunction((old) => {
+          const s = window.__epheraE2E;
+          return s.signalingConnected === true && s.peerId && s.peerId !== old && s.localRole === 'owner' && s.roomSeats === 4;
+        }, hostPeer, { timeout: 20_000 });
+        await waitDevices(host, 3, 'Three devices after the host came back');
+        for (const g of [first, second, third]) {
+          if ((await g.evaluate(() => window.__epheraE2E.localRole)) === 'owner') throw new Error('A guest took the room over');
+        }
+
+        console.log(`--- E2E (${label}): one leaves, one is removed ---`);
+        await first.click('#disconnect');
+        await host.waitForFunction(() => / left$/.test(window.__epheraE2E.notice || '') && window.__epheraE2E.roomSeats === 3, null, { timeout: 15_000 });
+        await waitDevices(host, 2, 'Two devices after one left');
+        await host.click('#device-list .device:nth-child(2) .device-remove');
+        await waitNotice(third, 'The host removed this device');
+        if (await third.evaluate(() => window.__epheraE2E.signalingConnected || !document.getElementById('disconnect').disabled)) throw new Error('The removed device stayed in its session');
+        await host.waitForFunction(() => window.__epheraE2E.roomSeats === 2 && !document.body.classList.contains('multi-device'), null, { timeout: 10_000 });
+        await waitDevices(host, 1, 'One device after a removal');
+        await selectAndSend(host, [file('last.bin')]);
+        await host.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 7, null, { timeout: 20_000 });
+        if (await recvDone(second) !== 3) throw new Error('The device left in the room did not get the last file');
+        console.log(`--- E2E (${label}) PASS: four devices, a wrong code, choosing devices, a decline, a message, a reply, the host back as owner, a leave and a removal ---`);
+      } finally {
+        for (const ctx of contexts) {
+          try { await ctx.close(); } catch {}
+        }
       }
     }
 
@@ -6671,6 +6817,7 @@ async function run() {
       await runRefusedDescriptionScenario();
       await runJoinCodeScenario();
       await runJoinCodeMismatchScenario();
+      await runSeveralDevicesScenario();
       await runPreviewScenario();
       await runNearbyScenario();
       return;
@@ -7012,6 +7159,7 @@ async function run() {
     await runRefusedDescriptionScenario();
     await runJoinCodeScenario();
     await runJoinCodeMismatchScenario();
+    await runSeveralDevicesScenario();
     await runPreviewScenario();
     await runNearbyScenario();
 

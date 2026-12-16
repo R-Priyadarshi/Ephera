@@ -93,7 +93,8 @@ const manualChapters = [
       ['Show QR code', 'Draws the invite on this screen only; Hide QR code removes it again. The code includes the passphrase, so show it only to the person you are sending to.'],
       ['Join a room', 'Accepts a join code, a pasted invite, a pasted link, or Ephera\'s JSON invite format. Paste reads the clipboard when the browser allows it. A wrong or out-of-date invite is refused with an explanation, and you can simply try again.'],
       ['Scan QR code', 'Uses the camera to read the code on the other screen and joins as soon as it is recognised. Stop camera switches the camera off. QR from a picture reads a screenshot or a photo instead.'],
-      ['Nearby devices', 'On the same network, devices with Ephera\'s first screen open see each other, under names made up for this visit. Tap one to ask it to connect; nothing happens until it accepts. Untick Visible to stay out of sight. Nearby devices connect without a passphrase, so check that the security code is the same on both screens.']
+      ['Nearby devices', 'On the same network, devices with Ephera\'s first screen open see each other, under names made up for this visit. Tap one to ask it to connect; nothing happens until it accepts. Untick Visible to stay out of sight. Nearby devices connect without a passphrase, so check that the security code is the same on both screens.'],
+      ['Several devices at once', 'Once one device is connected, press Add a device above Send: the invite and a new join code are for one more, up to eight. Files and messages go to every device ticked in the list, and each one accepts or declines its own batch and can send back. Remove takes a device out of the room. The devices you add connect only to yours, never to each other, and each connection has its own security code.']
     ]
   },
   {
@@ -108,7 +109,7 @@ const manualChapters = [
       ['Room controls', 'Under Advanced. Shows the room ID and join key, and lets you create or join a room with values you type yourself.'],
       ['Change the join key', 'Owner only. Older invites stop letting anyone in, so share a new one afterwards.'],
       ['Close room for everyone', 'Owner only. Removes the room for both devices at once.'],
-      ['If the owner leaves', 'Ownership passes to the device that is still in the room.']
+      ['If the owner leaves', 'In a room of two, ownership passes to the device that is still in it. A room the owner has added devices to waits for its owner instead, and stays its own when it comes back.']
     ]
   },
   {
