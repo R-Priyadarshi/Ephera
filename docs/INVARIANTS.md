@@ -280,8 +280,8 @@
   - A visit that opens on the dashboard must not show the landing page's HTML, not even
     before `app.js` has run
   - A join link must ask search engines not to keep it (`noindex`, no canonical address)
-  - The Google Search Console tag (`google-site-verification`) must stay in the head of
-    `index.html`: without it the site stops being verified
+  - The Google Search Console tags (`google-site-verification`, one for each address the site
+    was verified at) must stay in the head of `index.html`: without them it stops being verified
   - Nothing written into the HTML may need a style attribute: the Content Security Policy
     refuses them
   - The comparison may say only what anyone can check about the other products, must keep

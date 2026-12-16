@@ -1132,7 +1132,7 @@ async function runPageHead(browser, baseUrl) {
         ogUrl: attr('meta[property="og:url"]', 'content'),
         card: attr('meta[name="twitter:card"]', 'content'),
         robots: attr('meta[name="robots"]', 'content'),
-        googleVerification: attr('meta[name="google-site-verification"]', 'content'),
+        googleVerification: [...document.querySelectorAll('meta[name="google-site-verification"]')].map((el) => el.getAttribute('content')),
         structured: [...document.querySelectorAll('script[type="application/ld+json"]')].map((el) => el.textContent),
         icons: [...document.head.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map((el) => el.getAttribute('href')),
         manifest: [...document.head.querySelectorAll('link[rel="manifest"]')].map((el) => el.getAttribute('href')),
@@ -1156,7 +1156,8 @@ async function runPageHead(browser, baseUrl) {
     assert.deepStrictEqual(head.thirdParty, [], 'page head: the page points at another site');
     assert.strictEqual(head.robots, 'max-image-preview:large', 'page head: what search engines may show');
     // Google Search Console checks for this tag; without it the site stops being verified.
-    assert.strictEqual(head.googleVerification, 'aM9DEHQETxFH7RD9uPDNP0oakVHNk8IzuckNkKEiVzE', 'page head: Google Search Console tag');
+    // One tag per address the site was verified at: ephera.onrender.com, then ephera.pages.dev.
+    assert.deepStrictEqual(head.googleVerification, ['aM9DEHQETxFH7RD9uPDNP0oakVHNk8IzuckNkKEiVzE', 'N0920fkCmr-IQg5Svr-8N5qA8XbKyN0C_lyoJpE2tfo'], 'page head: Google Search Console tags');
     // The site's name for search results, as structured data.
     assert.strictEqual(head.structured.length, 1, 'page head: structured data blocks');
     const site = JSON.parse(head.structured[0]);
