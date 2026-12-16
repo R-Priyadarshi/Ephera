@@ -38,7 +38,8 @@ headers the same. In the first minute after the deploy two of the files answered
 again, they matched. After the move to `https://ephera.pages.dev` (`2a8c47f`) it passed there:
 all 48 files and the headers the same, on this machine and in the workflow on GitHub. After
 the second Search Console tag (`093cc1a`) it passed again, as did the smoke test and every job
-of `CI`.
+of `CI`. So did `19c0d62`, whose second block of structured data, saying Ephera is a free web
+app, is gone again: Google expects user ratings or reviews with it, and Ephera collects neither.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
