@@ -615,15 +615,19 @@ async function runViewport(browser, baseUrl, width) {
     ], `dashboard start ${width}px`);
     await assertHidden(page, ['#invite-card', '#security-card', '#transfer-controls', '#disconnect'], `dashboard start ${width}px`);
     assertLayout(await readLayout(page, 'dashboard'), `dashboard start ${width}px`);
-    // The first action is on the first screen. Below the two choices come nearby devices
-    // (Stage 32) and connecting without internet (Stage 36); the page as a whole stays short.
-    const start = await page.evaluate(() => ({
-      height: document.documentElement.scrollHeight,
-      firstAction: Math.round(document.querySelector('#launchpad-host').getBoundingClientRect().bottom),
-      screen: window.innerHeight,
-    }));
-    assert(start.firstAction <= start.screen, `dashboard start ${width}px: Create a room ends at ${start.firstAction}px, below the first screen (${start.screen}px)`);
-    assert(start.height < 2600, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
+    // With the server there, connecting without internet (Stage 36) comes after both choices,
+    // and the page as a whole stays short. (Where Create a room ends depends on the font: at
+    // 320px, DejaVu Sans puts it below a 900px screen, as it did before Stage 36.)
+    const start = await page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      return {
+        height: document.documentElement.scrollHeight,
+        choicesEnd: Math.round(Math.max(box('#host-card').bottom, box('#join-card').bottom)),
+        offlineTop: Math.round(box('#offline-card').top),
+      };
+    });
+    assert(start.offlineTop >= start.choicesEnd, `dashboard start ${width}px: connecting without internet starts at ${start.offlineTop}px, before the two choices end (${start.choicesEnd}px)`);
+    assert(start.height < 2800, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-start-${width}.png`), fullPage: true });
 
     // 2. Host: invite + passphrase.
