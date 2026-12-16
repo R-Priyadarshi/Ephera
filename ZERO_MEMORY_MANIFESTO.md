@@ -94,6 +94,11 @@ Ephera will **NEVER**:
 - **Servers exist only for signaling** and connection coordination
 - **No server may receive, relay, or inspect file bytes**
 - **End-to-end encryption is mandatory**, not optional
+- **Wherever the server runs, it keeps nothing.** On Cloudflare (Stage 35) every room lives in
+  one Durable Object's memory; its storage, the cache and every storage binding stay unused,
+  and the zero-memory scan fails on any of them
+- **What a file says about the person goes only if they choose.** A photo's or video's
+  location is removed before sending unless they untick it (Stage 35)
 
 ### Memory Discipline
 
@@ -109,6 +114,9 @@ Ephera will **NEVER**:
 - **No lazy cleanup**—destruction must be immediate and verified
 - **No "temporary" storage** that could become permanent
 - **Audit all dependencies** for storage side effects
+- **Nothing personal where the system keeps it.** Pop-ups and the tab's title say only what
+  kind of thing arrived, never a name or a message, and pop-ups close when the person is back
+  (Stage 35)
 
 ---
 

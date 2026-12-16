@@ -73,6 +73,8 @@ import {
   jpegDataUrl,
 } from './offer.js';
 import { findSelectedCandidatePair, readConnectionRoute } from './route.js';
+import { removeLocations } from './photo-location.js';
+import { ArrivalAlerts } from './alerts.js';
 import { sanitizeRoomJoinKey, parseInvitePackageText } from './invite-package.js';
 import { buildInviteQrPayload } from './invite-qr.js';
 import { CpaceRun, POINT_BYTES } from './cpace.js';
@@ -260,12 +262,21 @@ const SIGNALING_URL = (() => {
   if (rawPort) {
     const signalPort = Number(rawPort) || 8080;
     const host = location.hostname || 'localhost';
-    return `${proto}://${host}:${signalPort}`;
+    return `${proto}://${host}:${signalPort}/signal`;
   }
 
   const host = location.host || `${location.hostname || 'localhost'}:8080`;
-  return `${proto}://${host}`;
+  return `${proto}://${host}/signal`;
 })();
+
+// The Cloudflare copy pings each socket with a message, as a Worker cannot send a WebSocket
+// ping (cloudflare/worker.js); a socket that does not answer is closed. The app server pings
+// at the WebSocket level, which the browser answers by itself.
+function answerServerPing(socket, msg) {
+  if (msg.type !== 'ping') return false;
+  try { socket.send(JSON.stringify({ type: 'pong' })); } catch {}
+  return true;
+}
 
 function stripPassphraseFromUrl() {
   // If a share link contained a passphrase, remove it from the address bar and
@@ -647,7 +658,11 @@ const readyDownloadCopyEl = document.getElementById('ready-download-copy');
 const receiveChipEl = document.getElementById('receive-chip');
 const receiveCopyEl = document.getElementById('receive-copy');
 const sendChipEl = document.getElementById('send-chip');
+const stripLocationInput = document.getElementById('strip-location');
 const askEachBatchInput = document.getElementById('ask-each-batch');
+const alertSoundInput = document.getElementById('alert-sound');
+const alertPopupsRow = document.getElementById('alert-popups-row');
+const alertPopupsInput = document.getElementById('alert-popups');
 const devicesEl = document.getElementById('devices');
 const devicesLabelEl = document.getElementById('devices-label');
 const deviceListEl = document.getElementById('device-list');
@@ -1452,6 +1467,8 @@ function renderOverallProgress() {
   });
   paintOverallRow(overallEls.out, outView);
   paintOverallRow(overallEls.in, inView);
+  tellSettled('out', outView);
+  tellSettled('in', inView);
   // Speed and time left go stale when nothing moves: look again each second while a run is live.
   clearTimeout(overallHeartbeatTimer);
   overallHeartbeatTimer = outView.tone === 'live' || inView.tone === 'live'
@@ -4365,18 +4382,18 @@ function syncOutboundSelectionSummary() {
   }, 0);
   const sizeText = totalBytes > 0 ? ` (${formatBytes(totalBytes)})` : '';
 
-  if (count < 1) {
-    sendSelectionSummaryEl.textContent = 'No files chosen yet.';
-  } else if (pendingOutboundSource === 'folder') {
+  let text = 'No files chosen yet.';
+  if (count > 0 && pendingOutboundSource === 'folder') {
     const first = pendingOutboundEntries[0];
     const safePath = sanitizeRelativeTransferPath(first && first.relativePath);
     const root = safePath ? safePath.split('/')[0] : 'folder';
-    sendSelectionSummaryEl.textContent = `Folder “${root}” ready: ${count} file${count === 1 ? '' : 's'}${sizeText}. The folder layout is kept.`;
+    text = `Folder “${root}” ready: ${count} file${count === 1 ? '' : 's'}${sizeText}. The folder layout is kept.`;
   } else if (count === 1) {
-    sendSelectionSummaryEl.textContent = `1 file ready: ${getOutboundEntryDisplayName(pendingOutboundEntries[0])}${sizeText}.`;
-  } else {
-    sendSelectionSummaryEl.textContent = `${count} files ready to send${sizeText}.`;
+    text = `1 file ready: ${getOutboundEntryDisplayName(pendingOutboundEntries[0])}${sizeText}.`;
+  } else if (count > 1) {
+    text = `${count} files ready to send${sizeText}.`;
   }
+  sendSelectionSummaryEl.textContent = count > 0 ? `${text}${locationNote()}` : text;
 }
 
 function setPendingOutboundEntries(entries, source = 'none') {
@@ -4389,8 +4406,103 @@ function setPendingOutboundEntries(entries, source = 'none') {
     const inferred = inferOutboundSource(pendingOutboundEntries);
     pendingOutboundSource = inferred === 'none' ? source : inferred;
   }
+  checkLocations(pendingOutboundEntries);
   syncOutboundSelectionSummary();
   renderSendDropzone();
+}
+
+/* ---------- Where photos and videos were taken (Stage 35, client/photo-location.js) ---------- */
+
+// Chosen files are checked at once, so the summary says what will go before anything does.
+// Only the few bytes that say where are read, and nothing is copied.
+let locationCheck = { entries: [], results: [] };
+
+function checkLocations(entries) {
+  const check = { entries, results: entries.length ? null : [] };
+  locationCheck = check;
+  if (check.results) return;
+  removeLocations(entries.map((entry) => entry.file)).then((results) => {
+    check.results = results;
+    if (locationCheck !== check) return;
+    syncOutboundSelectionSummary();
+    updateSendButton();
+  });
+}
+
+function stripLocation() {
+  return !stripLocationInput || stripLocationInput.checked;
+}
+
+// Sending waits for the check while locations are to be removed.
+function locationPending() {
+  return stripLocation() && !locationCheck.results;
+}
+
+const countOf = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function countLocations(results) {
+  const n = { photo: 0, video: 0, unchecked: 0 };
+  for (const r of results) {
+    if (r.removed) n[r.kind === 'video' ? 'video' : 'photo'] += 1;
+    if (r.failed) n.unchecked += 1;
+  }
+  n.found = [n.photo && countOf(n.photo, 'photo'), n.video && countOf(n.video, 'video')].filter(Boolean).join(' and ');
+  return n;
+}
+
+// The end of the selection summary: what the chosen files say about where they were taken.
+function locationNote() {
+  if (!locationCheck.results) return '';
+  const n = countLocations(locationCheck.results);
+  if (!stripLocation()) {
+    return n.found ? ` ${n.found} will be sent with where ${n.photo + n.video === 1 ? 'it was' : 'they were'} taken.` : '';
+  }
+  let note = n.found ? ` Location will be removed from ${n.found}.` : '';
+  if (n.unchecked) {
+    note += ` ${countOf(n.unchecked, 'file')} could not be fully checked and may still say where ${n.unchecked === 1 ? 'it was' : 'they were'} taken.`;
+  }
+  return note;
+}
+
+// The chosen files as they go: photos and videos without where they were taken, unless kept.
+function entriesToSend(entries) {
+  if (!stripLocation()) return entries;
+  const results = locationCheck.results;
+  const n = countLocations(results);
+  if (n.found) addActivity('transfer', `Location removed from ${n.found}`);
+  if (n.unchecked) addActivity('warn', `${countOf(n.unchecked, 'file')} could not be fully checked for location`);
+  if (E2E_STATE) E2E_STATE.locationsRemoved = (E2E_STATE.locationsRemoved || 0) + n.photo + n.video;
+  return entries.map((entry, i) => (results[i].removed ? { ...entry, file: results[i].file } : entry));
+}
+
+/* ---------- Alerts when something arrives (Stage 35, client/alerts.js) ---------- */
+
+const arrivalAlerts = new ArrivalAlerts();
+const POPUP_ANSWERS = Object.freeze({
+  granted: 'Pop-ups on while Ephera is in the background',
+  denied: 'Pop-ups are blocked for this site in the browser’s settings',
+  default: 'Pop-ups stay off: the browser’s question was closed',
+  unsupported: 'This browser shows no pop-ups from a page',
+});
+
+function tellArrival(kind) {
+  const done = arrivalAlerts.alert(kind);
+  if (!E2E_STATE || !done) return;
+  if (!E2E_STATE.alerts) E2E_STATE.alerts = [];
+  E2E_STATE.alerts.push({ kind, ...done });
+}
+
+// Each run of files is told of once, as it finishes.
+const runSettled = { in: true, out: true };
+
+function tellSettled(direction, view) {
+  const settled = view.tone === 'done' || view.tone === 'attention';
+  const was = runSettled[direction];
+  runSettled[direction] = settled || !view.visible;
+  if (!settled || was) return;
+  const missed = view.tone === 'attention';
+  if (direction === 'in') tellArrival(missed ? 'not-received' : 'received');
+  else tellArrival(missed ? 'not-delivered' : 'delivered');
 }
 
 function readWebkitEntryFile(entry) {
@@ -4577,6 +4689,7 @@ function createPeerLink() {
   let receiver = null;
   let sessionManager = null;
   let transportOpen = false;
+  let everOpen = false;
   let peerReady = false;
   // Stage 33: the other device has said where it stands (its session, its crypto mode and
   // whether it has chosen where files go). Nothing is sent to it before.
@@ -4776,6 +4889,9 @@ function createPeerLink() {
     if (!ignoreFiles && fileCount < 1) {
       // Nothing is in the way: there is simply nothing chosen yet.
       return { enabled: false, idle: true, reason: 'Choose at least one file to send', localMode, modeOk, passOk, fileCount };
+    }
+    if (!ignoreFiles && locationPending()) {
+      return { enabled: false, idle: true, reason: 'Checking the files for location', localMode, modeOk, passOk, fileCount };
     }
 
     return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
@@ -5630,6 +5746,8 @@ function createPeerLink() {
 
     transport.onOpen = () => {
       transportOpen = true;
+      if (!everOpen) tellArrival('connected');
+      everOpen = true;
       const recovered = linkRecoveryActive;
       endLinkRecovery();
       clearConnectGuidance();
@@ -7113,6 +7231,7 @@ function createPeerLink() {
 
   function showInboundOffer(rec) {
     const { offer } = rec;
+    tellArrival('offer');
     const files = offer.files.map((f) => ({ label: inboundFileName(f.name, f.path) || 'Unnamed file', size: f.size }));
     const row = addTransferRow({ direction: 'in', title: describeOfferTitle(offer.count, files[0] && files[0].label), device: api });
     rec.row = row;
@@ -9227,6 +9346,7 @@ async function attemptSignalingReconnect() {
         } catch {
           return;
         }
+        if (msg && answerServerPing(socket, msg)) return;
 
         if (!msg || typeof msg.type !== 'string') return;
 
@@ -9430,6 +9550,7 @@ function connectSignaling(roomId, initiator, roomJoinKey, nameplate = null) {
         return;
       }
       if (!msg || typeof msg.type !== 'string') return;
+      if (answerServerPing(socket, msg)) return;
 
       if (!settled && (msg.type === 'room-created' || msg.type === 'room-joined')) {
         const enteredRoomId = nameplate ? msg.roomId : roomId;
@@ -9609,8 +9730,7 @@ async function sendSelectedFile() {
   const targets = sendTargets();
   if (!targets.length || targets.some((l) => !l.transport)) return;
 
-  const all = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.slice() : [];
-  if (all.length === 0) return;
+  if (!Array.isArray(pendingOutboundEntries) || pendingOutboundEntries.length === 0) return;
 
   const gate = getPageSendGate();
   if (!gate.enabled) {
@@ -9618,6 +9738,7 @@ async function sendSelectedFile() {
     return;
   }
 
+  const all = entriesToSend(pendingOutboundEntries.slice());
   const weight = Number(sendWeightInput?.value || 1) || 1;
   setPendingOutboundEntries([], 'none');
   clearOutboundPickerValues();
@@ -10282,6 +10403,7 @@ function readSingleLink(text) {
 }
 
 function showReceivedMessage(row, text) {
+  tellArrival('message');
   row.setMessage(text);
   row.setStatus('Received');
   // Replaces the line about where an arriving file goes, set before this was known.
@@ -11284,6 +11406,39 @@ if (askEachBatchInput) {
     askEachBatch = !!askEachBatchInput.checked;
     addActivity('conn', askEachBatch ? 'Asking before each batch of files' : 'Taking batches of files without asking');
     renderStateStrip();
+  };
+}
+
+if (alertSoundInput) {
+  alertSoundInput.onchange = () => {
+    arrivalAlerts.setSound(alertSoundInput.checked);
+    addActivity('conn', alertSoundInput.checked ? 'Sound and vibration on for arrivals' : 'Sound and vibration off for arrivals');
+  };
+}
+
+if (alertPopupsRow && alertPopupsInput && arrivalAlerts.popupsPossible) {
+  // Pop-ups allowed on an earlier visit are the browser's to remember, not Ephera's.
+  arrivalAlerts.popups = window.Notification.permission === 'granted';
+  alertPopupsInput.checked = arrivalAlerts.popups;
+  alertPopupsRow.hidden = false;
+  alertPopupsInput.onchange = async () => {
+    if (!alertPopupsInput.checked) {
+      arrivalAlerts.stopPopups();
+      addActivity('conn', 'Pop-ups off');
+      return;
+    }
+    const answer = await arrivalAlerts.allowPopups();
+    alertPopupsInput.checked = answer === 'granted';
+    alertPopupsRow.hidden = answer === 'unsupported';
+    setStatus(POPUP_ANSWERS[answer]);
+  };
+}
+
+if (stripLocationInput) {
+  stripLocationInput.onchange = () => {
+    addActivity('transfer', stripLocationInput.checked ? 'Removing location from photos and videos' : 'Keeping location in photos and videos');
+    syncOutboundSelectionSummary();
+    updateSendButton();
   };
 }
 

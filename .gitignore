@@ -4,6 +4,7 @@ dist
 .DS_Store
 .ephera-dev-tls
 artifacts
+.wrangler
 .playwright-cli
 .playwright-mcp
 ephera-*.png

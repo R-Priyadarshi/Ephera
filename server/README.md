@@ -223,6 +223,18 @@ Current server test coverage includes:
 
 ---
 
+## Two Places It Runs (Stage 35)
+
+The protocol lives in `signaling-core.js` (`attachSignaling`), apart from any one kind of
+server. `signaling.js` puts it on a `ws` WebSocketServer, for `serve.js` and `index.js`. The
+public site runs it on Cloudflare (`../cloudflare/worker.js`), in one Durable Object that
+keeps every room in memory and never writes Cloudflare's storage. There a server cannot send
+WebSocket pings, so it sends `{"type":"ping"}` and pages answer `{"type":"pong"}`, which the
+core counts as the protocol's pong. The ICE/TURN settings (`runtime-config.js`) and the
+response headers (`security-headers.js`) are shared the same way.
+`../cloudflare/test/worker.test.cjs` runs both servers side by side and compares their files,
+headers, endpoints, rooms, refusals and close codes.
+
 ## Architecture
 
 ```

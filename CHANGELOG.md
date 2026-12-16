@@ -2,6 +2,33 @@
 
 ## 2026-12-16
 
+### Photos without their location, alerts, a server that never sleeps, and proof of the code (Stage 35)
+
+- **Photos and videos go without where they were taken.** Phones and cameras write the place
+  into the file: GPS coordinates in its EXIF block, place names in XMP and IPTC, a position in
+  a video's metadata. Ephera finds them in JPEG (with the further pictures inside one and the
+  video of a motion photo), HEIC, HEIF, AVIF, PNG, WebP, TIFF and the raw formats built on it,
+  and MP4, MOV and 3GP, and blanks them before sending. Nothing else changes: the file keeps
+  its size and every other byte, and the picture is never decoded or encoded again. The line
+  under the buttons says how many of the chosen files had a location before anything is
+  sent; untick "Remove location from photos and videos" to send them as they are. A file
+  whose structure cannot be read in full is said to be so.
+- **Know when something arrives.** While Ephera is in the background, a short chime plays and
+  the tab counts what arrived, as in "(2) Ephera", until you come back; a phone with Ephera
+  open on screen vibrates. On a computer, pop-ups can be turned on. They say only what kind of
+  thing arrived, never a file name, a message or who sent it, and close when you come back.
+  A device connecting, a batch waiting for an answer, a message, and files received or
+  delivered all count.
+- **A server that never sleeps.** Ephera moves from Render's free plan, which stopped the app
+  after 15 minutes without a visitor and kept the next one waiting about half a minute, to
+  Cloudflare's free plan: the page and the connection service answer at once, at any hour.
+  Rooms still live in memory only, and Cloudflare's storage is never used. Ephera is now at
+  https://ephera.rpriyadarshi.workers.dev, and the old address sends every visitor on to it.
+- **Proof that the site runs this code.** Every hour a public GitHub job downloads each file
+  of the app from the live site and compares it byte for byte with this repository, naming
+  the commit the site serves and the SHA-256 of each file. Anyone can run the same check:
+  `node scripts/verify-live.cjs https://ephera.rpriyadarshi.workers.dev`.
+
 ### Several devices at once (Stage 34)
 
 - **Send to several devices.** Once one device is connected, Add a device opens the room to

@@ -34,7 +34,8 @@
   - Pass Stage 32 regressions (`client/test/tally.test.js` speed and time left; `client/test/metadata.test.js` the message marker; `client/test/nearby.test.js`; the signaling suite's nearby tests and the visitor's address behind Cloudflare; WebRTC `overall-progress`, `text-message` with the security code, `forged-message`, `previews` and `nearby`)
   - Pass Stage 33 regressions (`client/test/offer.test.js`, `liveness.test.js`, `transport.start-over.test.js`, `cpace.test.js` with the draft's test vectors, `join-code.test.js` with a relay in the middle; the signaling suite's join code tests; WebRTC `offers`, `forged-offer`, `offer-reconnect`, `vanished`, `refused-description`, `join-code` and `join-code-mismatch`; the layout gate's offer on a phone; the cross-browser pairings by code)
   - Pass Stage 34 regressions (the signaling suite's seat, removal, host key and session marker tests and the fuzzer's seat, removal and addressed-signal messages; WebRTC `several-devices`: four devices by invite and by code, a wrong code from one, sending to all and to the ticked ones, a decline, a reply, a leave and a removal; every single-guest scenario unchanged)
-  - Pass the zero-memory scan: `npm run scan`
+  - Pass Stage 35 regressions (`client/test/photo-location.test.js`: every format built byte by byte with a known location, found gone, nothing else changed, damaged and oversized files said to be unchecked; `client/test/alerts.test.js`; `server/test/verify-live.test.js`; the serve suite's `testOldAddressMovesOn`; `npm --prefix cloudflare test`, the Cloudflare copy side by side with the app server, and `npm --prefix cloudflare run e2e`, the browser suite against it; WebRTC `location` and `alerts`)
+  - Pass the zero-memory scan: `npm run scan` (since Stage 35 it also fails on any Cloudflare storage in `cloudflare/`)
   - Pass WebRTC E2E: `npm run e2e`
   - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
   - Pass the cross-browser gate when the change touches the wire protocol, crypto, flow control,
@@ -59,6 +60,7 @@ Branch protection should require this CI job check before merge:
 Upstream CI jobs validated by `required-checks`:
 
 - `fast-checks` (every push and pull request): `npm run scan`, `npm test`, `npm run e2e:fast`, `npm run e2e:mobile`
+- `cloudflare` (every push and pull request): `npm --prefix cloudflare test`, on Node 22, which Wrangler needs
 - `full-e2e` (`main`, schedule, manual): `npm run e2e`
 - `relay-required` (`main`, schedule, manual): `npm run gates:relay-local` -> includes `npm run e2e:relay:required`
 - `nightly-signaling-stress` (schedule, manual): `npm run test:server:stress-heavy`
@@ -70,7 +72,9 @@ engine fails instead of being skipped).
 
 Note: GitHub disables scheduled workflows after 60 days without repository activity. If the nightly
 runs stop, re-enable the workflow with `gh workflow enable ci.yml`. The same applies to
-`keep-awake.yml`, which keeps the live site awake during the day.
+`keep-awake.yml`, which keeps the old address awake during the day so that it sends visitors
+on at once, and to `live-check.yml`, the hourly public comparison of the live site with this
+repository (Stage 35).
 
 Workflow file:
 

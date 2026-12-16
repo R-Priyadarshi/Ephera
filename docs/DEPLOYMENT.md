@@ -3,13 +3,14 @@
 Ephera is designed to be deployed as a **single origin**:
 
 - Static client: `GET /`
-- Signaling WebSocket: `WS /` (upgrade)
+- Signaling WebSocket: `WS /signal` (upgrade; the app server accepts it on any path)
 
 No file bytes ever transit the Ephera server (signaling only).
 
 If you configure a TURN relay (optional, off by default), encrypted packets pass through that relay
 when two devices cannot reach each other directly. The relay sees ciphertext only: WebRTC's DTLS,
-plus AES-256-GCM underneath it when a passphrase is set. The public deployment has no TURN relay.
+plus AES-256-GCM underneath it when a passphrase is set. The public site has a small relay with
+a monthly allowance, set through `ICE_SERVERS_JSON` as a secret, never in this repository.
 
 ## Recommended Deployment
 
@@ -20,6 +21,42 @@ plus AES-256-GCM underneath it when a passphrase is set. The public deployment h
 Why TLS matters:
 - Folder-based streaming receive (`showDirectoryPicker`) requires a **secure context**.
 - A secure context usually means `https://...` (or `http://localhost` only).
+
+## Cloudflare (The Public Site, Stage 35)
+
+The public site, https://ephera.rpriyadarshi.workers.dev, runs on Cloudflare's free plan, which needs no card. Cloudflare serves the
+files itself; one Worker with one Durable Object answers `/signal`, `/healthz`, `/readyz` and
+`/runtime-config` (`cloudflare/`). Unlike a free plan that stops an idle app, it answers at
+once at any hour. Rooms live in the Durable Object's memory only; Workers Logs, traces,
+Logpush and source maps are off (`cloudflare/wrangler.jsonc`).
+
+Once:
+
+1. `npm ci --prefix cloudflare` (Wrangler needs Node 22.19 or newer).
+2. `npx --prefix cloudflare wrangler login`, which opens the browser to sign in to Cloudflare.
+3. Give the account its `workers.dev` subdomain (Cloudflare's dashboard, Workers & Pages); the
+   site is then `https://ephera.<subdomain>.workers.dev`.
+4. The relay, if any: `npx --prefix cloudflare wrangler secret put ICE_SERVERS_JSON` reads the
+   JSON from its input. `ICE_TRANSPORT_POLICY` and the `TURN_*` settings of the app server
+   below work the same way.
+
+Each release, after pushing the commit:
+
+1. `npm --prefix cloudflare run deploy` builds `cloudflare/dist` from the committed files
+   (`git archive HEAD`, so nothing uncommitted can go out) and deploys it with the Worker.
+2. `node scripts/verify-live.cjs https://<address>` says the site serves that commit, file by
+   file; `STAGING_BASE_URL=https://<address> npm run e2e:staging-smoke` connects two browsers
+   through it. The hourly `live-check` workflow keeps comparing.
+
+The free plan's limits (December 2026): 100,000 Worker requests a day, of which a visit makes
+about three (files are not counted), and 100,000 Durable Object requests, where an incoming
+WebSocket message counts as one twentieth. Past either, connecting fails until 00:00 UTC while
+the page still loads. A deploy restarts the Durable Object, so rooms in its memory go:
+connected devices keep their connection, and a waiting room is made again by its page.
+
+`cloudflare/test/worker.test.cjs` (`npm --prefix cloudflare test`) runs the Worker locally
+beside the app server and compares them; `npm --prefix cloudflare run e2e` runs the browser
+suite against it.
 
 ## Quick Public Staging (No Custom Domain)
 
@@ -71,7 +108,7 @@ Repository dispatch payload shape:
 {
   "event_type": "staging_deployed",
   "client_payload": {
-    "base_url": "https://ephera.onrender.com",
+    "base_url": "https://ephera.rpriyadarshi.workers.dev",
     "signal_url": "",
     "mode": "fast"
   }
@@ -308,4 +345,4 @@ example.com {
 - Ephera signaling rooms are RAM-only. Restarting the server destroys all rooms.
 - Keep the signaling + static server same-origin if possible (simplest and safest).
 - For NAT traversal at scale, prefer server-driven defaults (`TURN_URLS_JSON`/`TURN_AUTH_SECRET` + `ICE_TRANSPORT_POLICY`) over URL params.
-- On Render's free plan the service stops after 15 idle minutes. `.github/workflows/keep-awake.yml` opens `/healthz` every 10 minutes from 06:00 to 02:00 India time. Change the window in its `cron` lines, keeping in mind that the plan's 750 free hours a month are shared by every service on the account and that running out suspends all of them until the next month.
+- On Render's free plan the service stops after 15 idle minutes. Since Stage 35 the service there only sends visitors on to Cloudflare, and `.github/workflows/keep-awake.yml` keeps old links quick: it opens `/healthz` every 10 minutes from 06:00 to 02:00 India time. Change the window in its `cron` lines, keeping in mind that the plan's 750 free hours a month are shared by every service on the account and that running out suspends all of them until the next month.

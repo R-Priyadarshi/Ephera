@@ -103,6 +103,15 @@
   (2.6). A MITM gets one guess at the code's five secret digits, and a wrong guess ends the
   session on both screens and spends the code
 
+**Where the public site runs (Stage 35):**
+- Signaling runs on Cloudflare: a Worker and one Durable Object, which holds the rooms in
+  memory only, with Workers Logs, traces and Logpush off. Cloudflare, like any host, sees the
+  connections and their IP addresses at its edge, and is in this section's position.
+- The same company serves the page, so it could serve different code. Every hour a public
+  GitHub job compares every file the site serves with this repository, byte for byte
+  (`scripts/verify-live.cjs`), and anyone can run it. It sees what one visitor is served at
+  that moment: a site serving altered files only to some visitors would not show there.
+
 ---
 
 ### 1.4 Network Observer (ISP, Router, MITM)
@@ -321,6 +330,21 @@ and the server tells only the host about a guest arriving or leaving.
 | Pose as another guest | Each connection is its own DTLS session with its own security code. A device's name in the list is what it says about itself (its kind and browser), so two can look alike: they are numbered, and the codes tell them apart |
 | Stay in the room after being removed | The server takes it out and its seat with it; it can only come back through a seat the host adds |
 | Take the room over while its host reconnects | A room made with a host key keeps a seat for its host and passes to nobody; only that key makes a device its owner again |
+
+### 2.8 What the files themselves say (Stage 35)
+
+Photos and videos carry metadata the person did not write: GPS coordinates, place names,
+a position in a video's header. Removing it is on by default; it happens on the device,
+before anything is sent, and needs no network.
+
+| Attack | Outcome |
+|--------|---------|
+| Read where a photo was taken from its EXIF, XMP or IPTC | Removed before sending: coordinates, the GPS directory and place names, in JPEG, HEIC, HEIF, AVIF, PNG, WebP, TIFF and raw files built on TIFF |
+| Read it from the further pictures in a JPEG, or a motion photo's video | Removed too: the MPF pictures and the video are cleaned the same way |
+| Read it from a video's header | Removed from MP4, MOV and 3GP (`©xyz`, `loci`, keyed location items, XMP) |
+| Read it from a file Ephera cannot read in full | The summary says the file could not be fully checked, before anything is sent; what was found is still removed |
+| Read it from a format or a place not listed (WebM, AVI, an archive, a file name, the picture) | Sent as it is: see "Known Limits" in `docs/ARCHITECTURE_FREEZE_STAGE_35.0.md` |
+| Learn what arrived from the system's notification list | Pop-ups hold one of seven fixed sentences, never a name, a message or a device, and close when the page is in front again |
 
 ---
 

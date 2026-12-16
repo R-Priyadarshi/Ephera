@@ -34,6 +34,7 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     - `npm run gates:full` runs `gates` then `e2e:relay:required`.
     - `npm run gates:relay-local` runs local compose-backed relay required gate (`scripts/relay-gate-local.cjs`).
     - `npm run build:app-images` draws the installed app's icons and screenshots (`scripts/app-images.cjs`).
+    - `npm run verify:live -- <address>` compares every file a live site serves with the newest commits (`scripts/verify-live.cjs`, Stage 35).
   - `postinstall` runs `npm --prefix server install` so one install sets up the signaling dependency.
 - `package-lock.json`
   - Dependency lock for the root package.
@@ -53,6 +54,21 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
   - Reference compose profile for Ephera app server + coturn relay service.
 - `deploy/turn.env.example`
   - Template env for TURN shared secret/TTL/ports/public host.
+- `cloudflare/`
+  - Stage 35: the copy of the app server that runs the public site on Cloudflare's free plan.
+    `worker.js` answers `/signal`, `/healthz`, `/readyz` and `/runtime-config` and runs every
+    room in one Durable Object, in memory, with `server/signaling-core.js`; `wrangler.jsonc`
+    configures it with every log off; `npm --prefix cloudflare run deploy` builds `dist/`
+    (`scripts/build-cloudflare.cjs`) and deploys. `test/worker.test.cjs` runs it beside the
+    app server and compares the two; `test/e2e.cjs` runs the browser suite against it.
+- `scripts/build-cloudflare.cjs`
+  - Stage 35: copies the files the app server serves (`listStaticFiles`), from the committed
+    tree or with `--worktree` from disk, into `cloudflare/dist`, with a `_headers` file made
+    from `server/security-headers.js`.
+- `scripts/verify-live.cjs`
+  - Stage 35: the live check. Downloads every file of the app from a site and compares it,
+    byte for byte, with the newest commits; names the commit and lists each file's SHA-256.
+    `.github/workflows/live-check.yml` runs it every hour against the public site.
 
 ## `client/` (Browser Engine + App)
 
@@ -140,6 +156,13 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/join-code.js`
   - Stage 33: join codes: made, shown, read back with a check digit, and the inputs both
     devices give CPace for one connection (`joinCodeRun`).
+- `client/photo-location.js`
+  - Stage 35: `removeLocation`, where a photo or video was taken, overwritten in place before
+    sending: JPEG (with MPF pictures and motion photos), HEIC/HEIF/AVIF, PNG, WebP, TIFF and
+    MP4/MOV/3GP. Same size, every other byte kept, nothing decoded.
+- `client/alerts.js`
+  - Stage 35: `ArrivalAlerts`, the chime, the count in the tab's title, the vibration and the
+    pop-ups that tell of an arrival while the page is not in front. They name nothing.
 - `client/route.js`
   - Stage 28: whether a connection is direct or goes through a relay, from the candidate pair
     in use in the connection's own statistics. Candidate types only.
@@ -296,6 +319,13 @@ All tests here run against the real engine stack using loopback transports (fast
 - `client/test/route.test.js`
   - Stage 28: direct, relay or not known for every combination of candidate types, and the
     pair in use found in each of the ways browsers mark it.
+- `client/test/photo-location.test.js`
+  - Stage 35: every format built byte by byte with a known location; each comes out the same
+    size, without it, and changed nowhere else. Damaged, overlapping, unreadable and oversized
+    files too.
+- `client/test/alerts.test.js`
+  - Stage 35: the count, the chime and its pause, vibration, sound off, and pop-ups allowed,
+    refused, impossible on a phone or in a browser that throws, and taken back.
 
 ## `server/` (Stateless Signaling)
 
@@ -303,8 +333,15 @@ All tests here run against the real engine stack using loopback transports (fast
   - Signaling purpose and guarantees (RAM-only rooms, no logs, no payload).
 - `server/package.json` / `server/package-lock.json`
   - Minimal dependency set for signaling (`ws`).
+- `server/signaling-core.js`
+  - Stage 35: the signaling protocol, apart from any one kind of server (`attachSignaling`):
+    everything listed under `server/signaling.js` below. Runs on `ws` here and on a Durable
+    Object on Cloudflare (`cloudflare/worker.js`), where pings are `{"type":"ping"}` messages.
+- `server/runtime-config.js`, `server/security-headers.js`
+  - Stage 35: the ICE/TURN settings behind `/runtime-config`, and the headers every response
+    carries, shared by `server/serve.js` and the Cloudflare copy.
 - `server/signaling.js`
-  - Testable signaling server module:
+  - Puts `server/signaling-core.js` on a `ws` WebSocketServer (Stage 35). Before, the module itself:
     - Validates message shapes + room IDs
     - Relays opaque `signal` payloads only (no inspection)
     - Enforces `maxPayload`, max peers per room, optional Origin allowlist
@@ -346,12 +383,14 @@ All tests here run against the real engine stack using loopback transports (fast
     - Deterministic shutdown drain for stuck HTTP sockets (`SHUTDOWN_GRACE_MS`)
     - Conservative security headers; no request logs
     - The request handler cannot be crashed by a request (Stage 24)
+    - Stage 35: the old public address answers 308 to the same path at the new one, except the health checks
 - `server/static.js`
   - The one static-file resolver, shared by `server/serve.js`, `dev.js` and `dev-secure.js`.
     Never throws; serves only the shipped client (no tests, build sources, dotfiles or unknown types).
     Stage 30: `robots.txt`, `sitemap.xml` and `indexnow-key.txt` by name at the top only
     (`SEARCH_FILES`); other text and XML files stay unreachable. Stage 31: the web app
-    manifest the same way (`APP_FILES`).
+    manifest the same way (`APP_FILES`). Stage 35: `listStaticFiles`, every file it serves,
+    for the Cloudflare build and the live check.
 
 ### `server/test/` (Signaling Regression)
 
@@ -362,6 +401,9 @@ All tests here run against the real engine stack using loopback transports (fast
   - `testHostileStaticPathsNeverCrashServer`: NUL bytes, broken encodings, traversal, private paths, wrong methods.
 - `server/test/static.test.js`
   - Unit tests for the static resolver.
+- `server/test/verify-live.test.js`
+  - Stage 35: the live check against sites served from a repository made for it: its newest
+    commit, an older one, a changed file, a missing file and a weaker header.
 - `server/test/signaling.stress.test.js`, `server/test/signaling.fuzz.test.js`
   - Concurrency stress and seeded fuzzing of the signaling protocol.
 - `server/test/run-all.js`

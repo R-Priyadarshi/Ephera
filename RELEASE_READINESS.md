@@ -19,13 +19,20 @@ before it was pushed. Stage 32 (nearby devices, messages, thumbnails, the securi
 the speed and time left) followed on 2026-12-16, with the same rule for the rows that name it,
 and Stage 33 (accept or decline each batch, join codes, and a lost device noticed in seconds)
 the same day, with the same rule again, and Stage 34 (several devices at once) after it, with
-the same rule.
+the same rule. Stage 35 (where a photo or video was taken, removed before it is sent; alerts
+when something arrives; the site moved to Cloudflare; and a public check that it serves this
+repository) came next, with the same rule. Since Stage 35 the public site is
+`https://ephera.rpriyadarshi.workers.dev`, and the old address sends every request there.
 
 Everything below describes the code in this repository, and the public site serves it: after
 each of the six deploys of 2026-11-28 the client files it serves were compared with this
 repository byte for byte (33 of 33 after the last), and the smoke test passed against it. The
 version replaced on 2026-11-27 could be stopped by a single malformed request or WebSocket
 frame (see the first two items below).
+
+Since Stage 35 anyone can check that: `node scripts/verify-live.cjs https://ephera.rpriyadarshi.workers.dev`
+fetches every file the site serves and compares it, and the page's security headers, with the
+newest commits here, and the `Live check` workflow on GitHub does the same every hour.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -84,7 +91,12 @@ What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 an
   device that vanishes is noticed in about 4 seconds instead of 17 (Stage 33).
 - The device that made a room connects to up to eight others at once and sends to the ones
   it ticks; each can send back, and they never connect to each other (Stage 34).
-- Freeze notes exist through Stage 34.
+- Where a photo or video was taken is removed before it is sent, in place, without touching
+  the picture, unless a box is unticked. The receiving device chimes, vibrates on Android,
+  counts what arrived in its tab's title and, if allowed, shows a pop-up that names nothing.
+  The site runs on Cloudflare's free plan, which does not sleep, and anyone can check that it
+  serves this repository byte for byte (Stage 35).
+- Freeze notes exist through Stage 35.
 
 ## Review
 
@@ -236,6 +248,22 @@ room), the layout gate, the cross-browser gate, the relay gate (70 scenario chec
 the page's device list, signal routing, seats, removals and Send), and its tests caught 31.
 The 32nd lets a join code into a room with no free seat, which cannot happen while every way
 a room fills takes its code back; the tests check each of those ways.
+Then, on Stage 35 (location removed before sending, alerts, Cloudflare and the live check),
+these were run again and passed, on Node 22: the zero-memory scan, with a new rule against
+Cloudflare's storage; `npm test` with the new tests of the page and the server (location
+removed from each format, TIFF in both byte orders, and from damaged, unreadable and oversized
+files; the alerts; the live check against a repository made for the test; and the old address
+moving on); the full E2E (72 scenario checks and the GC check; the two new ones send a photo
+with a GPS position, ticked and unticked, and count a message and a file that arrive while
+nobody looks); the layout gate; the cross-browser gate; the relay gate (73 scenario checks:
+the full list's 72 and `relay-runtime-config`); the 100 MB run (peak heap growth about 1.5 MB,
+within 0.26 MB of the start after GC, peak `bufferedAmount` 2.9 MB); and the Cloudflare copy
+(see its row). Pillow, an image library that is not Ephera's, read JPEG, PNG, WebP and TIFF
+files before and after: the GPS block was gone, the camera's make was still there, the pixels
+were identical, and 41 to 45 bytes had changed in each. In scratch copies, 32 changes were made
+to the location and alert code in turn, and 7 to the live check and the old address's
+redirect; after tests were added for the ten that the first passes missed, the tests caught
+all 39.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -247,10 +275,12 @@ a room fills takes its code back; the tests check each of those ways.
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33 and 34, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69 and 70 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34 and 35, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70 and 73 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full) |
+| Live check | `npm run verify:live -- <site>` | pass on Stage 35, in `npm test` (a repository made for the test: its newest commit, an older one, too few commits, a changed file, a missing file, a weaker header and bad usage), and against the app server serving this stage, committed in a scratch clone: all 48 files and the four security headers the same. On GitHub, the `Live check` workflow runs it against the public site every hour |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
-| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel), and after the Stage 32 deploy (`ce904d5`) on 2026-12-16, when all 43 files the site serves were identical to the repository, and after the Stage 33 deploy (`f9fe99f`) the same day, when all 46 were |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path. On Stage 32 (`ce904d5`), `fast-checks` and `full-e2e` passed and `relay-required` failed once: Chrome 159 on the runner refused to apply the joining page's own answer ("Fingerprint provided but no identity available") in `folder-input-fallback`, in code Stage 32 did not change. Run again, all four passed. On Stage 33 (`f9fe99f`), all four passed |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel), and after the Stage 32 deploy (`ce904d5`) on 2026-12-16, when all 43 files the site serves were identical to the repository, and after the Stage 33 deploy (`f9fe99f`) the same day, when all 46 were, and after the Stage 34 deploy (`1ce4130`), when all 46 were again |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path. On Stage 32 (`ce904d5`), `fast-checks` and `full-e2e` passed and `relay-required` failed once: Chrome 159 on the runner refused to apply the joining page's own answer ("Fingerprint provided but no identity available") in `folder-input-fallback`, in code Stage 32 did not change. Run again, all four passed. On Stage 33 (`f9fe99f`), all four passed, and on Stage 34 (`1ce4130`) |
 
 Also checked, outside the gates:
 
@@ -304,12 +334,10 @@ Also checked, outside the gates:
 - **A relayed session on the public site.** "Connected through a relay" was tested with a
   coturn container on one machine. Whether a phone on mobile data shows it with the public
   site's relay has not been seen.
-- **The visitor's address on Render.** Requests pass Cloudflare and then Render's proxy, so the
-  entry `TRUST_PROXY=1` takes is a Cloudflare edge; since Stage 32 the visitor is then taken
-  from `CF-Connecting-IP` (see "Behind A Reverse Proxy" in `docs/DEPLOYMENT.md`). That chain
-  comes from a published example, not a measurement on the live service, which needs two
-  networks: a phone on mobile data must not see a computer on Wi-Fi under Nearby devices. The
-  variable itself is set on the live service (checked on 2026-11-27).
+- **The visitor's address on Cloudflare.** Since Stage 35 the Worker groups nearby devices by
+  `CF-Connecting-IP`, which Cloudflare's network sets on every request; no header a visitor
+  sends is read. Whether that keeps two networks apart on the live site needs two networks to
+  see: a phone on mobile data must not see a computer on Wi-Fi under Nearby devices.
 - **A real folder picker.** Saving into a folder is tested with a stand-in for the browser's
   folder picker, which cannot be automated. The rules a real file system applies to names
   (reserved characters, length) are handled in code but were not exercised against one.
@@ -339,6 +367,17 @@ Also checked, outside the gates:
   with the HTML alone and with an automated browser. Google's and Bing's own tools (URL
   inspection, the rich results test) need the owner's account and were not used, and whether
   the site is in their indexes is up to them.
+- **Alerts on real devices** (Stage 35). The chime, the count in the title and the pop-ups
+  were tested in Chrome on Linux, and the vibration with a stand-in.
+  Whether a phone really vibrates, whether Safari plays the chime after the first tap, and
+  how Windows, macOS and Linux draw the pop-up have not been seen.
+- **Location in files straight from phones** (Stage 35). Tested with files the tests build
+  in each format, with Pillow's JPEG, PNG, WebP and TIFF files, and with a real JPEG sent
+  between two browsers. Photos and videos straight from an iPhone, a Pixel or a Samsung phone
+  have not been tried.
+- **Cloudflare's own servers, before the move** (Stage 35). The Worker and its Durable Object
+  were tested in `workerd`, Cloudflare's runtime, on this machine. They reach Cloudflare's
+  network when the site moves; the live check and the smoke test run against it then.
 
 ## Still To Do
 
@@ -352,7 +391,9 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
 1. One manual session on real hardware: a phone on mobile data and a laptop on Wi-Fi, in both
    directions, including Safari on iOS in download mode, a folder sent to Chrome on Windows, and
    several files dropped at once. Install Ephera as an app on both devices and send once from
-   the installed app (Stage 31).
+   the installed app (Stage 31). Send a photo taken with the phone's location on and check
+   the received copy (Stage 35), and leave the receiving page in the background to hear the
+   chime, feel the vibration and see the count in its title.
 2. In the same session: send a large file and switch the phone's network off for a few seconds
    mid-transfer (both pages should say "Reconnecting…" and the file should continue), and leave
    the phone untouched during a long transfer to see that its screen stays on.
@@ -364,6 +405,21 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
    import the site from Search Console, which covers Bing and the engines that use its index.
 
 ## Known Limits
+
+- **Location is removed where it is written** (Stage 35): in JPEG (with the further images
+  in one and a motion photo's video), HEIC, HEIF, AVIF, PNG, WebP, TIFF and the raw formats
+  built on it, and MP4, MOV and 3GP. Other files go as they are. The date and time, and the
+  camera's make and model, stay, and so does a place a person typed into a caption or a
+  file's name. A file that needs more than 256 MB of reading to check, or that is damaged, is
+  named on the send card as not fully checked.
+- **Pop-ups only on computers** (Stage 35): a phone's browser shows them only through a
+  service worker, which Ephera does not have. The chime plays after the first tap or key
+  press on the page, and vibration only where the browser offers it, as Chrome on Android
+  does, while the page is in view.
+- **Cloudflare's free plan** (Stage 35) takes 100,000 Worker requests a day, of which a visit
+  makes about three, and 100,000 Durable Object requests, where an incoming WebSocket message
+  counts as one twentieth. Past either, Cloudflare refuses new requests until midnight UTC.
+  Files never pass through it.
 
 - **The host's upload is shared** (Stage 34): it sends each device its own copy, so the
   devices it sends to divide its upload speed between them.

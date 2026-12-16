@@ -337,5 +337,18 @@
   - A room made with a host key passes to no guest while its owner reconnects; only that key
     makes a device its owner again
   - A device's name is its kind and browser from the user agent, and nothing else
+- Location, Alerts, Cloudflare and the Live Check (Stage 35):
+  - A location is only overwritten in place: the file keeps its size, name, type and date,
+    nothing outside its metadata changes, and nothing is decoded or encoded again
+  - With Remove location ticked, Send waits for the check, and every file a location was
+    found in goes as its cleaned copy; a file that could not be fully checked is said so
+    before it is sent
+  - No alert, pop-up or title names a file, a message, a device or a person; pop-ups close
+    when the page is in front again
+  - The Worker and its Durable Object keep nothing: no storage, cache or storage binding, and
+    Workers Logs, traces, Logpush and source maps off
+  - Both servers serve the same files with the same headers, endpoints, close codes and
+    limits, from shared code
+  - The live site is compared with the public repository every hour, in public
 
 If a behavior is not listed here, it is forbidden.

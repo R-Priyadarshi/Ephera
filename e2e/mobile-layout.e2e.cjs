@@ -1139,16 +1139,16 @@ async function runPageHead(browser, baseUrl) {
         homeScreenName: attr('meta[name="apple-mobile-web-app-title"]', 'content'),
         thirdParty: [...document.querySelectorAll('script[src], link[href], img[src]')]
           .map((el) => el.getAttribute('src') || el.getAttribute('href'))
-          .filter((value) => /^(https?:)?\/\//.test(value) && !value.startsWith('https://ephera.onrender.com/')),
+          .filter((value) => /^(https?:)?\/\//.test(value) && !value.startsWith('https://ephera.rpriyadarshi.workers.dev/')),
       };
     });
     assert(/^Ephera · /.test(head.title) && head.title.length <= 60, `page head: title "${head.title}"`);
     assert(head.description && head.description.length >= 70 && head.description.length <= 200, `page head: description "${head.description}"`);
-    assert.strictEqual(head.canonical, 'https://ephera.onrender.com/', 'page head: canonical address');
-    assert.strictEqual(head.ogUrl, 'https://ephera.onrender.com/', 'page head: og:url');
+    assert.strictEqual(head.canonical, 'https://ephera.rpriyadarshi.workers.dev/', 'page head: canonical address');
+    assert.strictEqual(head.ogUrl, 'https://ephera.rpriyadarshi.workers.dev/', 'page head: og:url');
     assert.strictEqual(head.ogTitle, head.title, 'page head: og:title');
     assert(head.ogDescription && head.ogDescription.length >= 50, 'page head: og:description');
-    assert.strictEqual(head.ogImage, 'https://ephera.onrender.com/social.jpg', 'page head: og:image');
+    assert.strictEqual(head.ogImage, 'https://ephera.rpriyadarshi.workers.dev/social.jpg', 'page head: og:image');
     assert.strictEqual(head.card, 'summary_large_image', 'page head: twitter:card');
     assert.deepStrictEqual(head.icons, ['/favicon.ico', '/favicon.svg', '/apple-touch-icon.png'], 'page head: icons, in the order browsers need');
     assert.deepStrictEqual(head.manifest, ['/manifest.webmanifest'], 'page head: the app description');
@@ -1173,7 +1173,7 @@ async function runPageHead(browser, baseUrl) {
     const robotsText = await robotsFile.text();
     assert(/^User-agent: \*$/m.test(robotsText) && /^Allow: \/$/m.test(robotsText), `robots.txt: ${robotsText}`);
     assert(!/^Disallow:/im.test(robotsText), 'robots.txt keeps search engines out of something');
-    assert(/^Sitemap: https:\/\/ephera\.onrender\.com\/sitemap\.xml$/m.test(robotsText), 'robots.txt: no sitemap');
+    assert(/^Sitemap: https:\/\/ephera\.rpriyadarshi\.workers\.dev\/sitemap\.xml$/m.test(robotsText), 'robots.txt: no sitemap');
     const sitemapFile = await fetch(`${baseUrl}sitemap.xml`);
     assert.strictEqual(sitemapFile.status, 200, 'sitemap.xml is not served');
     assert.strictEqual(sitemapFile.headers.get('content-type'), 'application/xml; charset=utf-8', 'sitemap.xml: kind of file');

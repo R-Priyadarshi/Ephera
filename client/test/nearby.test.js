@@ -123,11 +123,22 @@ function testDeviceKinds() {
   eq(kind('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0'), 'computer', 'Windows');
 }
 
+// The Cloudflare copy pings with a message (Stage 35): answered at once, and nothing else
+// about the list changes.
+function testAnswersPing() {
+  const { nearby, socket } = client();
+  socket.take();
+  socket.receive({ type: 'ping' });
+  eq(socket.take(), [{ type: 'pong' }], 'answers the ping');
+  eq(nearby.state.peers.map((p) => p.name), ['Teal Otter', 'Amber Falcon'], 'the list stays');
+}
+
 export async function runNearbyTest() {
   console.log('--- STARTING NEARBY DEVICES TEST ---');
   testAskAndHandOver();
   testAskedAndJoin();
   testNoLapseAndLeaving();
   testDeviceKinds();
+  testAnswersPing();
   console.log('--- NEARBY DEVICES TEST PASSED ---');
 }

@@ -1,8 +1,9 @@
 name: keep-awake
 
-# Render's free plan stops the app after 15 minutes without a visitor, and the next visitor
-# then waits about half a minute while it starts again. This opens the health check every
-# 10 minutes from 06:00 to 02:00 India time (UTC+5:30), so the site is ready during the day.
+# Since Stage 35 Ephera runs on Cloudflare, and the service on Render only sends visitors of the
+# old address on to it. Render's free plan stops that service after 15 minutes without a visitor,
+# and the next one then waits about half a minute. This opens its health check every 10 minutes
+# from 06:00 to 02:00 India time (UTC+5:30), so old links forward at once during the day.
 #
 # From 02:00 to 06:00 it is left to sleep on purpose: the free plan's 750 hours a month are
 # shared by every service on the account, and 20 hours a day uses about 620 of them.

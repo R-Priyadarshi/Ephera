@@ -8,6 +8,7 @@
  * - Catch anything other than readiness and capabilities being relayed through
  *   the signaling server (file metadata must stay on the peer-to-peer channel).
  * - Catch the dashboard deriving a passphrase key that is not bound to the connection.
+ * - Catch the Cloudflare Worker or its Durable Object using any of Cloudflare's storage.
  *
  * This is a lightweight guardrail, not a formal audit.
  */
@@ -20,6 +21,7 @@ const ROOT = path.join(__dirname, '..');
 const TARGETS = [
   { name: 'client', dir: path.join(ROOT, 'client') },
   { name: 'server', dir: path.join(ROOT, 'server'), ignoreRelPrefixes: ['server/test/'] },
+  { name: 'cloudflare', dir: path.join(ROOT, 'cloudflare'), ignoreRelPrefixes: ['cloudflare/test/'] },
 ];
 
 const IGNORE_DIRS = new Set([
@@ -27,6 +29,7 @@ const IGNORE_DIRS = new Set([
   '.git',
   'dist',
   '.ephera-dev-tls',
+  '.wrangler',
 ]);
 
 const TEXT_EXTS = new Set([
@@ -35,6 +38,7 @@ const TEXT_EXTS = new Set([
   '.cjs',
   '.html',
   '.css',
+  '.jsonc',
 ]);
 
 function isTextPath(p) {
@@ -95,6 +99,14 @@ const RULES = [
     targets: new Set(['server']),
     re: /\b(writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|mkdirSync|mkdir|mkdtempSync|mkdtemp|renameSync|rename|unlinkSync|unlink|rmSync|rm|rmdirSync|rmdir)\b/g,
     message: 'Potential disk write API found in server code (should remain RAM-only).',
+  },
+  {
+    // Each room lives in the Durable Object's memory only. Its storage, the cache and every
+    // storage binding (KV, D1, R2, queues and the like) stay unused.
+    id: 'cloudflare-storage',
+    targets: new Set(['cloudflare']),
+    re: /\.storage\b|\bcaches\b|"(?:kv_namespaces|d1_databases|r2_buckets|queues|vectorize|hyperdrive|analytics_engine_datasets|workflows|send_email)"/g,
+    message: 'Cloudflare storage found (the Worker and its Durable Object must keep nothing).',
   },
   {
     id: 'server-fs-promises-write',

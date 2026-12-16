@@ -5822,6 +5822,138 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: pictures have thumbnails on both devices, nothing else does ---`);
     }
 
+    async function runLocationScenario() {
+      const label = 'location';
+      // Stage 35: a photo goes without where it was taken, unless that is kept. The page's own
+      // encoder makes a real JPEG, and an EXIF block with a GPS position goes in after its
+      // first two bytes.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestCtxOptions: { acceptDownloads: true } });
+      const tiff = Buffer.alloc(128);
+      tiff.write('MM\0*', 0, 'latin1');
+      tiff.writeUInt32BE(8, 4);
+      const entry = (at, tag, type, count, value) => {
+        tiff.writeUInt16BE(tag, at);
+        tiff.writeUInt16BE(type, at + 2);
+        tiff.writeUInt32BE(count, at + 4);
+        tiff.writeUInt32BE(value, at + 8);
+      };
+      tiff.writeUInt16BE(1, 8);
+      entry(10, 0x8825, 4, 1, 26);
+      tiff.writeUInt16BE(4, 26);
+      entry(28, 1, 2, 2, 0x4e000000);
+      entry(40, 2, 5, 3, 80);
+      entry(52, 3, 2, 2, 0x45000000);
+      entry(64, 4, 5, 3, 104);
+      [52, 1, 31, 1, 1234, 100, 13, 1, 24, 1, 1890, 100].forEach((v, i) => tiff.writeUInt32BE(v, 80 + i * 4));
+      const position = tiff.subarray(80);
+      const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 136]), Buffer.from('Exif\0\0', 'latin1'), tiff]);
+
+      const send = async (summaryEnd) => {
+        await sender.setInputFiles('#file-input', [{ name: 'where.jpg', mimeType: 'image/jpeg', buffer: photo }]);
+        await sender.waitForFunction((end) => document.getElementById('send-selection-summary').textContent.endsWith(end), summaryEnd, { timeout: 10_000 });
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        const download = receiver.waitForEvent('download', { timeout: 30_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        return fs.readFileSync(await (await download).path());
+      };
+
+      let photo;
+      try {
+        const encoded = Buffer.from(await sender.evaluate(async () => {
+          const canvas = new OffscreenCanvas(32, 24);
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#2a6';
+          ctx.fillRect(0, 0, 32, 24);
+          const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 });
+          return Array.from(new Uint8Array(await blob.arrayBuffer()));
+        }));
+        photo = Buffer.concat([encoded.subarray(0, 2), app1, encoded.subarray(2)]);
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): the position is gone on arrival, every other byte is the same ---`);
+        const cleaned = await send(' Location will be removed from 1 photo.');
+        const outside = (b) => Buffer.concat([b.subarray(0, 2), b.subarray(2 + app1.length)]);
+        if (cleaned.length !== photo.length || cleaned.includes(position) || !outside(cleaned).equals(outside(photo))) {
+          throw new Error(`The received photo: ${cleaned.length} bytes, position ${cleaned.includes(position) ? 'still there' : 'gone'}, picture ${outside(cleaned).equals(outside(photo)) ? 'the same' : 'changed'}`);
+        }
+        const width = await receiver.evaluate(async (bytes) => (await createImageBitmap(new Blob([new Uint8Array(bytes)]))).width, Array.from(cleaned));
+        if (width !== 32) throw new Error(`The received photo does not open: width ${width}`);
+
+        console.log(`--- E2E (${label}): unticked, the photo goes as it is ---`);
+        await sender.evaluate(() => document.getElementById('strip-location').click());
+        const kept = await send(' 1 photo will be sent with where it was taken.');
+        if (!kept.equals(photo)) throw new Error('With the box unticked the photo was changed');
+        const removed = await sender.evaluate(() => window.__epheraE2E.locationsRemoved || 0);
+        if (removed !== 1) throw new Error(`Locations removed: ${removed}`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a photo's position is removed before sending unless kept ---`);
+    }
+
+    async function runAlertsScenario() {
+      const label = 'alerts';
+      // Stage 35: while nobody looks at the receiving device, what arrives is counted in its
+      // tab's title and shown in a pop-up that names nothing; coming back clears both.
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestCtxOptions: { permissions: ['notifications'] } });
+      const look = (away) => receiver.evaluate((hidden) => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+        document.hasFocus = () => !hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, away);
+      let from = 0;
+      const told = (n) => receiver.waitForFunction(({ n, from }) => (window.__epheraE2E.alerts || []).slice(from).filter((a) => a.counted).length === n, { n, from }, { timeout: 15_000 });
+      try {
+        const offered = await receiver.evaluate(() => !document.getElementById('alert-popups-row').hidden && document.getElementById('alert-popups').checked);
+        if (!offered) throw new Error('Pop-ups the browser already allows are not on');
+        // The person's own click, which also makes the sound ready.
+        await receiver.click('#ready-discard');
+        // Looking at it: anything counted while the devices connected is cleared.
+        await look(false);
+        const title = await receiver.title();
+        from = await receiver.evaluate(() => (window.__epheraE2E.alerts || []).length);
+        await receiver.evaluate(() => {
+          const Real = window.Notification;
+          window.__popups = [];
+          window.Notification = class extends Real {
+            constructor(heading, options) {
+              super(heading, options);
+              window.__popups.push(`${heading}: ${options.body}`);
+            }
+          };
+          Object.defineProperty(window.Notification, 'permission', { get: () => Real.permission });
+        });
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): a message and a file while away are counted, with a chime and a pop-up each ---`);
+        await look(true);
+        await sender.fill('#message-input', 'meet at the north gate');
+        await sender.waitForFunction(() => !document.getElementById('send-message').disabled, null, { timeout: 10_000 });
+        await sender.click('#send-message');
+        await told(1);
+        await sendOneFile(sender, 'plans-north-gate.pdf', crypto.randomBytes(4096));
+        await told(2);
+        // A second chime within a moment of the first is left out, so only the first is checked.
+        const away = await receiver.evaluate((i) => ({
+          title: document.title,
+          alerts: window.__epheraE2E.alerts.slice(i).filter((a) => a.counted).map((a, n) => `${a.kind}${a.chimed || n ? '' : ' silent'}${a.popup ? ' pop-up' : ''}`),
+          popups: window.__popups,
+        }), from);
+        const want = { title: `(2) ${title}`, alerts: ['message pop-up', 'received pop-up'], popups: ['Ephera: A message arrived', 'Ephera: Files received'] };
+        if (JSON.stringify(away) !== JSON.stringify(want)) throw new Error(`While away: ${JSON.stringify(away)}`);
+
+        console.log(`--- E2E (${label}): coming back clears the count ---`);
+        await look(false);
+        if (await receiver.title() !== title) throw new Error(`Title after coming back: ${await receiver.title()}`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: arrivals are told while away, without names, and cleared on return ---`);
+    }
+
     // Stage 33: the rows of offered batches on one device, as the person sees them.
     function offerRows(page, direction) {
       return page.evaluate((d) => Array.from(document.querySelectorAll(`#transfers .transfer-${d}`))
@@ -6820,6 +6952,8 @@ async function run() {
       await runSeveralDevicesScenario();
       await runPreviewScenario();
       await runNearbyScenario();
+      await runLocationScenario();
+      await runAlertsScenario();
       return;
     }
 
@@ -6949,6 +7083,23 @@ async function run() {
       await runSenderCloseMidTransferScenario();
       await runReceiverCancelMidTransferScenario();
       await runConnectDisconnectCyclesScenario({ cycles: 5 });
+      // Stages 32 to 34: they need nothing of the server but its address.
+      await runResumeAfterDropScenario();
+      await runOverallProgressScenario();
+      await runTextMessageScenario();
+      await runForgedMessageScenario();
+      await runOfferScenario();
+      await runForgedOfferScenario();
+      await runOfferReconnectScenario();
+      await runVanishedPeerScenario();
+      await runRefusedDescriptionScenario();
+      await runJoinCodeScenario();
+      await runJoinCodeMismatchScenario();
+      await runSeveralDevicesScenario();
+      await runPreviewScenario();
+      await runNearbyScenario();
+      await runLocationScenario();
+      await runAlertsScenario();
 
       if (PERF) {
         await runScenario({
@@ -7162,6 +7313,8 @@ async function run() {
     await runSeveralDevicesScenario();
     await runPreviewScenario();
     await runNearbyScenario();
+    await runLocationScenario();
+    await runAlertsScenario();
 
     await runScenario({
       label: 'gc-sessions',

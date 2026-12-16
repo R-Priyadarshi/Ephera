@@ -4,13 +4,27 @@ Ephera sends files **directly from one browser to another**. Nothing is uploaded
 
 ## Live Website
 
-**Production URL:** https://ephera.onrender.com
+**Production URL:** https://ephera.rpriyadarshi.workers.dev
+
+The old address, https://ephera.onrender.com, sends every visitor on to it.
 
 - Files travel over a WebRTC DataChannel between the two devices
 - The server only introduces the two browsers (signaling) and never receives a file
 - No accounts, no server-side storage, no transfer history, no payload logs
 - Optional passphrase adds AES-256-GCM encryption on top of WebRTC's own, verified on both devices before anything is sent
 - Works in every current browser: files are saved straight into a folder where the browser allows it, and delivered as a normal download everywhere else
+- Photos and videos go without where they were taken, unless you untick it: the location is overwritten in place, and nothing else in the file changes
+- Hosted on Cloudflare's free plan, where it answers at once at any hour; rooms live in memory only and Cloudflare's storage is never used
+
+### Check that the site runs this code
+
+Every hour the public [`live-check`](https://github.com/R-Priyadarshi/Ephera/actions/workflows/live-check.yml) job downloads each file of the app from the live site and compares it, byte for byte, with this repository: its log names the commit the site serves and lists the SHA-256 of every file. Anyone can run the same check from a clone:
+
+```bash
+node scripts/verify-live.cjs https://ephera.rpriyadarshi.workers.dev
+```
+
+It sees what any visitor is served. What the server runs cannot be seen from outside, which is why files and messages never pass through it and the passphrase does not depend on it.
 
 See `ZERO_MEMORY_MANIFESTO.md` for the non-negotiable constraints, and `docs/ARCHITECTURE_FREEZE_STAGE_23.0.md` for the one bounded exception to stream-only receiving.
 
@@ -23,6 +37,8 @@ See `ZERO_MEMORY_MANIFESTO.md` for the non-negotiable constraints, and `docs/ARC
 
 **Several devices at once.** Once a device is connected, **Add a device** (above **Send**) shows the invite and a new code for one more, up to eight. Files and messages go to the devices ticked in the list, each one accepts or declines its own batch and can send back, and **Remove** takes a device out of the room. Guests connect only to the device that made the room, never to each other; each connection has its own security code.
 
+**Privacy by default.** Before anything is sent, the line under the buttons says how many of the chosen photos and videos say where they were taken; **Remove location from photos and videos** (ticked each time the page opens) blanks it in JPEG, HEIC, HEIF, AVIF, PNG, WebP, TIFF and raw files, MP4, MOV and 3GP. While Ephera is in the background, a chime and a count in the tab's title, such as "(2) Ephera", say that something arrived; on a computer, pop-ups can be turned on, and they never show a name or a message.
+
 On the same Wi-Fi, devices with Ephera open find each other under **Nearby devices**: tap one, the other accepts, and they are connected without a link; both screens show the same security code. Text and links go as messages, a pasted screenshot is sent as a file, pictures show thumbnails, and the line at the top gives the speed and the time left.
 
 Ephera can also be installed as an app (Chrome or Edge on a computer, Chrome on Android, Safari's Add to Home Screen or Add to Dock): it opens in a window of its own, on the dashboard, and is otherwise the website. Nothing is stored on the device. `npm run build:app-images` redraws its icons and the screenshots that `client/manifest.webmanifest` names.
@@ -34,6 +50,7 @@ The heading at the top of the dashboard always says what to do next, and the lin
 - `client/`: the browser app. Transfer engine (ES modules, no bundler), the dashboard (`index.html`, `app.js`, `app.css`), the built landing page (`landing-react/`), and the two fonts the site serves itself (`fonts/`)
 - `client/premium-dashboard/`: React + Tailwind source of the landing page (`npm run build:embed` inside it rebuilds `client/landing-react/` and draws the landing page into `client/index.html` as HTML, so that it can be read without running anything)
 - `server/`: stateless signaling server (Node + `ws`) and the static app server
+- `cloudflare/`: the same server as a Cloudflare Worker with one Durable Object, which runs the public site
 - `docs/`: invariants, change gates, and one freeze note per build stage
 - `client/test/`, `server/test/`, `e2e/`: engine tests, server tests, and real two-browser WebRTC tests
 

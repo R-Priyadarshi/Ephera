@@ -1,0 +1,26 @@
+// The Cloudflare copy of Ephera (Stage 35): see cloudflare/worker.js and docs/DEPLOYMENT.md.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "ephera",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Files Cloudflare serves without running the Worker; built by scripts/build-cloudflare.cjs.
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "none"
+  },
+  // Every room lives in one object, in memory. Cloudflare's free plan offers only objects
+  // with SQLite storage; Ephera never writes to it.
+  "durable_objects": {
+    "bindings": [{ "name": "SIGNALING", "class_name": "Signaling" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Signaling"] }],
+  "workers_dev": true,
+  "preview_urls": false,
+  // Workers Logs and traces, Logpush, source maps and Wrangler's own usage reports: all off.
+  "observability": { "enabled": false },
+  "logpush": false,
+  "upload_source_maps": false,
+  "send_metrics": false
+}

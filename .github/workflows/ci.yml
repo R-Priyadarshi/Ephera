@@ -53,6 +53,32 @@ jobs:
       - name: Run mobile layout E2E gate
         run: npm run e2e:mobile
 
+  cloudflare:
+    name: cloudflare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # Wrangler needs a newer Node than the rest.
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            cloudflare/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix cloudflare
+
+      - name: Run the Cloudflare copy against the Node server
+        run: npm --prefix cloudflare test
+
   full-e2e:
     name: full-e2e
     if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}

@@ -8,6 +8,8 @@
  * - Read-only: no disk writes, no request logging.
  * - Serves only the shipped browser app. Tests, build sources, dotfiles and
  *   unknown file types under client/ are not reachable.
+ * - Needs nothing but Node itself: scripts/verify-live.cjs loads this file as it was in
+ *   earlier commits, on its own.
  */
 
 const fs = require('fs');
@@ -169,8 +171,40 @@ function serveStatic(rootDir, req, res, { setHeaders = null } = {}) {
   }
 }
 
+/**
+ * Every file the app serves from `rootDir`: '/'-separated paths relative to it, sorted. A
+ * file is listed when a request for its own path is answered with it, by the same rules as
+ * every request (resolveStaticFile), so the Cloudflare copy and the live check
+ * (scripts/build-cloudflare.cjs, scripts/verify-live.cjs) cannot disagree with this server.
+ */
+function listStaticFiles(rootDir) {
+  const root = path.resolve(rootDir);
+  const files = [];
+  const walk = (dir, top) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      // Hidden and private folders are never served; their contents need no look.
+      if (entry.name.startsWith('.') || (top && PRIVATE_TOP_LEVEL.has(entry.name))) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, false);
+      } else if (entry.isFile()) {
+        const rel = path.relative(root, full).split(path.sep).join('/');
+        const url = `/${rel.split('/').map(encodeURIComponent).join('/')}`;
+        const resolved = resolveStaticFile(root, url);
+        if (resolved.status === 200 && resolved.filePath === full) files.push(rel);
+      }
+    }
+  };
+  walk(root, true);
+  return files.sort();
+}
+
 module.exports = {
+  CONTENT_TYPES,
+  SEARCH_FILES,
+  APP_FILES,
   contentType,
   resolveStaticFile,
+  listStaticFiles,
   serveStatic,
 };

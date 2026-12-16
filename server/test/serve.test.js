@@ -477,6 +477,42 @@ async function testStrictTransportOnlyForRealHttpsHosts() {
   }
 }
 
+async function testOldAddressMovesOn() {
+  // Stage 35: a visitor to the old address is sent to the new one with the same path and
+  // query, and only there; the health checks still answer at the old address.
+  const app = await startAppServer();
+  const old = { Host: 'ephera.onrender.com', 'X-Forwarded-Proto': 'https' };
+  const newHome = /^https:\/\/(?!ephera\.onrender\.com)[a-z0-9.-]+\//;
+
+  try {
+    const moved = await httpGetWithHeaders(app.port, '/?role=join&roomId=e2e-1', old);
+    assert.strictEqual(moved.status, 308);
+    assert.match(moved.headers.location, newHome);
+    assert.ok(moved.headers.location.endsWith('/?role=join&roomId=e2e-1'), moved.headers.location);
+    assert.strictEqual(moved.headers['cache-control'], 'no-store');
+    assert.strictEqual(moved.headers['strict-transport-security'], 'max-age=31536000');
+
+    const file = await httpGetWithHeaders(app.port, '/app.js', { Host: 'EPHERA.ONRENDER.COM:443' });
+    assert.strictEqual(file.status, 308);
+    assert.ok(file.headers.location.endsWith('/app.js'), file.headers.location);
+
+    // A request that names a whole address does not choose where it is sent.
+    const sneaky = await httpGetWithHeaders(app.port, 'http://elsewhere.example/x', old);
+    assert.strictEqual(sneaky.status, 308);
+    assert.match(sneaky.headers.location, newHome);
+    assert.ok(!sneaky.headers.location.includes('elsewhere'), sneaky.headers.location);
+
+    for (const pathname of ['/healthz', '/readyz']) {
+      const health = await httpGetWithHeaders(app.port, pathname, old);
+      assert.strictEqual(health.status, 200, pathname);
+    }
+    const elsewhere = await httpGetWithHeaders(app.port, '/index.html', { Host: 'files.example' });
+    assert.strictEqual(elsewhere.status, 200);
+  } finally {
+    await app.stop();
+  }
+}
+
 async function testRefusedWebSocketCannotStopAppServer() {
   // The default policy refuses a WebSocket without a same-origin Origin header. A refused
   // socket that then sends a frame with a reserved opcode used to stop the whole process.
@@ -704,6 +740,7 @@ async function runServeTestSuite() {
   await testGracefulShutdownWithHungConnection();
   await testDefaultSameOriginPolicyOnAppServer();
   await testStrictTransportOnlyForRealHttpsHosts();
+  await testOldAddressMovesOn();
   await testRefusedWebSocketCannotStopAppServer();
   await testDisableSameOriginPolicyOverride();
   await testHealthAndRuntimeConfigEndpoints();

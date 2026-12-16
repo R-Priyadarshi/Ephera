@@ -1,0 +1,36 @@
+name: live-check
+
+# Proof, for anyone, that the live site runs the code in this repository. Every hour this
+# downloads each file of the app from the site, as a visitor's browser would, and compares it
+# byte for byte with the same file in the newest commits (scripts/verify-live.cjs). The log
+# names the commit the site serves and lists each file's SHA-256; a failed run means the site
+# served something that is in no commit, or did not answer.
+#
+# GitHub turns scheduled workflows off after 60 days without a commit; turn this one back on
+# with `gh workflow enable live-check.yml`.
+
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 50
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Compare the live site with this repository
+        run: node scripts/verify-live.cjs https://ephera.rpriyadarshi.workers.dev

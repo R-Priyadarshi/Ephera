@@ -27,6 +27,8 @@ import { runLivenessTest } from './liveness.test.js';
 import { runTransportStartOverTest } from './transport.start-over.test.js';
 import { runCpaceTest } from './cpace.test.js';
 import { runJoinCodeTest } from './join-code.test.js';
+import { runPhotoLocationTest } from './photo-location.test.js';
+import { runAlertsTest } from './alerts.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -60,6 +62,8 @@ async function main() {
   await runTransportStartOverTest();
   await runCpaceTest();
   await runJoinCodeTest();
+  await runPhotoLocationTest();
+  await runAlertsTest();
 }
 
 main().catch((err) => {

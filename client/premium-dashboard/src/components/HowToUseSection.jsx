@@ -3,7 +3,7 @@ const quickSteps = [
     title: 'Open Ephera on both devices',
     short: 'One device creates the room. The other one joins it.',
     details: [
-      'Open ephera.onrender.com on both devices and press Start a transfer. Any current browser works, on a computer or a phone.',
+      'Open ephera.rpriyadarshi.workers.dev on both devices and press Start a transfer. Any current browser works, on a computer or a phone.',
       'Keep both tabs open, and both devices awake and online, until the transfer has finished.',
       'The four numbered steps at the top of the screen (Room, Connect, Verify, Transfer) show where you are. The heading under them always says what to do next.'
     ]
@@ -123,6 +123,8 @@ const manualChapters = [
       ['Size limit in download mode', 'Shown on the button and sized to the device. A file that does not fit is refused before it starts, and the sender is told why.'],
       ['Test only', 'Receives and verifies the files, then keeps nothing. Handy for checking that two devices can reach each other.'],
       ['Ask me before each batch of files', 'Ticked at first. Each batch the other device sends shows its names, sizes and pictures here before anything of it is sent: Accept lets in exactly those files, Decline refuses them, and the sender is told. Untick it to take every batch once you have chosen how to receive.'],
+      ['Sound and vibration when something arrives', 'Ticked at first. While Ephera is in the background, a short chime plays and the tab counts what arrived, as in (2) Ephera, until you come back; a phone with Ephera open on screen vibrates. A device connecting, a batch waiting for an answer, a message, and files received or delivered all count.'],
+      ['Pop-ups while Ephera is in the background', 'On computers, once the browser allows them. A pop-up says only what kind of thing arrived, never a file name, a message or who sent it, as the system may keep it; it closes when you come back. Phones show pop-ups only for sites that install a part of themselves on the device, which Ephera never does.'],
       ['Stop', 'Every incoming row can be stopped. The sender is told and stops sending; a partial file is never reported as received.'],
       ['A slow device is fine', 'The receiver tells the sender how quickly it can take data, so a slow disk or a slow phone slows the transfer down instead of breaking it.']
     ]
@@ -136,6 +138,7 @@ const manualChapters = [
       ['Choose files', 'Selects one or many files. Each one is its own transfer, so one failing never pretends the rest failed too.'],
       ['Choose a folder', 'Selects every file inside a folder and keeps the folder layout. Browsers that cannot report the layout send the files flat instead.'],
       ['Drop zone', 'Drop files or folders onto it, or tap it to open the file picker. A new selection replaces the previous one.'],
+      ['Location in photos and videos', 'Phones and cameras record where a photo or video was taken inside the file. With Remove location ticked, as it is each time the page opens, Ephera blanks those few bytes before sending; the picture, its size and everything else in it stay exactly as they were. The line under the buttons says how many of the chosen files had a location. Untick it to send them as they are.'],
       ['When Send unlocks', 'Both devices are connected and run compatible versions, the passphrases match, and at least one file is chosen. The receiver can choose how to receive before or after you press Send. The line under Send names whatever is still missing.'],
       ['Sending priority', 'Under Advanced, from 1 to 10. When several files move at once, a higher value gets more turns. It does not make the connection itself faster.'],
       ['Cancel', 'Stops that file for good and tells the other device. A cancelled file does not continue; choose it again to send it from the first byte.'],

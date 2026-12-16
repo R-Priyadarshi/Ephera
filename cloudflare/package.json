@@ -1,0 +1,14 @@
+{
+  "name": "ephera-cloudflare",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "node ../scripts/build-cloudflare.cjs",
+    "deploy": "node ../scripts/build-cloudflare.cjs && wrangler deploy",
+    "test": "node test/worker.test.cjs",
+    "e2e": "node test/e2e.cjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  }
+}
