@@ -53,6 +53,12 @@ jobs:
       - name: Run mobile layout E2E gate
         run: npm run e2e:mobile
 
+      - name: Run connecting-without-internet E2E gate
+        run: npm run e2e:offline
+        env:
+          OFFLINE_ENGINES: chromium
+          OFFLINE_REQUIRE: chromium
+
   cloudflare:
     name: cloudflare
     runs-on: ubuntu-latest

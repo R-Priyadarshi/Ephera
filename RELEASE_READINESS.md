@@ -40,6 +40,12 @@ all 48 files and the headers the same, on this machine and in the workflow on Gi
 the second Search Console tag (`093cc1a`) it passed again, as did the smoke test and every job
 of `CI`. So did `19c0d62`, whose second block of structured data, saying Ephera is a free web
 app, is gone again: Google expects user ratings or reviews with it, and Ephera collects neither.
+After `53dc84d`, which took that block out, it passed again (all 48 files and the headers), as
+did the smoke test and every job of `CI`.
+
+Stage 36 (connecting without internet: two devices on one network swap QR codes in place of
+the server) follows, with the same rule for the rows that name it. It goes to a test address,
+`https://offline.ephera.pages.dev`, before the public site.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -279,6 +285,28 @@ passed: the zero-memory scan, `npm test`, the landing page's HTML check, the lay
 page's head names the new address) and the Cloudflare copy, now with Pages in front (see its
 row).
 
+Then, on Stage 36 (connecting without internet), these were run again and passed, on Node 22:
+the zero-memory scan; `npm test`, with the new tests of the codes (a code read back gives the
+exact description the browser is handed, and 26 kinds of bad code are refused); the fast E2E
+(46 scenarios; `forged-message` now also checks that a room ignores app frames); the full E2E
+(72 scenario checks and the GC check); the layout gate, whose start-page check now asks that
+the first action is on the first screen and the page is under 2,600 px at 320 px wide (it is
+2,460); the cross-browser gate, whose front door now expects the QR libraries to be fetched
+once the connect screen is up; the Cloudflare copy's tests; the relay gate (73 scenario checks); and the 100 MB run
+(peak heap growth about 1.4 MB, within 0.18 MB of the start after GC, peak `bufferedAmount`
+2.8 MB). One fast E2E run failed in `resume-many-files`, where the device that made the room
+never started the connection after the other joined, with no error on either page; the two
+runs after it passed. The new gate, `npm run e2e:offline`, passed in all 9 pairings of
+Chromium, Firefox and WebKit (both directions, SHA-256 verified, a cut-off file continued
+after a second swap of codes, and Leave), and in each engine with the network switched off;
+then again with every device's address hidden behind a `.local` name, as browsers do by
+default, where Firefox on this machine cannot look up those names and the second device's
+code was made again before it connected. In scratch copies, 24 changes were made to Stage
+36's code in turn; the tests caught 16, and 21 after tests were added. Of the three left, one
+is the 2,048-character limit, which no valid code comes near; one is the short wait that lets
+the goodbye reach the other device, which only matters on a slow network; and one ends a
+failed attempt at once in place of the 3 s the connection takes to give up by itself.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -289,7 +317,8 @@ row).
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34 and 35, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70 and 73 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks` |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35 and 36, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73 and 73 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
 | Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full) |
 | Live check | `npm run verify:live -- <site>` | pass on Stage 35, in `npm test` (a repository made for the test: its newest commit, an older one, too few commits, a changed file, a missing file, a weaker header and bad usage), and against the app server serving this stage, committed in a scratch clone: all 48 files and the four security headers the same. On GitHub, the `Live check` workflow runs it against the public site every hour; it passed after the Stage 35 deploy (`1bdf984`), all 48 files the same |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
@@ -345,6 +374,10 @@ Also checked, outside the gates:
   The smoke test does not look at the line that says how far a transfer has got, so that
   line has not been checked on the live site itself; the files the site serves are the ones
   tested.
+- **Connecting without internet on real devices** (Stage 36). Every automated run puts both
+  browsers on one machine and reads each code from a picture of the other's canvas. Phone
+  cameras reading a code off another screen, a phone's hotspot, and a Wi-Fi network with no
+  internet have not been tried by hand.
 - **A relayed session on the public site.** "Connected through a relay" was tested with a
   coturn container on one machine. Whether a phone on mobile data shows it with the public
   site's relay has not been seen.
@@ -422,6 +455,10 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
    GitHub names the new address. Left: Bing Webmaster Tools can import the site from Search
    Console, which covers Bing and the engines that use its index; if `sitemap.xml` still reads
    "Couldn't fetch" after a few days, submit it again.
+4. Connecting without internet (Stage 36) on real devices, at the test address: two phones,
+   or a phone and a laptop, with mobile data and Wi-Fi off and one device on the other's
+   hotspot. Each reads the other's code with its camera, a file goes each way, and Leave is
+   seen on the other device. Then Stage 36 goes to the public site.
 
 ## Known Limits
 
@@ -514,10 +551,15 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
   itself between the two devices. New rooms start with a passphrase for this reason.
 - **Received file names are made portable.** Characters Windows refuses (`< > : " | ? *`) become
   `_` on every platform, and very long names are shortened.
-- **Free-tier hosting sleeps at night.** The `keep-awake` workflow keeps the site running from
-  06:00 to 02:00 India time. Outside those hours, and when a scheduled run is late, the first
-  visitor waits about half a minute for the service to start, and so does a search engine's
-  crawler.
+- **The old address sleeps at night.** Since Stage 35 the site runs on Cloudflare and answers at
+  once. `https://ephera.onrender.com` only sends visitors on to it; the `keep-awake` workflow
+  keeps it running from 06:00 to 02:00 India time, and outside those hours, or when a run is
+  late, a visitor who uses it waits about half a minute before being sent on.
+- **Connecting without internet** (Stage 36) needs both devices to have opened Ephera while
+  online, since the page keeps nothing for later; a camera on each, or a photo of the other
+  code; and a network that lets the two reach each other, which guest and public Wi-Fi often
+  does not. It connects two devices only. See "Known Limits Left Open" in
+  `docs/ARCHITECTURE_FREEZE_STAGE_36.0.md`.
 - **Being found is up to search engines.** The page gives them everything they read (Stage
   30), but whether and where it appears is their decision, and the address is a subdomain of
   the host's. Google hears of the site only through links to it until it is added to Search

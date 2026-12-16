@@ -29,6 +29,7 @@ import { runCpaceTest } from './cpace.test.js';
 import { runJoinCodeTest } from './join-code.test.js';
 import { runPhotoLocationTest } from './photo-location.test.js';
 import { runAlertsTest } from './alerts.test.js';
+import { runOfflineCodeTest } from './offline-code.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -64,6 +65,7 @@ async function main() {
   await runJoinCodeTest();
   await runPhotoLocationTest();
   await runAlertsTest();
+  await runOfflineCodeTest();
 }
 
 main().catch((err) => {

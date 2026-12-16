@@ -160,6 +160,11 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/join-code.js`
   - Stage 33: join codes: made, shown, read back with a check digit, and the inputs both
     devices give CPace for one connection (`joinCodeRun`).
+- `client/offline-code.js`
+  - Stage 36: the QR codes two devices swap to connect without the server: what a browser
+    needs to reach the other one (ICE credentials, certificate fingerprint, DTLS role, host
+    addresses) and, in the first code, the passphrase. Every field is checked before SDP is
+    made of it again.
 - `client/photo-location.js`
   - Stage 35: `removeLocation`, where a photo or video was taken, overwritten in place before
     sending: JPEG (with MPF pictures and motion photos), HEIC/HEIF/AVIF, PNG, WebP, TIFF and
@@ -173,7 +178,8 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/vendor/`
   - `qrcode-generator.js` and `jsQR.js`, kept in the repository so that QR codes need no other
     site and fit the CSP. Neither is part of the page (Stage 29): `app.js` fetches the first
-    when a room is created and the second when someone scans (`loadVendorScript`).
+    when a room is created and the second when someone scans (`loadVendorScript`), and since
+    Stage 36 both once the connect screen is up (`prefetchForOffline`).
 - `client/app.js`
   - Wiring between the engine, signaling and the page:
     - Stage 34: `createPeerLink()` holds one connection to one other device: its transport,
@@ -520,8 +526,17 @@ All tests here run against the real engine stack using loopback transports (fast
     mode), sends files in both directions and compares the SHA-256 of what was downloaded.
   - Stage 29: before the pairings each engine goes through the front door by itself: the
     intro that opens onto the landing page, the landing page fetched on demand and fetched
-    again after a failure, and the invite QR code drawn by a library fetched on first use.
+    again after a failure, and the invite QR code drawn by a library fetched once the
+    connect screen is up (Stage 36).
     Stage 30: in each engine the landing page's HTML is taken over, not drawn again.
   - Uses the full `playwright` package; engines that are not installed are reported as skipped.
+- `e2e/offline.e2e.cjs`
+  - Stage 36 gate (`npm run e2e:offline`): two pages load, the server is stopped, and they
+    swap codes read from pictures, connect, send files both ways, continue a file cut off in
+    the middle after swapping again, and leave, in every pairing of Chromium, Firefox and
+    WebKit. Before that each engine shows "No internet" when its browser is offline.
+- `e2e/browsers.cjs`
+  - What the cross-browser and offline gates share: the app server, launching the engines,
+    and sending files between two pages with the received bytes compared by SHA-256.
 - `e2e/staging-smoke.cjs`
   - Three-check smoke test against a deployed URL.

@@ -265,6 +265,16 @@
             <p class="hint" id="invite-package-state"></p>
             <p class="hint" id="qr-pairing-state"></p>
           </article>
+          <article class="card card-offline" id="offline-card" aria-labelledby="offline-title">
+            <p class="eyebrow">No internet needed</p>
+            <h2 class="card-title" id="offline-title">Connect without internet</h2>
+            <p class="card-copy">Same Wi-Fi, or one device on the other's hotspot: the two swap QR codes and connect directly, with no server at all.</p>
+            <div class="actions">
+              <button class="btn btn-primary btn-lg" id="offline-show" type="button">Show my code</button>
+              <button class="btn btn-lg" id="offline-scan" type="button">Scan a code</button>
+            </div>
+            <p class="fine">Open Ephera while online and keep this tab open.</p>
+          </article>
         </section>
 
         <!-- Step 2: invite the other device -->
@@ -312,6 +322,35 @@
               </div>
               <p class="fine">The QR code contains the passphrase. Only show it to the person you are sending to.</p>
               <p class="hint" id="invite-qr-state"></p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Stage 36: connecting without internet, by swapping QR codes -->
+        <section class="card" id="offline-pair-card" aria-labelledby="offline-pair-title" hidden>
+          <div class="card-head">
+            <div>
+              <p class="eyebrow" id="offline-pair-eyebrow"></p>
+              <h2 class="card-title" id="offline-pair-title"></h2>
+            </div>
+            <span class="chip chip-wait" id="offline-pair-chip"><span class="pulse" aria-hidden="true"></span><span id="offline-pair-chip-text"></span></span>
+          </div>
+          <div class="invite-grid offline-grid">
+            <div class="invite-qr">
+              <canvas id="offline-qr-canvas" class="invite-qr-canvas" hidden></canvas>
+              <video id="offline-camera" class="qr-camera-preview" hidden playsinline muted></video>
+            </div>
+            <div class="invite-main">
+              <p class="card-copy" id="offline-pair-copy"></p>
+              <div class="actions">
+                <button class="btn btn-primary btn-lg" id="offline-pair-scan" type="button">Scan their code</button>
+                <button class="btn" id="offline-pair-show" type="button">Show my code again</button>
+                <button class="btn" id="offline-pair-image" type="button">QR from a picture</button>
+                <input id="offline-pair-image-input" type="file" accept="image/*" hidden>
+                <button class="btn btn-quiet" id="offline-pair-cancel" type="button">Cancel</button>
+              </div>
+              <p class="fine" id="offline-pair-fine"></p>
+              <p class="hint" id="offline-pair-state" aria-live="polite"></p>
             </div>
           </div>
         </section>

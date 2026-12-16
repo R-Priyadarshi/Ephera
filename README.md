@@ -14,6 +14,7 @@ The old address, https://ephera.onrender.com, sends every visitor on to it.
 - Optional passphrase adds AES-256-GCM encryption on top of WebRTC's own, verified on both devices before anything is sent
 - Works in every current browser: files are saved straight into a folder where the browser allows it, and delivered as a normal download everywhere else
 - Photos and videos go without where they were taken, unless you untick it: the location is overwritten in place, and nothing else in the file changes
+- No internet needed: two devices on the same Wi-Fi, or one on the other's hotspot, connect by showing each other a QR code, and no server takes part
 - Hosted on Cloudflare's free plan, where it answers at once at any hour; rooms live in memory only and Cloudflare's storage is never used
 
 ### Check that the site runs this code
@@ -40,6 +41,8 @@ See `ZERO_MEMORY_MANIFESTO.md` for the non-negotiable constraints, and `docs/ARC
 **Privacy by default.** Before anything is sent, the line under the buttons says how many of the chosen photos and videos say where they were taken; **Remove location from photos and videos** (ticked each time the page opens) blanks it in JPEG, HEIC, HEIF, AVIF, PNG, WebP, TIFF and raw files, MP4, MOV and 3GP. While Ephera is in the background, a chime and a count in the tab's title, such as "(2) Ephera", say that something arrived; on a computer, pop-ups can be turned on, and they never show a name or a message.
 
 On the same Wi-Fi, devices with Ephera open find each other under **Nearby devices**: tap one, the other accepts, and they are connected without a link; both screens show the same security code. Text and links go as messages, a pasted screenshot is sent as a file, pictures show thumbnails, and the line at the top gives the speed and the time left.
+
+**Without internet.** When there is no internet, or Ephera's server cannot be reached, the page says so and puts **Connect without internet** first. Device A presses **Show my code**; device B presses **Scan a code** and points its camera at it, then shows a code of its own, which A scans with **Scan their code** (a photo of a code works too, with **QR from a picture**). The two connect across the Wi-Fi or hotspot they share, encrypted with a passphrase that A's code carries, and both screens show the same security code. If the connection drops, swapping codes again continues the transfer from where it stopped. Both pages must have been opened while online, since nothing is stored on the device.
 
 Ephera can also be installed as an app (Chrome or Edge on a computer, Chrome on Android, Safari's Add to Home Screen or Add to Dock): it opens in a window of its own, on the dashboard, and is otherwise the website. Nothing is stored on the device. `npm run build:app-images` redraws its icons and the screenshots that `client/manifest.webmanifest` names.
 
@@ -80,7 +83,7 @@ Notes:
 - ICE/TURN config is excluded from invite links unless you tick **Include this network setup in the invite link**.
 - The room owner can change the join key and close the room under **Advanced → Room controls**; non-owners are refused.
 - Invite links include `autojoin=1`, so the second device joins immediately; receiving still requires an explicit choice.
-- QR pairing renders the code locally and scans with `BarcodeDetector` when available, with `jsQR` as the fallback. Both QR libraries come from this site and are fetched the first time they are needed, not with the page.
+- QR pairing renders the code locally and scans with `BarcodeDetector` when available, with `jsQR` as the fallback. Both QR libraries come from this site and are fetched the first time they are needed, or once the connect screen is up (connecting without internet needs them when nothing can be fetched), not with the page.
 - A join link goes straight to the dashboard and fetches neither the intro's extras nor the landing page. The page loads nothing from another site: fonts, scripts, styles and pictures are all served here. (Finding a route between two devices still asks the STUN server, and the relay when one is needed.)
 - If the other device drops out before connecting, or the link to the server blips, the host keeps its room and the invite keeps working.
 - If the connection drops in the middle of a transfer, both devices reconnect in the same room and the file continues from where it stopped. This lasts as long as both pages stay open; nothing is stored to make it work.
@@ -215,6 +218,12 @@ npx playwright install firefox webkit   # once
 npm run e2e:cross-browser
 ```
 
+Run the gate for connecting without internet. It loads two pages, stops the server, and has them swap codes read from pictures, connect, send files both ways, continue a file cut off in the middle, and leave, in every pairing of Chromium, Firefox and WebKit. `OFFLINE_HIDE_ADDRESSES=1` has each browser name its address with a made-up `.local` name, as a phone's browser does:
+
+```bash
+npm run e2e:offline
+```
+
 Run deploy-targeted staging smoke (expects a running environment URL):
 
 ```bash
@@ -232,7 +241,7 @@ npm run e2e:remote
 
 ### CI (GitHub Actions)
 
-- `fast-checks` runs on all pushes/PRs: `npm run scan` + `npm test` + `npm run e2e:fast` + `npm run e2e:mobile`.
+- `fast-checks` runs on all pushes/PRs: `npm run scan` + `npm test` + `npm run e2e:fast` + `npm run e2e:mobile` + `npm run e2e:offline` (Chromium).
 - `full-e2e` runs on `main`, scheduled runs, or manual dispatch.
 - `relay-required` runs on `main`, scheduled runs, or manual dispatch.
 - `staging-smoke` is manual (`workflow_dispatch`) and validates create/join, transport open, small transfer, and receiver-cancel abort on a deployed URL.

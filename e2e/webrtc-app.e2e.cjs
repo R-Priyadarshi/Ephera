@@ -2332,9 +2332,9 @@ async function run() {
       }
     }
 
-    // Neither QR library is part of the page. Each is fetched from the site the first time
-    // it is needed; a fetch that fails says so and leaves nothing half done, and asking
-    // again fetches again.
+    // Neither QR library is part of the page. Each is fetched from the site once the connect
+    // screen is up, or the first time it is needed; a fetch that fails says so and leaves
+    // nothing half done, and asking again fetches again.
     async function runQrOnDemandScenario() {
       const label = 'qr-on-demand';
       const senderCtx = await newContext();
@@ -2374,6 +2374,23 @@ async function run() {
           if (state.generator !== 'undefined' || state.reader !== 'undefined' || state.tags !== 0 || fetched[name].length !== 0) {
             throw new Error(`${name}: a QR library was part of the page load: ${JSON.stringify({ state, fetched: fetched[name] })}`);
           }
+        }
+
+        // Once the connect screen has been up a moment, each page fetches what draws and reads
+        // QR codes (Stage 36: connecting without internet cannot fetch them later), once. The
+        // blocked fetches fail; what follows is about fetching again on first use.
+        for (const [name, page, blockedScript, other] of [
+          ['sender', sender, 'qrcode-generator', 'jsQR'],
+          ['receiver', receiver, 'jsQR', 'qrcode'],
+        ]) {
+          const detector = await page.evaluate(() => typeof BarcodeDetector === 'function' && !/qrScanMode=jsqr/.test(location.search));
+          const expected = detector ? ['qrcode-generator.js'] : ['jsQR.js', 'qrcode-generator.js'];
+          const deadline = Date.now() + 10_000;
+          while (fetched[name].length < expected.length && Date.now() < deadline) await page.waitForTimeout(50);
+          await page.waitForFunction(({ s, o, d }) => !document.querySelector(`script[src*="${s}"]`) && (d || typeof window[o] === 'function'), { s: blockedScript, o: other, d: detector }, { timeout: 10_000 });
+          const names = fetched[name].map((pathname) => pathname.slice(pathname.lastIndexOf('/') + 1)).sort();
+          if (names.join() !== expected.join()) throw new Error(`${name}: the connect screen fetched ${JSON.stringify(fetched[name])} for QR codes`);
+          fetched[name].length = 0;
         }
 
         console.log(`--- E2E (${label}): the generator cannot be fetched ---`);
@@ -6671,11 +6688,31 @@ async function run() {
         const shown = await receiver.evaluate(() => (window.__epheraE2E.receivedMessages || []).length);
         if (shown !== 0 || downloads !== 0) throw new Error(`A forged message got through (shown=${shown}, downloads=${downloads})`);
         if (!(await receiver.evaluate(() => window.__epheraE2E.transportOpen))) throw new Error('The refusals tore the connection down');
+
+        console.log(`--- E2E (${label}): in a room, what only a connection without the server carries is ignored ---`);
+        // Stage 36: an app frame (META, reserved domain, flag 0x08) stands in for the server's
+        // messages only between two devices connected without it. Here it would undo the
+        // capabilities the server carried.
+        await sender.evaluate(() => {
+          const body = new TextEncoder().encode(JSON.stringify({ type: 'capabilities', payload: null }));
+          const frame = new Uint8Array(12 + body.length);
+          frame[0] = 0x05;
+          crypto.getRandomValues(frame.subarray(1, 9));
+          frame[1] |= 0x80;
+          frame[9] = 0x08;
+          frame[10] = body.length >> 8;
+          frame[11] = body.length & 0xff;
+          frame.set(body, 12);
+          window.__e2eRawSend(frame);
+        });
+        await receiver.waitForTimeout(1000);
+        const afterApp = await receiver.evaluate(() => ({ compatible: window.__epheraE2E.capabilitiesCompatible, open: window.__epheraE2E.transportOpen }));
+        if (afterApp.compatible !== true || afterApp.open !== true) throw new Error(`An app frame was taken in a room: ${JSON.stringify(afterApp)}`);
       } finally {
         try { await senderCtx.close(); } catch {}
         try { await receiverCtx.close(); } catch {}
       }
-      console.log(`--- E2E (${label}) PASS: a forged message over 64 KB is refused ---`);
+      console.log(`--- E2E (${label}) PASS: a forged message over 64 KB is refused, and a room ignores app frames ---`);
     }
 
     async function runNearbyScenario() {

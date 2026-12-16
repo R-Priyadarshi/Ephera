@@ -35,6 +35,7 @@
   - Pass Stage 33 regressions (`client/test/offer.test.js`, `liveness.test.js`, `transport.start-over.test.js`, `cpace.test.js` with the draft's test vectors, `join-code.test.js` with a relay in the middle; the signaling suite's join code tests; WebRTC `offers`, `forged-offer`, `offer-reconnect`, `vanished`, `refused-description`, `join-code` and `join-code-mismatch`; the layout gate's offer on a phone; the cross-browser pairings by code)
   - Pass Stage 34 regressions (the signaling suite's seat, removal, host key and session marker tests and the fuzzer's seat, removal and addressed-signal messages; WebRTC `several-devices`: four devices by invite and by code, a wrong code from one, sending to all and to the ticked ones, a decline, a reply, a leave and a removal; every single-guest scenario unchanged)
   - Pass Stage 35 regressions (`client/test/photo-location.test.js`: every format built byte by byte with a known location, found gone, nothing else changed, damaged and oversized files said to be unchecked; `client/test/alerts.test.js`; `server/test/verify-live.test.js`; the serve suite's `testOldAddressMovesOn`; `npm --prefix cloudflare test`, the Cloudflare copy side by side with the app server, and `npm --prefix cloudflare run e2e`, the browser suite against it; WebRTC `location` and `alerts`)
+  - Pass Stage 36 regressions (`client/test/offline-code.test.js`: codes made from each engine's SDP, read back into SDP, and every malformed or hostile code refused; `npm run e2e:offline`: with the server stopped, the page says so, two devices swap codes read from pictures, connect with matching security codes, send files both ways, continue a file cut off in the middle after swapping again, and leave, in every pairing of Chromium, Firefox and WebKit, and once with `OFFLINE_HIDE_ADDRESSES=1`)
   - Pass the zero-memory scan: `npm run scan` (since Stage 35 it also fails on any Cloudflare storage in `cloudflare/`)
   - Pass WebRTC E2E: `npm run e2e`
   - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
@@ -59,16 +60,17 @@ Branch protection should require this CI job check before merge:
 
 Upstream CI jobs validated by `required-checks`:
 
-- `fast-checks` (every push and pull request): `npm run scan`, `npm test`, `npm run e2e:fast`, `npm run e2e:mobile`
+- `fast-checks` (every push and pull request): `npm run scan`, `npm test`, `npm run e2e:fast`, `npm run e2e:mobile`, `npm run e2e:offline` (Chromium only)
 - `cloudflare` (every push and pull request): `npm --prefix cloudflare test`, on Node 22, which Wrangler needs
 - `full-e2e` (`main`, schedule, manual): `npm run e2e`
 - `relay-required` (`main`, schedule, manual): `npm run gates:relay-local` -> includes `npm run e2e:relay:required`
 - `nightly-signaling-stress` (schedule, manual): `npm run test:server:stress-heavy`
 
 Not run in CI (run locally before a release): `npm run e2e:perf` (100 MB transfer with heap and
-buffer sampling), `npm run e2e:soak`, and `npm run e2e:cross-browser` (needs
+buffer sampling), `npm run e2e:soak`, `npm run e2e:cross-browser` (needs
 `npx playwright install firefox webkit`; set `CROSS_BROWSER_REQUIRE=firefox,webkit` so a missing
-engine fails instead of being skipped).
+engine fails instead of being skipped), and `npm run e2e:offline` with Firefox and WebKit (the
+same install; `OFFLINE_REQUIRE=chromium,firefox,webkit`).
 
 Note: GitHub disables scheduled workflows after 60 days without repository activity. If the nightly
 runs stop, re-enable the workflow with `gh workflow enable ci.yml`. The same applies to
@@ -118,5 +120,7 @@ NOTE:
 - Logical version name (Stage 32): v0.32.0-nearby-frozen
 - Logical version name (Stage 33): v0.33.0-offers-and-codes-frozen
 - Logical version name (Stage 34): v0.34.0-several-devices-frozen
+- Logical version name (Stage 35): v0.35.0-location-alerts-live-check-frozen
+- Logical version name (Stage 36): v0.36.0-without-internet-frozen
 - This is a conceptual freeze marker, not a git tag yet
 - Git tagging will occur only when the full app is production-ready

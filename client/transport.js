@@ -23,6 +23,9 @@ const BUFFER_LOW_THRESHOLD = 2 * 1024 * 1024;
 const LIVENESS_BEAT_MS = 1000;
 const LIVENESS_QUIET_MS = 3000;
 
+// Stage 36: how long a description for a QR code may wait for this device's addresses.
+const GATHER_WAIT_MS = 5000;
+
 /**
  * Whether the other device is still there, from the bytes received over each candidate
  * pair. More on any pair since the last sample, and it is. A pair the browser drops takes
@@ -247,6 +250,49 @@ class EpheraTransport {
     if (!this.pc) return;
     await this.pc.setRemoteDescription(answer);
     await this._drainPendingIce();
+  }
+
+  // Stage 36, without internet: a description goes to the other device whole, in a QR
+  // code, so it waits until this device has found its addresses. Without ICE servers that
+  // takes a moment; past GATHER_WAIT_MS it goes with the ones it has.
+  async gatheredDescription() {
+    const pc = this.pc;
+    if (!pc) return null;
+    if (pc.iceGatheringState !== 'complete') {
+      await new Promise((resolve) => {
+        const timer = setTimeout(done, GATHER_WAIT_MS);
+        function check() {
+          if (pc.iceGatheringState === 'complete') done();
+        }
+        function done() {
+          clearTimeout(timer);
+          pc.removeEventListener('icegatheringstatechange', check);
+          resolve();
+        }
+        pc.addEventListener('icegatheringstatechange', check);
+      });
+    }
+    return this.destroyed || this.pc !== pc ? null : pc.localDescription;
+  }
+
+  // A last small frame, ahead of anything queued, from a page about to drop the connection
+  // (Stage 36: a goodbye with no server to carry it). True once the browser has taken it.
+  sendAtOnce(frame) {
+    if (this.destroyed || !this.channel || this.channel.readyState !== 'open') return false;
+    try {
+      this.channel.send(frame);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Resolves once everything handed to the channel has left this device, or after maxMs.
+  async flushed(maxMs) {
+    const until = Date.now() + maxMs;
+    while (this.channel && this.channel.readyState === 'open' && this.channel.bufferedAmount > 0 && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
   }
 
   async addIceCandidate(candidate) {
@@ -657,7 +703,9 @@ class EpheraTransport {
   _startScheduler() {
     if (this._schedulerRunning) return;
     this._schedulerRunning = true;
-    this._runScheduler().finally(() => {
+    // A frame that cannot be sent means the channel is gone. The streams waiting on it end
+    // when the transport is destroyed, once the page has decided what the loss means.
+    this._runScheduler().catch(() => {}).finally(() => {
       this._schedulerRunning = false;
     });
   }

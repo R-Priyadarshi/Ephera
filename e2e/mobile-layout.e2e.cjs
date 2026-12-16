@@ -615,8 +615,15 @@ async function runViewport(browser, baseUrl, width) {
     ], `dashboard start ${width}px`);
     await assertHidden(page, ['#invite-card', '#security-card', '#transfer-controls', '#disconnect'], `dashboard start ${width}px`);
     assertLayout(await readLayout(page, 'dashboard'), `dashboard start ${width}px`);
-    const startHeight = await page.evaluate(() => document.documentElement.scrollHeight);
-    assert(startHeight < 2200, `dashboard start ${width}px: page is ${startHeight}px tall; the first action must not be buried`);
+    // The first action is on the first screen. Below the two choices come nearby devices
+    // (Stage 32) and connecting without internet (Stage 36); the page as a whole stays short.
+    const start = await page.evaluate(() => ({
+      height: document.documentElement.scrollHeight,
+      firstAction: Math.round(document.querySelector('#launchpad-host').getBoundingClientRect().bottom),
+      screen: window.innerHeight,
+    }));
+    assert(start.firstAction <= start.screen, `dashboard start ${width}px: Create a room ends at ${start.firstAction}px, below the first screen (${start.screen}px)`);
+    assert(start.height < 2600, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-start-${width}.png`), fullPage: true });
 
     // 2. Host: invite + passphrase.

@@ -2,6 +2,24 @@
 
 ## 2026-12-16
 
+### Connect without internet (Stage 36)
+
+- **No internet, no problem.** Two devices on the same Wi-Fi, or one on the other's hotspot,
+  can connect with no internet at all, or when Ephera's server cannot be reached. One device
+  shows a QR code, the other scans it and shows its own, and the first scans that. Files go
+  straight across that network, encrypted with a passphrase that travels in the first code,
+  and both screens show the same security code. Everything else works as it does online:
+  accepting each batch, both directions, and a transfer that was cut off continuing once
+  the codes are swapped again.
+- **The page says when the server is out of reach.** With no network, or no answer from the
+  server, the top of the page says "No internet" or "Server unreachable" and puts Connect
+  without internet first. Once connected, it says "Connected without internet".
+- **Nothing to fetch later.** While the connect screen is up, the page fetches what draws
+  and reads the codes and every font it uses, so none of it is missing once the internet is
+  gone. Nothing is kept on the device: the page has to have been opened while online.
+- **Fixed:** a connection that dropped in the middle of sending a file left an uncaught error
+  behind in the browser's console.
+
 ### Photos without their location, alerts, a server that never sleeps, and proof of the code (Stage 35)
 
 - **Photos and videos go without where they were taken.** Phones and cameras write the place

@@ -79,6 +79,7 @@ import { sanitizeRoomJoinKey, parseInvitePackageText } from './invite-package.js
 import { buildInviteQrPayload } from './invite-qr.js';
 import { CpaceRun, POINT_BYTES } from './cpace.js';
 import { makeJoinCode, formatJoinCode, readJoinCode, joinCodeRun, joinCodesSupported } from './join-code.js';
+import { encodeOfferCode, encodeAnswerCode, readOfflineCode } from './offline-code.js';
 import {
   DownloadBudget,
   DownloadBudgetExceededError,
@@ -516,6 +517,23 @@ const startQrCameraBtn = document.getElementById('start-qr-camera');
 const stopQrCameraBtn = document.getElementById('stop-qr-camera');
 const inviteQrCanvas = document.getElementById('invite-qr-canvas');
 const qrCameraPreview = document.getElementById('qr-camera-preview');
+// Stage 36: connecting without internet.
+const offlineShowBtn = document.getElementById('offline-show');
+const offlineScanBtn = document.getElementById('offline-scan');
+const offlinePairCardEl = document.getElementById('offline-pair-card');
+const offlinePairEyebrowEl = document.getElementById('offline-pair-eyebrow');
+const offlinePairTitleEl = document.getElementById('offline-pair-title');
+const offlinePairChipTextEl = document.getElementById('offline-pair-chip-text');
+const offlineQrCanvas = document.getElementById('offline-qr-canvas');
+const offlineCameraEl = document.getElementById('offline-camera');
+const offlinePairCopyEl = document.getElementById('offline-pair-copy');
+const offlinePairScanBtn = document.getElementById('offline-pair-scan');
+const offlinePairShowBtn = document.getElementById('offline-pair-show');
+const offlinePairImageBtn = document.getElementById('offline-pair-image');
+const offlinePairImageInput = document.getElementById('offline-pair-image-input');
+const offlinePairCancelBtn = document.getElementById('offline-pair-cancel');
+const offlinePairFineEl = document.getElementById('offline-pair-fine');
+const offlinePairStateEl = document.getElementById('offline-pair-state');
 const qrPairingStateEl = document.getElementById('qr-pairing-state');
 
 const transferSection = document.getElementById('transfer-controls');
@@ -630,7 +648,11 @@ const nearbyVisibleEl = document.getElementById('nearby-visible');
 let nearbyHeldForStartUp = true;
 const nearby = new NearbyClient({
   url: SIGNALING_URL,
-  onChange: renderNearby,
+  // Its connection is also how the page notices that the server is out of reach (Stage 36).
+  onChange: (state) => {
+    renderNearby(state);
+    renderExperience();
+  },
   onAccepted: startNearbyRoom,
   onRoom: joinNearbyRoom,
 });
@@ -775,6 +797,13 @@ let inviteQrRequest = 0;
 let qrCameraStream = null;
 let qrScanTimer = null;
 let qrScanInFlight = false;
+// Stage 36: two devices connecting by swapping QR codes, without the server. Null, or
+// { first, step, camera, code, offer, answeredAt }. `first`: this device shows the first
+// code. `step`: 'preparing' while its code is made, 'code' while it is on screen, 'scan'
+// while the other one is looked for, 'connecting' once the first device has read both.
+// `offer` and `answeredAt`, on the second device: the first one's description, and when it
+// was read, for a code made again (offlineAttemptFailed).
+let offline = null;
 let pendingOutboundEntries = [];
 let pendingOutboundSource = 'none'; // 'none' | 'files' | 'folder'
 let sendDropzoneDragDepth = 0;
@@ -1946,7 +1975,9 @@ function getInviteQrPayload() {
 // browser has no detector of its own or the detector finds nothing. Most visits need
 // neither, and together they are almost as large as this file, so they are not part of the
 // page: each is fetched from this site, as a script like any other, the first time it is
-// wanted. A fetch that failed is not kept, so asking again tries again.
+// wanted, or once the connect screen is up (prefetchForOffline: connecting without internet
+// needs both when there may be no way to fetch them). A fetch that failed is not kept, so
+// asking again tries again.
 const VENDOR_QR_GENERATOR = 'vendor/qrcode-generator.js';
 const VENDOR_JSQR = 'vendor/jsQR.js';
 const VENDOR_RETRY_AFTER_MS = 4000;
@@ -2022,37 +2053,10 @@ function paintInviteQr(text) {
   }
 
   try {
-    const qr = window.qrcode(0, 'M');
-    qr.addData(text);
-    qr.make();
-
-    const quiet = 4;
-    const modules = qr.getModuleCount();
-    const cells = modules + (quiet * 2);
-    const targetSize = 280;
-    const scale = Math.max(2, Math.floor(targetSize / cells));
-    const px = cells * scale;
-
-    inviteQrCanvas.width = px;
-    inviteQrCanvas.height = px;
-    const ctx = inviteQrCanvas.getContext('2d');
-    if (!ctx) {
+    if (!drawQr(inviteQrCanvas, text)) {
       setQrPairingState('QR canvas unavailable.', false);
       return false;
     }
-
-    ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, px, px);
-    ctx.fillStyle = '#111111';
-    for (let y = 0; y < modules; y++) {
-      for (let x = 0; x < modules; x++) {
-        if (!qr.isDark(y, x)) continue;
-        ctx.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
-      }
-    }
-
-    inviteQrCanvas.hidden = false;
     lastInviteQrPayload = text;
     if (clearInviteQrBtn) clearInviteQrBtn.disabled = false;
     if (showInviteQrBtn) showInviteQrBtn.hidden = true;
@@ -2063,6 +2067,38 @@ function paintInviteQr(text) {
     setQrPairingState('Failed to render QR (payload too large or invalid).', false);
     return false;
   }
+}
+
+// Draws `text` as a QR code on `canvas` and shows it. Throws for text too long for a code.
+function drawQr(canvas, text) {
+  const qr = window.qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+
+  const quiet = 4;
+  const modules = qr.getModuleCount();
+  const cells = modules + (quiet * 2);
+  const targetSize = 280;
+  const scale = Math.max(2, Math.floor(targetSize / cells));
+  const px = cells * scale;
+
+  canvas.width = px;
+  canvas.height = px;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, px, px);
+  ctx.fillStyle = '#111111';
+  for (let y = 0; y < modules; y++) {
+    for (let x = 0; x < modules; x++) {
+      if (!qr.isDark(y, x)) continue;
+      ctx.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+    }
+  }
+  canvas.hidden = false;
+  return true;
 }
 
 let qrWorkCanvas = null;
@@ -2213,10 +2249,26 @@ function applyScannedQrRaw(rawValue, source, engine = '') {
   return true;
 }
 
-async function scanQrFromImageFile(file) {
+// Where the camera's picture is shown and what a code read by it, or from a picture, is
+// for: joining a room from the Join card, or connecting without internet (Stage 36).
+const JOIN_SCAN = {
+  video: qrCameraPreview,
+  apply: applyScannedQrRaw,
+  say: setQrPairingState,
+  unavailable: QR_READER_UNAVAILABLE_TEXT,
+  report: updateQrE2EState,
+  camera(on) {
+    if (startQrCameraBtn) startQrCameraBtn.disabled = on;
+    if (stopQrCameraBtn) stopQrCameraBtn.disabled = !on;
+  },
+};
+// The target of the camera while it is on.
+let qrScan = JOIN_SCAN;
+
+async function scanQrFromImageFile(file, target = JOIN_SCAN) {
   if (!file) {
-    setQrPairingState('No image selected for QR scan.', false);
-    updateQrE2EState({ source: 'image', status: 'empty' });
+    target.say('No image selected for QR scan.', false);
+    target.report({ source: 'image', status: 'empty' });
     return false;
   }
 
@@ -2226,17 +2278,17 @@ async function scanQrFromImageFile(file) {
     const decoded = await decodeQrFromSource(source);
     if (source && typeof source.close === 'function') source.close();
     if (decoded.unavailable) {
-      setQrPairingState(QR_READER_UNAVAILABLE_TEXT, false);
-      updateQrE2EState({ source: 'image', status: 'unavailable' });
+      target.say(target.unavailable, false);
+      target.report({ source: 'image', status: 'unavailable' });
       return false;
     }
-    return applyScannedQrRaw(decoded.raw, 'image', decoded.engine);
+    return await target.apply(decoded.raw, 'image', decoded.engine);
   } catch {
     if (source && typeof source.close === 'function') {
       try { source.close(); } catch {}
     }
-    setQrPairingState('Failed to decode QR from image.', false);
-    updateQrE2EState({ source: 'image', status: 'error' });
+    target.say('Failed to decode QR from image.', false);
+    target.report({ source: 'image', status: 'error' });
     return false;
   }
 }
@@ -2258,28 +2310,31 @@ function stopQrCamera({ silent = false } = {}) {
     qrCameraStream = null;
   }
 
-  if (qrCameraPreview) {
-    try { qrCameraPreview.pause(); } catch {}
-    try { qrCameraPreview.srcObject = null; } catch {}
-    qrCameraPreview.hidden = true;
+  const video = qrScan.video;
+  if (video) {
+    try { video.pause(); } catch {}
+    try { video.srcObject = null; } catch {}
+    video.hidden = true;
   }
 
-  if (stopQrCameraBtn) stopQrCameraBtn.disabled = true;
-  if (startQrCameraBtn) startQrCameraBtn.disabled = false;
-
-  if (!silent) setQrPairingState('QR camera stopped.', null);
-  updateQrE2EState();
+  qrScan.camera(false);
+  if (!silent) qrScan.say('QR camera stopped.', null);
+  qrScan.report();
 }
 
-async function startQrCameraScan() {
+async function startQrCameraScan(target = JOIN_SCAN) {
+  // One camera at a time: a scan for the other target stops.
+  if (qrCameraStream && qrScan !== target) stopQrCamera({ silent: true });
+  qrScan = target;
+  const video = target.video;
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-    setQrPairingState('Camera QR scan unavailable in this browser.', false);
-    updateQrE2EState({ source: 'camera', status: 'unsupported' });
+    target.say('Camera QR scan unavailable in this browser.', false);
+    target.report({ source: 'camera', status: 'unsupported' });
     return false;
   }
-  if (!(qrCameraPreview instanceof HTMLVideoElement)) {
-    setQrPairingState('Camera preview unavailable.', false);
-    updateQrE2EState({ source: 'camera', status: 'error' });
+  if (!(video instanceof HTMLVideoElement)) {
+    target.say('Camera preview unavailable.', false);
+    target.report({ source: 'camera', status: 'error' });
     return false;
   }
   if (qrCameraStream) return true;
@@ -2291,43 +2346,50 @@ async function startQrCameraScan() {
       video: { facingMode: 'environment' },
     });
   } catch {
-    setQrPairingState('Camera permission denied or unavailable.', false);
-    updateQrE2EState({ source: 'camera', status: 'denied' });
+    target.say('Camera permission denied or unavailable.', false);
+    target.report({ source: 'camera', status: 'denied' });
+    return false;
+  }
+  // Stopped, or turned to the other target, while the browser asked.
+  if (qrScan !== target) {
+    for (const t of qrCameraStream.getTracks()) {
+      try { t.stop(); } catch {}
+    }
+    qrCameraStream = null;
     return false;
   }
 
   try {
-    qrCameraPreview.srcObject = qrCameraStream;
-    qrCameraPreview.hidden = false;
-    await qrCameraPreview.play();
+    video.srcObject = qrCameraStream;
+    video.hidden = false;
+    await video.play();
   } catch {
     stopQrCamera({ silent: true });
-    setQrPairingState('Failed to start camera preview.', false);
-    updateQrE2EState({ source: 'camera', status: 'error' });
+    target.say('Failed to start camera preview.', false);
+    target.report({ source: 'camera', status: 'error' });
     return false;
   }
 
-  if (startQrCameraBtn) startQrCameraBtn.disabled = true;
-  if (stopQrCameraBtn) stopQrCameraBtn.disabled = false;
-  setQrPairingState('Scanning QR from camera...', null);
+  target.camera(true);
+  target.say('Scanning QR from camera...', null);
 
   qrScanTimer = setInterval(async () => {
-    if (!qrCameraPreview || qrCameraPreview.hidden || !qrCameraStream) return;
+    if (video.hidden || !qrCameraStream || qrScan !== target) return;
     if (qrScanInFlight) return;
     qrScanInFlight = true;
     try {
-      const decoded = await decodeQrFromSource(qrCameraPreview, { retryNow: false });
+      const decoded = await decodeQrFromSource(video, { retryNow: false });
       // Stopped while this frame was being read.
-      if (!qrCameraStream) return;
+      if (!qrCameraStream || qrScan !== target) return;
       if (decoded.unavailable) {
         stopQrCamera({ silent: true });
-        setQrPairingState(QR_READER_UNAVAILABLE_TEXT, false);
-        updateQrE2EState({ source: 'camera', status: 'unavailable' });
+        target.say(target.unavailable, false);
+        target.report({ source: 'camera', status: 'unavailable' });
         return;
       }
       if (!decoded.raw) return;
-      const ok = applyScannedQrRaw(decoded.raw, 'camera', decoded.engine);
-      if (ok) stopQrCamera({ silent: true });
+      const ok = await target.apply(decoded.raw, 'camera', decoded.engine);
+      if (ok && qrScan === target) stopQrCamera({ silent: true });
     } finally {
       qrScanInFlight = false;
     }
@@ -3027,6 +3089,7 @@ function renderShellView({ inRoom = false, channelLive = false, signalingOpen = 
     E2E_STATE.shellView = dashboardVisible ? 'dashboard' : 'landing';
   }
   syncNearby();
+  if (canReturnToLanding) prefetchForOffline();
 
   return dashboardVisible;
 }
@@ -3240,7 +3303,14 @@ function getGuide(g, security) {
   const inRoom = !!activeRoomId;
   const staged = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
 
+  if (offline && !link.transportOpen) return getOfflineGuide();
   if (!inRoom) {
+    if (serverUnreachable()) {
+      return {
+        title: navigator.onLine === false ? 'No internet. You can still connect.' : 'Ephera’s server cannot be reached. You can still connect.',
+        detail: 'Put both devices on the same Wi-Fi, or one on the other’s hotspot, and use Connect without internet below.',
+      };
+    }
     return {
       title: 'Send files straight to another device',
       detail: 'Create a room on one device and open the invite on the other. Files travel directly between the two browsers and are never stored on a server.',
@@ -3450,12 +3520,30 @@ function renderExperience(gate) {
     pillLabel = open.length === 1 ? 'Connected to 1 device' : `Connected to ${open.length} devices`;
     pillMeta = !allVerified ? 'Checking security…' : (allSecure ? 'Encrypted with your passphrase' : 'No passphrase set');
   }
+  // Stage 36: without the server.
+  if (offline && !link.transportOpen) {
+    pillState = 'waiting';
+    const connecting = offline.step === 'connecting' || (!offline.first && offline.step === 'code');
+    pillLabel = link.linkRecoveryActive ? 'Reconnecting…' : (connecting ? 'Connecting…' : 'Not connected');
+    pillMeta = 'Without internet';
+  } else if (offline && (pillState === 'secure' || pillState === 'open')) {
+    pillLabel = 'Connected without internet';
+  } else if (!inRoom && !offline && serverUnreachable()) {
+    pillState = 'trouble';
+    pillLabel = navigator.onLine === false ? 'No internet' : 'Server unreachable';
+    pillMeta = 'Connect without internet below';
+  }
   if (connPillEl) connPillEl.dataset.state = pillState;
   if (productSignalLabelEl) productSignalLabelEl.textContent = pillLabel;
   if (productSignalMetaEl) productSignalMetaEl.textContent = pillMeta;
 
   // Which cards are on screen
-  if (connectStageEl) connectStageEl.hidden = inRoom;
+  if (connectStageEl) {
+    connectStageEl.hidden = inRoom || !!offline;
+    // With no way to the server, connecting without it comes first.
+    connectStageEl.dataset.noServer = String(!inRoom && serverUnreachable());
+  }
+  renderOffline();
   // Stage 34: a host with a device connected invites the next one into the seat it added.
   const inviting = isInitiator && anyLinkOpen() && multiDevice();
   if (inviteCardEl) {
@@ -4676,6 +4764,9 @@ const META_FLAG_ENCRYPTED = 0x01;
 // A reserved-domain META frame with this flag (and not the encrypted one) is a greeting:
 // its payload is the sender's link nonce. Older builds ignore unencrypted frames there.
 const META_FLAG_HELLO = 0x02;
+// Stage 36: a reserved-domain META frame with only this flag carries, as JSON, what the
+// server carries on other connections: { type: 'capabilities' | 'ready', payload }.
+const META_FLAG_APP = 0x08;
 const MAX_RECEIPT_PLAINTEXT_BYTES = 1024;
 
 /* ---------- One connection to one other device (Stage 34) ----------
@@ -4814,9 +4905,9 @@ function createPeerLink() {
   // Tells this connection's device, and no other, that it is being left (Stage 26).
   function sendLeaving() {
     try {
-      if (activeRoomId && ws && ws.readyState === WebSocket.OPEN) {
-        sendApp('ready', { value: false, cryptoMode: getLocalCryptoMode(), leaving: true }, peerId);
-      }
+      const goodbye = { value: false, cryptoMode: getLocalCryptoMode(), leaving: true };
+      if (offline) sendAppFrame({ type: 'ready', payload: goodbye }, { atOnce: true });
+      else if (activeRoomId && ws && ws.readyState === WebSocket.OPEN) sendApp('ready', goodbye, peerId);
     } catch {}
   }
 
@@ -5366,6 +5457,12 @@ function createPeerLink() {
       return;
     }
 
+    // Only a connection made without the server has nothing else to carry these.
+    if (flags === META_FLAG_APP) {
+      if (offline) handleInboundAppFrame(frame.subarray(12, 12 + metaLen));
+      return;
+    }
+
     const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
     if (!encrypted) {
       if ((flags & META_FLAG_HELLO) !== 0) handleInboundLinkHello(frame.subarray(12, 12 + metaLen));
@@ -5736,13 +5833,17 @@ function createPeerLink() {
     renderStateStrip();
   }
 
-  function createTransport() {
+  // `withoutServer` (Stage 36): the descriptions go by QR code, whole, and only this
+  // device's own addresses can be in them, so no ICE server is asked and none is told.
+  function createTransport({ withoutServer = false } = {}) {
     linkEpoch += 1;
     resetLinkBinding();
     localLinkNonce = createLinkNonce();
-    transport = new EpheraTransport({
-      sendCandidate: (candidate) => sendSignal({ candidate }, peerId),
-    }, getIceServers() || undefined, getRtcConfig() || undefined);
+    transport = withoutServer
+      ? new EpheraTransport(null, [])
+      : new EpheraTransport({
+        sendCandidate: (candidate) => sendSignal({ candidate }, peerId),
+      }, getIceServers() || undefined, getRtcConfig() || undefined);
 
     transport.onOpen = () => {
       transportOpen = true;
@@ -5777,20 +5878,8 @@ function createPeerLink() {
     transport.onError = handleTransportEnded;
     transport.onState = handleTransportState;
 
-    // If no channel appears soon, say why that might be.
-    clearConnectGuidance();
-    connectSlowTimer = setTimeout(() => {
-      connectSlowTimer = null;
-      if (transportOpen || !transport) return;
-      connectSlow = true;
-      renderStateStrip();
-    }, CONNECT_SLOW_MS);
-    connectDeadlineTimer = setTimeout(() => {
-      connectDeadlineTimer = null;
-      if (transportOpen || !transport) return;
-      addActivity('warn', 'No connection before the deadline; giving up on this attempt');
-      handleTransportEnded();
-    }, E2E_CONNECT_DEADLINE_MS || CONNECT_DEADLINE_MS);
+    // Without the server, the attempt starts once both codes are read (acceptAnswer).
+    if (!withoutServer) watchConnectAttempt();
 
     // Drain any candidates that arrived before transport existed.
     if (pendingIce.length > 0) {
@@ -5805,6 +5894,81 @@ function createPeerLink() {
 
     // Listen for peer control frames (ABORT + META receipt) for outbound transfers.
     transport.addEventListener('chunk', onTransportControlFrame);
+  }
+
+  // If no channel appears soon, say why that might be; give up on an attempt that goes on.
+  function watchConnectAttempt() {
+    clearConnectGuidance();
+    connectSlowTimer = setTimeout(() => {
+      connectSlowTimer = null;
+      if (transportOpen || !transport) return;
+      connectSlow = true;
+      renderStateStrip();
+    }, CONNECT_SLOW_MS);
+    connectDeadlineTimer = setTimeout(() => {
+      connectDeadlineTimer = null;
+      if (transportOpen || !transport) return;
+      addActivity('warn', 'No connection before the deadline; giving up on this attempt');
+      handleTransportEnded();
+    }, E2E_CONNECT_DEADLINE_MS || CONNECT_DEADLINE_MS);
+  }
+
+  /* ---------- Without the server (Stage 36) ---------- */
+
+  // The first device's description, for its code. A code shown before and not answered
+  // is replaced.
+  async function describeOffer() {
+    if (transport && !transportOpen) resetPeerLink();
+    createTransport({ withoutServer: true });
+    await transport.createOffer();
+    noteDescriptionRetry();
+    return transport ? transport.gatheredDescription() : null;
+  }
+
+  // The second device's description, answering the first one's code. After a drop it
+  // replaces the connection that was lost, so what was cut off can continue.
+  async function describeAnswer(offer) {
+    if (transport) {
+      if (transportOpen) beginLinkRecovery({ wasOpen: true });
+      else resetPeerLink();
+    }
+    createTransport({ withoutServer: true });
+    await transport.handleOffer(offer);
+    noteDescriptionRetry();
+    return transport ? transport.gatheredDescription() : null;
+  }
+
+  // The first device has read the second one's code: the two can find each other now.
+  async function acceptAnswer(answer) {
+    if (!transport || transportOpen) return false;
+    await transport.handleAnswer(answer);
+    watchConnectAttempt();
+    return true;
+  }
+
+  // What the server would carry between the two devices (abilities, readiness, a goodbye)
+  // goes over the connection instead.
+  function sendAppFrame(app, { atOnce = false } = {}) {
+    if (!transport || !transportOpen) return false;
+    const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_APP, _enc.encode(JSON.stringify(app)));
+    if (!frame) return false;
+    if (atOnce) return transport.sendAtOnce(frame);
+    transport.send(frame).catch(() => {});
+    return true;
+  }
+
+  function handleInboundAppFrame(payload) {
+    let app = null;
+    try { app = JSON.parse(_dec.decode(payload)); } catch {}
+    if (app && (app.type === 'capabilities' || app.type === 'ready')) handleAppSignal(app);
+  }
+
+  // A goodbye given to the connection is on its way before the connection is closed under it.
+  async function letGoodbyeLeave() {
+    if (!transport) return;
+    await transport.flushed(300);
+    // Handed over is not yet sent: a moment more.
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
   function clearConnectGuidance() {
@@ -5896,6 +6060,14 @@ function createPeerLink() {
     const hadLiveTransfers = hasLiveTransfers();
     const hadOwnTransfers = ownLiveTransfers > 0 || hasUnconfirmedOutbound();
 
+    // Without the server, an attempt that did not connect, a first one or one replacing a
+    // lost connection, is tried again by swapping codes.
+    if (!wasOpen && offline && activeRoomId) {
+      resetPeerLink();
+      offlineAttemptFailed();
+      return;
+    }
+
     // A working connection dropped, or an attempt to replace one did not work out: keep the
     // room and connect again, so interrupted transfers can continue (Stage 26). Not when the
     // other device has said it is leaving.
@@ -5974,7 +6146,11 @@ function createPeerLink() {
       if (E2E_STATE) E2E_STATE.linkRecoveryActive = true;
       linkRecoveryTimer = setTimeout(giveUpLinkRecovery, LINK_RECOVERY_MS);
       addActivity('conn', 'Connection to the other device lost; reconnecting in the same room');
-      showNotice({
+      showNotice(offline ? {
+        tone: 'warn',
+        title: 'Connection lost. Swap codes again',
+        text: 'Transfers that were running continue from where they stopped once the two devices are connected again.',
+      } : {
         tone: 'warn',
         title: 'Connection lost. Reconnecting…',
         text: 'The room is still open. Transfers that were running continue from where they stopped once the other device is back.',
@@ -5982,7 +6158,8 @@ function createPeerLink() {
     }
     setStatus('Reconnecting to the other device…');
 
-    if (isInitiator) scheduleRecoveryOffer();
+    if (offline) restartOfflinePairing();
+    else if (isInitiator) scheduleRecoveryOffer();
     else if (!ws || ws.readyState !== WebSocket.OPEN) scheduleSignalingReconnect();
     updateSendButton();
     scheduleOverallRender({ now: true });
@@ -6236,6 +6413,15 @@ function createPeerLink() {
     if (state !== lastIceState) {
       addActivity('conn', `ICE state: ${state}`);
       lastIceState = state;
+    }
+    // Stage 36: without the server nothing can carry an ICE restart, so a connection that
+    // failed is over now rather than once it has gone quiet. Before it opened, too: Firefox
+    // gives up on a second device's attempt about five seconds after its code is shown when
+    // it cannot reach the first device by the name that one gave, and the second device then
+    // shows a fresh code at once (offlineAttemptFailed).
+    if (offline) {
+      if (state === 'failed') handleTransportEnded();
+      return;
     }
     if (!isInitiator) return;
     if (!transportOpen) return;
@@ -8521,6 +8707,11 @@ function createPeerLink() {
     markPeerGone() { peerPresent = false; },
     useJoinCode(code) { joinCode = code; },
     sendLeaving,
+    describeOffer,
+    describeAnswer,
+    acceptAnswer,
+    sendAppFrame,
+    letGoodbyeLeave,
     get activeSenders() { return activeSenders; },
     get capabilitiesCompatible() { return capabilitiesCompatible; },
     get compatibilityReason() { return compatibilityReason; },
@@ -9025,7 +9216,7 @@ function canRecoverWaitingRoom() {
 }
 
 function sessionWantsSignaling() {
-  return !!(activeRoomId && (anyLinkOpen() || anyLinkRecovering() || canRecoverWaitingRoom()));
+  return !!(!offline && activeRoomId && (anyLinkOpen() || anyLinkRecovering() || canRecoverWaitingRoom()));
 }
 
 function scheduleSignalingReconnect() {
@@ -9613,6 +9804,12 @@ function connectSignaling(roomId, initiator, roomJoinKey, nameplate = null) {
 // `to`: the guest a signal is for, on the device that made the room (Stage 34). Without it
 // a guest's goes to the host, and the host's to every guest.
 function sendSignal(payload, to = null) {
+  // Stage 36: without the server, descriptions go by QR code, whole, and what the devices
+  // tell each other goes over their connection.
+  if (offline) {
+    if (payload && payload.app) link.sendAppFrame(payload.app);
+    return;
+  }
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(to ? { type: 'signal', to, payload } : { type: 'signal', payload }));
   }
@@ -9993,11 +10190,404 @@ function dropTransferLedgerEntry(entry) {
 // waits for it. Bounded by the number of transfers that can be open at once.
 const INBOUND_ATTEMPT_WAIT_MS = 60 * 1000;
 
+/* ---------- Without internet (Stage 36) ----------
+ *
+ * Two devices on one network swap QR codes (client/offline-code.js): the first device
+ * shows its offer, the second reads it and shows its answer, the first reads that. No
+ * server introduces them, and nothing in the session reaches for one. Everything else is
+ * the session as it is with a room: the same checks, transfers and recovery.
+ */
+
+// Stands in for a room, so that the page shows the session as it shows one.
+const OFFLINE_ROOM_ID = 'offline';
+// How long a second device makes its code again while the first one has not used it.
+const OFFLINE_ANSWER_LIFE_MS = 2 * 60 * 1000;
+const OFFLINE_FAILED_TEXT = 'Check that both devices are on the same Wi-Fi, or one on the other’s hotspot. Some public Wi-Fi keeps devices apart; a phone’s hotspot does not. Then swap codes again.';
+const OFFLINE_SCAN = {
+  video: offlineCameraEl,
+  apply: readScannedOfflineCode,
+  say: setOfflineState,
+  unavailable: 'Could not load the QR code reader. It is fetched while the page is online: reload the page once there is internet.',
+  report() {},
+  camera(on) {
+    if (offline) offline.camera = on;
+    renderOffline();
+  },
+};
+
+let offlinePrefetchTimer = null;
+let offlinePrefetched = false;
+
+// What connecting without the server needs: what draws and reads the codes, and every font
+// the page draws with. Fetched while the connect screen is up, when the server can most
+// likely still be reached, so that none of it is missing once it cannot.
+function prefetchForOffline() {
+  if (offlinePrefetched || offlinePrefetchTimer) return;
+  offlinePrefetchTimer = setTimeout(() => {
+    offlinePrefetchTimer = null;
+    // A join link went on into a room: asked again once the room is left.
+    if (activeRoomId || ws) return;
+    offlinePrefetched = true;
+    ensureQrGenerator({ retryNow: false }).catch(() => {});
+    if (!QR_DETECTOR_SUPPORTED || QR_SCAN_MODE === 'jsqr') ensureJsQr({ retryNow: false }).catch(() => {});
+    if (document.fonts) for (const face of document.fonts) face.load().catch(() => {});
+  }, 1500);
+}
+
+// Whether the server is out of reach, as far as this page can tell: the browser has no
+// network at all, or the search for nearby devices has tried and failed.
+function serverUnreachable() {
+  return navigator.onLine === false || (nearby.wanted && nearby.failures > 0 && !nearby.state.on);
+}
+
+function setOfflineState(text, ok = null) {
+  if (!offlinePairStateEl) return;
+  offlinePairStateEl.textContent = text || '';
+  offlinePairStateEl.classList.toggle('is-ok', ok === true);
+  offlinePairStateEl.classList.toggle('is-warn', ok === false);
+}
+
+function beginOfflinePairing(first) {
+  if (offline || activeRoomId || ws || roomEntryInFlight) return false;
+  clearNotice();
+  offline = { first, step: '', camera: false, code: '', offer: null, answeredAt: 0 };
+  syncNearby();
+  return true;
+}
+
+function enterOfflineSession() {
+  activeRoomId = OFFLINE_ROOM_ID;
+  createRoomBtn.disabled = true;
+  joinRoomBtn.disabled = true;
+  disconnectBtn.disabled = false;
+}
+
+// The first device holds the passphrase: the one set here, or a new one.
+async function startOfflineAsFirst() {
+  if (!beginOfflinePairing(true)) return;
+  if (!getLocalPassphrase() && passphraseInput) {
+    passphraseInput.value = generateEphemeralPassphrase();
+    onPassphraseChanged();
+  }
+  enterOfflineSession();
+  await showOfflineCode();
+}
+
+// The second device's session starts once it has read the first code.
+function startOfflineAsSecond() {
+  if (!beginOfflinePairing(false)) return;
+  offline.step = 'scan';
+  renderExperience();
+  startQrCameraScan(OFFLINE_SCAN);
+}
+
+async function paintOfflineCode(code) {
+  if (!(await ensureQrGenerator())) {
+    setOfflineState('Could not load the QR code generator. It is fetched while the page is online: reload the page once there is internet.', false);
+    return;
+  }
+  try {
+    drawQr(offlineQrCanvas, code);
+  } catch {
+    setOfflineState('This code is too long to draw.', false);
+  }
+}
+
+// A fresh offer each time: a code seen before is never the one that connects.
+async function showOfflineCode() {
+  const epoch = sessionEpoch;
+  if (qrScan === OFFLINE_SCAN) stopQrCamera({ silent: true });
+  offline.step = 'preparing';
+  offline.code = '';
+  renderExperience();
+  let code = null;
+  try {
+    const description = await link.describeOffer();
+    code = description && encodeOfferCode(description, getLocalPassphrase());
+  } catch {}
+  if (epoch !== sessionEpoch || !offline) return;
+  if (!code) {
+    failOffline();
+    return;
+  }
+  offline.code = code;
+  offline.step = 'code';
+  renderExperience();
+  await paintOfflineCode(code);
+}
+
+// The camera stays on while the answer is made: a page using the camera may name its real
+// address, which the first device can reach where it cannot look up a made-up name.
+async function makeOfflineAnswer() {
+  const epoch = sessionEpoch;
+  offline.step = 'preparing';
+  offline.code = '';
+  renderExperience();
+  let code = null;
+  try {
+    const description = await link.describeAnswer(offline.offer);
+    code = description && encodeAnswerCode(description);
+  } catch {}
+  if (qrScan === OFFLINE_SCAN) stopQrCamera({ silent: true });
+  if (epoch !== sessionEpoch || !offline) return;
+  if (!code) {
+    failOffline();
+    return;
+  }
+  offline.code = code;
+  offline.step = 'code';
+  renderExperience();
+  await paintOfflineCode(code);
+}
+
+// A code read on this device, by the camera or from a picture.
+async function readScannedOfflineCode(raw) {
+  if (!offline || offline.step !== 'scan') return false;
+  if (!raw) {
+    setOfflineState('No QR code found in this picture. Take it closer, with the whole code in it.', false);
+    return false;
+  }
+  const read = readOfflineCode(raw);
+  if (!read) {
+    setOfflineState('This is not a code for connecting without internet. Scan the one on the other device.', false);
+    return false;
+  }
+  if (read.kind !== (offline.first ? 'answer' : 'offer')) {
+    setOfflineState(offline.first
+      ? 'This is a first device’s code. Scan the one the other device shows once it has scanned yours.'
+      : 'This code is for the first device. Scan the code the first device shows.', false);
+    return false;
+  }
+  setOfflineState('', null);
+
+  if (offline.first) {
+    const epoch = sessionEpoch;
+    offline.step = 'connecting';
+    stopQrCamera({ silent: true });
+    renderExperience();
+    let accepted = false;
+    try { accepted = await link.acceptAnswer(read.description); } catch {}
+    if (epoch === sessionEpoch && offline && !accepted && !link.transportOpen) {
+      link.resetPeerLink();
+      offlineAttemptFailed();
+    }
+    return true;
+  }
+
+  if (!activeRoomId) enterOfflineSession();
+  if (read.passphrase && read.passphrase !== getLocalPassphrase() && passphraseInput) {
+    passphraseInput.value = read.passphrase;
+    onPassphraseChanged();
+  }
+  offline.offer = read.description;
+  offline.answeredAt = Date.now();
+  await makeOfflineAnswer();
+  return true;
+}
+
+// An attempt that did not connect. A second device whose code the first one may still
+// scan makes it again; otherwise the codes are swapped again.
+function offlineAttemptFailed() {
+  if (!offline) return;
+  if (!offline.first && offline.step === 'code' && offline.offer
+    && Date.now() - offline.answeredAt < OFFLINE_ANSWER_LIFE_MS) {
+    addActivity('conn', 'This device’s code had not been used yet; made it again');
+    makeOfflineAnswer();
+    return;
+  }
+  addActivity('warn', 'Could not connect without the server');
+  showNotice({ tone: 'warn', title: 'Could not connect to the other device', text: OFFLINE_FAILED_TEXT });
+  restartOfflinePairing();
+}
+
+// After a drop, or an attempt that did not connect: the first device shows a fresh code,
+// the second waits to read it.
+function restartOfflinePairing() {
+  if (!offline) return;
+  if (offline.first) {
+    showOfflineCode();
+    return;
+  }
+  if (qrScan === OFFLINE_SCAN) stopQrCamera({ silent: true });
+  offline.step = 'scan';
+  offline.code = '';
+  renderExperience();
+}
+
+// A browser that cannot describe its side of the connection cannot take part.
+function failOffline() {
+  cleanup();
+  showNotice({
+    tone: 'error',
+    title: 'Could not make a code',
+    text: 'This browser could not describe its side of the connection. Reload the page and try again.',
+  });
+}
+
+async function leaveOfflinePairing() {
+  if (!offline) return;
+  clearNotice();
+  if (!activeRoomId) {
+    endOfflinePairing();
+    syncNearby();
+    renderExperience();
+    return;
+  }
+  announceLeaving();
+  await link.letGoodbyeLeave();
+  cleanup();
+}
+
+function endOfflinePairing() {
+  if (!offline) return;
+  offline = null;
+  if (qrScan === OFFLINE_SCAN) stopQrCamera({ silent: true });
+  if (offlineQrCanvas) offlineQrCanvas.hidden = true;
+  setOfflineState('', null);
+}
+
+function getOfflineGuide() {
+  const { first, step } = offline;
+  if (link.linkRecoveryActive) {
+    const paused = link.outboundResumables.size + link.inboundPartials.size > 0;
+    return {
+      title: 'Connection lost. Swap codes again',
+      detail: `${first
+        ? 'Let the other device scan your new code, then scan the one it shows.'
+        : 'Scan the first device’s new code, then let it scan the one this device shows.'} ${paused
+        ? 'The transfer that was running continues from where it stopped.'
+        : 'Keep this page open on both devices.'}`,
+    };
+  }
+  if (step === 'preparing') return { title: 'Preparing the code…', detail: 'This takes a moment.' };
+  if (step === 'scan') {
+    return first
+      ? { title: 'Scan the other device’s code', detail: 'It shows one once it has scanned yours.' }
+      : { title: 'Scan the first device’s code', detail: 'Point this camera at it, or pick a photo of it.' };
+  }
+  if (first && step === 'code') return { title: 'Let the other device scan your code', detail: 'Then scan the code it shows in return.' };
+  if (!first) return { title: 'Now let the first device scan this code', detail: 'The two connect as soon as it has.' };
+  return {
+    title: 'Connecting the two devices…',
+    detail: link.connectSlow
+      ? `This is taking longer than usual. ${OFFLINE_FAILED_TEXT.replace(' Then swap codes again.', '')}`
+      : 'They are finding each other on this network. This takes a few seconds.',
+  };
+}
+
+// The code card, from where the pairing stands.
+function renderOffline() {
+  const shown = !!offline && !link.transportOpen && offline.step !== '';
+  if (E2E_STATE) {
+    E2E_STATE.offline = offline
+      ? { first: offline.first, step: offline.step, camera: offline.camera, code: offline.code }
+      : null;
+  }
+  if (offlinePairCardEl) offlinePairCardEl.hidden = !shown;
+  if (!shown) return;
+
+  const { first, step, camera } = offline;
+  const again = link.linkRecoveryActive;
+  const stepNumber = (first ? step === 'code' || step === 'preparing' : step === 'scan') ? 1 : 2;
+  const text = {
+    eyebrow: `${again ? 'Connection lost' : 'Without internet'} · step ${stepNumber} of 2`,
+    title: '',
+    chip: '',
+    copy: '',
+    fine: '',
+  };
+  if (step === 'preparing') {
+    text.title = first ? (again ? 'Your new code' : 'Your code') : 'This device’s code';
+    text.chip = 'Preparing…';
+    text.copy = 'Making this device’s code…';
+  } else if (step === 'code') {
+    text.title = first ? (again ? 'Your new code' : 'Your code') : 'This device’s code';
+    text.chip = first ? 'Waiting for the other device' : 'Waiting for the first device';
+    text.copy = first
+      ? `On the other device, press ${again ? 'Scan a new code' : 'Scan a code'} and point its camera here.`
+      : 'On the first device, press Scan their code and point its camera here.';
+    text.fine = first
+      ? 'The code works once, for this connection only. It carries the passphrase: show it only to the device you are connecting.'
+      : 'The files go straight across this network. No server takes part in connecting.';
+  } else if (step === 'scan') {
+    text.title = first ? 'Scan their code' : (again ? 'Scan the first device’s new code' : 'Scan the first device’s code');
+    text.chip = camera ? 'Camera on' : 'Camera off';
+    text.copy = first
+      ? 'Point this camera at the code the other device shows once it has scanned yours.'
+      : 'Point this camera at the code on the first device.';
+    text.fine = 'No camera, or it will not focus? Take a photo of the code and use QR from a picture.';
+  } else {
+    text.eyebrow = 'Without internet';
+    text.title = 'Connecting…';
+    text.chip = 'Connecting…';
+    text.copy = 'The two devices are finding each other on this network. This takes a few seconds.';
+  }
+  if (offlinePairEyebrowEl) offlinePairEyebrowEl.textContent = text.eyebrow;
+  if (offlinePairTitleEl) offlinePairTitleEl.textContent = text.title;
+  if (offlinePairChipTextEl) offlinePairChipTextEl.textContent = text.chip;
+  if (offlinePairCopyEl) offlinePairCopyEl.textContent = text.copy;
+  if (offlinePairFineEl) {
+    offlinePairFineEl.textContent = text.fine;
+    offlinePairFineEl.hidden = !text.fine;
+  }
+
+  if (offlineQrCanvas) offlineQrCanvas.hidden = step !== 'code';
+  if (offlineCameraEl && !(step === 'scan' && camera)) offlineCameraEl.hidden = true;
+  if (offlinePairScanBtn) {
+    const label = step === 'code' ? (first ? 'Scan their code' : 'Scan a new code') : 'Turn the camera on';
+    offlinePairScanBtn.hidden = !(step === 'code' || (step === 'scan' && !camera));
+    offlinePairScanBtn.textContent = label;
+    // The first device's next step leads; the second device's is there if it is needed.
+    offlinePairScanBtn.classList.toggle('btn-primary', first || step === 'scan');
+  }
+  if (offlinePairShowBtn) offlinePairShowBtn.hidden = !(first && step === 'scan');
+  if (offlinePairImageBtn) offlinePairImageBtn.hidden = step !== 'scan';
+}
+
+if (offlineShowBtn) offlineShowBtn.onclick = () => { startOfflineAsFirst(); };
+if (offlineScanBtn) offlineScanBtn.onclick = startOfflineAsSecond;
+if (offlinePairScanBtn) {
+  offlinePairScanBtn.onclick = () => {
+    if (!offline) return;
+    if (offline.step === 'code') {
+      offline.step = 'scan';
+      setOfflineState('', null);
+      renderExperience();
+    }
+    if (offline.step === 'scan') startQrCameraScan(OFFLINE_SCAN);
+  };
+}
+if (offlinePairShowBtn) {
+  // Back to the code already shown: the other device may have read it.
+  offlinePairShowBtn.onclick = () => {
+    if (!offline || !offline.first || !offline.code) return;
+    if (qrScan === OFFLINE_SCAN) stopQrCamera({ silent: true });
+    offline.step = 'code';
+    setOfflineState('', null);
+    renderExperience();
+  };
+}
+if (offlinePairImageBtn && offlinePairImageInput) {
+  offlinePairImageBtn.onclick = () => {
+    warmUpQrReader();
+    offlinePairImageInput.click();
+  };
+  offlinePairImageInput.onchange = async () => {
+    const file = offlinePairImageInput.files && offlinePairImageInput.files[0];
+    offlinePairImageInput.value = '';
+    if (file && offline && offline.step === 'scan') await scanQrFromImageFile(file, OFFLINE_SCAN);
+  };
+}
+if (offlinePairCancelBtn) offlinePairCancelBtn.onclick = () => { leaveOfflinePairing(); };
+window.addEventListener('online', () => renderExperience());
+window.addEventListener('offline', () => renderExperience());
+
 /* ---------- Cleanup ---------- */
 
 function cleanup() {
   addActivity('conn', 'Session cleanup');
   sessionEpoch += 1;
+  endOfflinePairing();
   if (E2E_STATE) E2E_STATE.linkBound = false;
   localReady = false;
   isInitiator = false;
@@ -10469,7 +11059,7 @@ document.addEventListener('paste', handlePaste);
 const DEVICE_WORDS = { phone: 'Phone', tablet: 'Tablet', computer: 'Computer' };
 
 function nearbyWanted() {
-  return !!(!nearbyHeldForStartUp && dashboardRequested && !activeRoomId && !ws && !roomEntryInFlight
+  return !!(!nearbyHeldForStartUp && dashboardRequested && !activeRoomId && !ws && !roomEntryInFlight && !offline
     && (!nearbyVisibleEl || nearbyVisibleEl.checked));
 }
 
@@ -10696,7 +11286,7 @@ function handleRoomFailure(err, { creating = false, code = false } = {}) {
  * socket. That socket takes the other seat in the room and the two devices never meet.
  */
 function beginRoomEntry() {
-  if (roomEntryInFlight || activeRoomId || ws) return false;
+  if (roomEntryInFlight || activeRoomId || ws || offline) return false;
   roomEntryInFlight = true;
   return true;
 }
@@ -10864,6 +11454,10 @@ joinRoomBtn.onclick = () => { joinRoom(); };
 // Tell the other device this is a goodbye, so it does not wait for this one to come back
 // (Stage 26). Best effort: the socket is closed right after.
 function announceLeaving() {
+  if (offline) {
+    link.sendLeaving();
+    return;
+  }
   try {
     if (activeRoomId && ws && ws.readyState === WebSocket.OPEN) {
       sendApp('ready', { value: false, cryptoMode: getLocalCryptoMode(), leaving: true });
@@ -10874,9 +11468,11 @@ function announceLeaving() {
 if (addDeviceBtn) addDeviceBtn.onclick = addDevice;
 if (withdrawSeatBtn) withdrawSeatBtn.onclick = withdrawSeat;
 
-disconnectBtn.onclick = () => {
+disconnectBtn.onclick = async () => {
   clearNotice();
   announceLeaving();
+  // Without the server, the goodbye travels on the connection about to be closed.
+  if (offline) await link.letGoodbyeLeave();
   cleanup();
 };
 sendFileBtn.onclick = sendSelectedFile;

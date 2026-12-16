@@ -855,6 +855,16 @@ body.body-shell-dashboard {
   grid-column: 1 / -1;
 }
 
+/* Stage 36: connecting without internet, across the row under the two choices, and first
+   when the server cannot be reached. */
+.card-offline {
+  grid-column: 1 / -1;
+}
+
+.stage-connect[data-no-server="true"] .card-offline {
+  order: -1;
+}
+
 .nearby-visible {
   display: inline-flex;
   align-items: center;
@@ -993,6 +1003,11 @@ body.body-shell-dashboard {
 
 #clear-invite-qr:disabled {
   display: none;
+}
+
+/* The code, or the camera that reads the other one, leads. */
+.offline-grid {
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
 }
 
 /* ---------- Encryption ---------- */

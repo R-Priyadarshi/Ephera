@@ -346,6 +346,22 @@ before anything is sent, and needs no network.
 | Read it from a format or a place not listed (WebM, AVI, an archive, a file name, the picture) | Sent as it is: see "Known Limits" in `docs/ARCHITECTURE_FREEZE_STAGE_35.0.md` |
 | Learn what arrived from the system's notification list | Pop-ups hold one of seven fixed sentences, never a name, a message or a device, and close when the page is in front again |
 
+### 2.9 Connecting without internet (Stage 36)
+
+With no server, the two devices swap QR codes instead: the first device's code carries its
+connection offer and the passphrase, the second device's code its answer. Each code holds the
+ICE credentials, the DTLS certificate's fingerprint and the device's addresses on the network,
+and nothing that names a file, a device or a person. No STUN or TURN server is asked anything.
+
+| Attack | Outcome |
+|--------|---------|
+| Photograph the first device's code | It holds the passphrase. A connection still needs the first device to scan the photographer's answer, which it does only when its owner points it there; both screens then show a security code the other device does not share |
+| Show the first device a code of one's own | The first device takes one answer per code it shows, from the camera its owner points; the security codes then differ from the intended device's, and without the passphrase nothing passes its proof |
+| Answer with a code that adds lines to the SDP | Refused: every field is checked against what a browser writes (characters, lengths, roles, address forms) before SDP is made of it, and a code is at most 2,048 characters |
+| Make a device reach a server or an address outside the network | A code names only addresses in IPv4, IPv6 or `.local` form with a UDP port, and the connection has no ICE servers; addresses on other networks are unreachable without a route, as with any host candidate |
+| Imitate the server's messages from inside a room | App frames are taken only between two devices connected without the server; in a room they are ignored |
+| Learn the devices' addresses | The two devices learn each other's local addresses, as any direct connection does. A code shown on a screen shows them to whoever sees it |
+
 ---
 
 ## 3. Memory Safety Analysis
@@ -530,7 +546,8 @@ Otherwise the session ends and must be started again
 - A device that had joined but not yet connected is told the room is gone
 
 **Recovery:** Automatic for the two cases above; RAM-only on both sides, nothing is persisted to
-make it possible
+make it possible. While the server is out of reach, two devices on one network can still
+connect by swapping QR codes (Stage 36)
 
 ---
 

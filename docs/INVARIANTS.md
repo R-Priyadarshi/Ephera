@@ -350,5 +350,17 @@
   - Both servers serve the same files with the same headers, endpoints, close codes and
     limits, from shared code
   - The live site is compared with the public repository every hour, in public
+- Connecting Without Internet (Stage 36):
+  - Without the server, nothing is sent to anything but the other device: no ICE servers, no
+    request to any site
+  - A code carries only how to reach its device (ICE credentials, certificate fingerprint,
+    DTLS role, host addresses) and, in the first device's code, the passphrase; every field is
+    checked before any SDP is made of it
+  - The first device makes a new offer each time it shows its code, and one is made with a
+    passphrase if none was set
+  - Each connection proves its passphrase and shows its security code before anything is
+    sent, as with the server
+  - The server's messages travel as app frames only between two devices connected without
+    it; in a room such a frame is ignored
 
 If a behavior is not listed here, it is forbidden.
