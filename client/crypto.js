@@ -31,6 +31,16 @@
  * - `deriveAesGcmKey` (salt = transferId only) remains for the engine's own
  *   tests; it binds nothing and the app must not use it.
  *
+ * QUANTUM-SAFE (Stage 37):
+ * - When both devices can, they agree on a further 32-byte secret over the data channel
+ *   (ML-KEM-768 and X25519 together, client/pq-link.js) and it joins the link secret.
+ *   Someone who records the connection today and breaks its X25519 later, with a
+ *   quantum computer, still cannot work out the keys.
+ * - With it, a link secret exists without a passphrase too, so files between devices
+ *   that set none are encrypted all the same.
+ * - Fingerprints of files (Stage 37) travel under their own key per direction, each
+ *   with a random nonce.
+ *
  * ZERO-MEMORY:
  * - No persistence. The link secret lives in memory for one connection.
  * - Encrypt/decrypt chunk-by-chunk
@@ -56,7 +66,14 @@ const _enc = new TextEncoder();
 
 const LINK_NONCE_BYTES = 16;
 const LINK_SALT_LABEL = _enc.encode('ephera/link/v1');
+const LINK_PQ_LABEL = _enc.encode('ephera/link-pq/v1');
 const KEY_INFO_LABEL = _enc.encode('ephera/key/v1');
+const FINGERPRINT_LABEL = _enc.encode('ephera/fingerprint/v1');
+const PQ_SECRET_BYTES = 32;
+const FINGERPRINT_BYTES = 32;
+const GCM_NONCE_BYTES = 12;
+// A fingerprint as sent: its nonce, the 32 bytes encrypted, and the tag.
+const SEALED_FINGERPRINT_BYTES = GCM_NONCE_BYTES + FINGERPRINT_BYTES + GCM_TAG_BYTES;
 const HKDF_SALT = new Uint8Array(32);
 
 function _requireWebCrypto() {
@@ -220,33 +237,42 @@ function concatBytes(...parts) {
  * own greeting looks like, and accepting it would make "to the peer" and "from the
  * peer" the same key.
  */
-async function deriveLinkSecret(passphrase, localNonce, peerNonce, { iterations = DEFAULT_PBKDF2_ITERATIONS } = {}) {
+async function deriveLinkSecret(passphrase, localNonce, peerNonce, { iterations = DEFAULT_PBKDF2_ITERATIONS, pqSecret = null } = {}) {
   _requireWebCrypto();
 
   const p = sanitizePassphrase(passphrase);
-  if (!p) throw new Error('Passphrase required');
+  if (pqSecret !== null && !(pqSecret instanceof Uint8Array && pqSecret.byteLength === PQ_SECRET_BYTES)) {
+    throw new Error('Invalid quantum-safe secret');
+  }
+  if (!p && !pqSecret) throw new Error('Passphrase required');
   if (!isLinkNonce(localNonce) || !isLinkNonce(peerNonce)) throw new Error('Invalid link nonce');
   if (sameBytes(localNonce, peerNonce)) throw new Error('Peer link nonce equals the local one');
 
-  const it = Number.isFinite(iterations) ? Math.max(10_000, Math.floor(iterations)) : DEFAULT_PBKDF2_ITERATIONS;
-  const localFirst = compareBytes(localNonce, peerNonce) < 0;
-  const salt = concatBytes(
-    LINK_SALT_LABEL,
-    localFirst ? localNonce : peerNonce,
-    localFirst ? peerNonce : localNonce
-  );
+  let bits = new Uint8Array(0);
+  if (p) {
+    const it = Number.isFinite(iterations) ? Math.max(10_000, Math.floor(iterations)) : DEFAULT_PBKDF2_ITERATIONS;
+    const localFirst = compareBytes(localNonce, peerNonce) < 0;
+    const salt = concatBytes(
+      LINK_SALT_LABEL,
+      localFirst ? localNonce : peerNonce,
+      localFirst ? peerNonce : localNonce
+    );
+    const material = await crypto.subtle.importKey('raw', _enc.encode(p), 'PBKDF2', false, ['deriveBits']);
+    bits = new Uint8Array(await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt, iterations: it, hash: 'SHA-256' },
+      material,
+      256
+    ));
+  }
 
-  const material = await crypto.subtle.importKey('raw', _enc.encode(p), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt, iterations: it, hash: 'SHA-256' },
-    material,
-    256
-  );
-
+  // Without the quantum-safe secret the key is the passphrase's alone, as before Stage 37,
+  // so a device without it still agrees with this one.
+  const secret = pqSecret ? concatBytes(LINK_PQ_LABEL, bits, pqSecret) : bits;
   try {
-    return await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+    return await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey']);
   } finally {
-    new Uint8Array(bits).fill(0);
+    bits.fill(0);
+    secret.fill(0);
   }
 }
 
@@ -275,6 +301,58 @@ async function deriveTransferKey(linkSecret, senderNonce, receiverNonce, transfe
     false,
     ['encrypt', 'decrypt']
   );
+}
+
+/**
+ * Stage 37: the key for the fingerprints one device tells the other, one per direction
+ * and connection. A fingerprint may be told again after a reconnection, so each note has
+ * a random nonce rather than a counter.
+ */
+async function deriveFingerprintKey(linkSecret, senderNonce, receiverNonce) {
+  _requireWebCrypto();
+
+  if (!linkSecret) throw new Error('Link secret required');
+  if (!isLinkNonce(senderNonce) || !isLinkNonce(receiverNonce)) throw new Error('Invalid link nonce');
+  if (sameBytes(senderNonce, receiverNonce)) throw new Error('Sender and receiver nonce are the same');
+
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: HKDF_SALT,
+      info: concatBytes(FINGERPRINT_LABEL, senderNonce, receiverNonce),
+    },
+    linkSecret,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+// The note names its file in the AAD, so a fingerprint cannot be moved onto another file.
+async function sealFingerprint(key, fileId, digest) {
+  _requireWebCrypto();
+  if (!(digest instanceof Uint8Array) || digest.byteLength !== FINGERPRINT_BYTES) throw new Error('Invalid fingerprint');
+  const iv = crypto.getRandomValues(new Uint8Array(GCM_NONCE_BYTES));
+  const sealed = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: concatBytes(FINGERPRINT_LABEL, fileId), tagLength: 128 },
+    key,
+    digest
+  );
+  return concatBytes(iv, new Uint8Array(sealed));
+}
+
+async function openFingerprint(key, fileId, sealed) {
+  _requireWebCrypto();
+  if (!(sealed instanceof Uint8Array) || sealed.byteLength !== SEALED_FINGERPRINT_BYTES) {
+    throw new Error('Invalid fingerprint note');
+  }
+  const digest = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: sealed.subarray(0, GCM_NONCE_BYTES), additionalData: concatBytes(FINGERPRINT_LABEL, fileId), tagLength: 128 },
+    key,
+    sealed.subarray(GCM_NONCE_BYTES)
+  );
+  return new Uint8Array(digest);
 }
 
 async function encryptChunk(key, transferId, chunkIndex, plaintextU8) {
@@ -414,6 +492,12 @@ export {
   concatBytes,
   deriveLinkSecret,
   deriveTransferKey,
+  deriveFingerprintKey,
+  sealFingerprint,
+  openFingerprint,
+  PQ_SECRET_BYTES,
+  FINGERPRINT_BYTES,
+  SEALED_FINGERPRINT_BYTES,
   deriveAesGcmKey,
   encryptChunk,
   decryptChunk,

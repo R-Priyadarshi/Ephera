@@ -12,8 +12,11 @@ The old address, https://ephera.onrender.com, sends every visitor on to it.
 - The server only introduces the two browsers (signaling) and never receives a file
 - No accounts, no server-side storage, no transfer history, no payload logs
 - Optional passphrase adds AES-256-GCM encryption on top of WebRTC's own, verified on both devices before anything is sent
+- Quantum-safe: every key also takes a secret the two devices agree with ML-KEM-768 and X25519, so a recording made today stays sealed even against a future quantum computer, with or without a passphrase
+- Proof a file is untouched: both devices show the same fingerprint (SHA-256) for every file, and each row says when they match
+- Hide my address: one tick sends everything through Ephera's relay, so the other device never sees this device's address
 - Works in every current browser: files are saved straight into a folder where the browser allows it, and delivered as a normal download everywhere else
-- Photos and videos go without where they were taken, unless you untick it: the location is overwritten in place, and nothing else in the file changes
+- Files go without their hidden details, unless you untick it: where a photo or video was taken, and the camera, names, times and edit history in photos, videos, PDFs and Word, Excel and PowerPoint files
 - No internet needed: two devices on the same Wi-Fi, or one on the other's hotspot, connect by showing each other a QR code, and no server takes part
 - Hosted on Cloudflare's free plan, where it answers at once at any hour; rooms live in memory only and Cloudflare's storage is never used
 
@@ -38,7 +41,7 @@ See `ZERO_MEMORY_MANIFESTO.md` for the non-negotiable constraints, and `docs/ARC
 
 **Several devices at once.** Once a device is connected, **Add a device** (above **Send**) shows the invite and a new code for one more, up to eight. Files and messages go to the devices ticked in the list, each one accepts or declines its own batch and can send back, and **Remove** takes a device out of the room. Guests connect only to the device that made the room, never to each other; each connection has its own security code.
 
-**Privacy by default.** Before anything is sent, the line under the buttons says how many of the chosen photos and videos say where they were taken; **Remove location from photos and videos** (ticked each time the page opens) blanks it in JPEG, HEIC, HEIF, AVIF, PNG, WebP, TIFF and raw files, MP4, MOV and 3GP. While Ephera is in the background, a chime and a count in the tab's title, such as "(2) Ephera", say that something arrived; on a computer, pop-ups can be turned on, and they never show a name or a message.
+**Privacy by default.** Before anything is sent, the line under the buttons says what the chosen files give away besides their content. **Remove location from photos and videos** blanks where they were taken in JPEG, HEIC, HEIF, AVIF, PNG, WebP, TIFF and raw files, MP4, MOV and 3GP; **Remove other hidden details** takes out the camera or device, the names, the times and the edit history from those, from PDFs, and from Word, Excel, PowerPoint and OpenDocument files, and the pictures inside them. Both are ticked each time the page opens. A signed or password-protected file is sent as it is, and the line says so. Every file row shows its fingerprint, the same on both devices, with **Copy** for the whole SHA-256; and **Hide my address from the other device**, on the first screen, connects through the relay only. While Ephera is in the background, a chime and a count in the tab's title, such as "(2) Ephera", say that something arrived; on a computer, pop-ups can be turned on, and they never show a name or a message.
 
 On the same Wi-Fi, devices with Ephera open find each other under **Nearby devices**: tap one, the other accepts, and they are connected without a link; both screens show the same security code. Text and links go as messages, a pasted screenshot is sent as a file, pictures show thumbnails, and the line at the top gives the speed and the time left.
 
@@ -76,6 +79,7 @@ Notes:
   - `?turn=turn:turn.example.com:3478&turnUser=USER&turnPass=PASS`
 - Or paste `iceServers` JSON under **Advanced → Network (STUN and TURN)** (in-memory only).
 - **Save to a folder** needs the File System Access API over HTTPS (Chrome and Edge on a computer). Where it is missing, the choice is not shown and **Download when finished** takes its place. Download mode holds the file in the tab's memory until it is complete, within a hard budget shown on the button.
+- Once connected, files and folders dropped anywhere on the page, or pasted, are added to the send list. Before that, a dropped file is refused rather than opened by the browser in Ephera's place.
 - A receiver that is slower than the sender slows the transfer down (flow control); it no longer breaks it.
 - File metadata (name/type/size) is sent over the P2P channel, encrypted when a passphrase is set.
 - Creating a room generates a passphrase. Share it out-of-band, or tick **Put the passphrase in the link** to make the link sufficient on its own.

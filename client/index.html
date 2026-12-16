@@ -265,6 +265,13 @@
             <p class="hint" id="invite-package-state"></p>
             <p class="hint" id="qr-pairing-state"></p>
           </article>
+          <div class="hide-address" id="hide-address-row">
+            <label class="check">
+              <input type="checkbox" id="hide-address">
+              <span>Hide my address from the other device</span>
+            </label>
+            <p class="fine">Everything then goes through Ephera’s relay, so the other device sees the relay’s address in place of yours. The relay passes on only encrypted data. A little slower.</p>
+          </div>
           <article class="card card-offline" id="offline-card" aria-labelledby="offline-title">
             <p class="eyebrow">No internet needed</p>
             <h2 class="card-title" id="offline-title">Connect without internet</h2>
@@ -368,6 +375,7 @@
             </div>
           </div>
           <p class="security-code" id="security-code" hidden>Security code <strong class="security-code-value" id="security-code-value"></strong>. The same code on the other screen means nobody is in between.</p>
+          <p class="security-pq" id="security-pq" hidden>Quantum-safe: the keys were also agreed with ML-KEM-768, so not even a future quantum computer could open a recording of these files.</p>
           <div class="security-body" id="security-body">
             <p class="card-copy" id="security-copy">Files are encrypted on this device with this passphrase before they leave it. Both devices need the same one.</p>
             <label class="field-label" for="passphrase">Passphrase</label>
@@ -464,6 +472,10 @@
               <label class="check">
                 <input type="checkbox" id="strip-location" checked>
                 <span>Remove location from photos and videos</span>
+              </label>
+              <label class="check">
+                <input type="checkbox" id="strip-details" checked>
+                <span>Remove other hidden details: device, names, times, edit history</span>
               </label>
               <p class="hint" id="send-selection-summary">No files chosen yet.</p>
               <button class="btn btn-primary btn-lg btn-block" id="send-file" type="button" disabled>Send</button>

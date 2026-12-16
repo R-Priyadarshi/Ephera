@@ -29,8 +29,14 @@ import {
   LINK_NONCE_BYTES,
   createLinkNonce,
   sameBytes,
+  compareBytes,
+  concatBytes,
   deriveLinkSecret,
   deriveTransferKey,
+  deriveFingerprintKey,
+  sealFingerprint,
+  openFingerprint,
+  SEALED_FINGERPRINT_BYTES,
   decryptChunk,
   decryptMeta,
   encryptMeta,
@@ -48,7 +54,11 @@ import {
   FEATURE_OFFER,
   FEATURE_ALIVE,
   FEATURE_CODE,
+  FEATURE_PQ,
+  FEATURE_FINGERPRINT,
 } from './capabilities.js';
+import { makePqOffer, answerPqOffer, finishPqOffer, PQ_OFFER_BYTES, PQ_ANSWER_BYTES } from './pq-link.js';
+import { digestBlob } from './sha256.js';
 import {
   RESUME_HOLD_MS,
   LINK_RECOVERY_MS,
@@ -73,7 +83,7 @@ import {
   jpegDataUrl,
 } from './offer.js';
 import { findSelectedCandidatePair, readConnectionRoute } from './route.js';
-import { removeLocations } from './photo-location.js';
+import { cleanFiles } from './hidden-details.js';
 import { ArrivalAlerts } from './alerts.js';
 import { sanitizeRoomJoinKey, parseInvitePackageText } from './invite-package.js';
 import { buildInviteQrPayload } from './invite-qr.js';
@@ -171,7 +181,23 @@ if (PARAMS.has('protoVersion')) localCapabilityOverrides.protocolVersion = parse
 if (PARAMS.has('protoMin')) localCapabilityOverrides.minSupported = parseProtocolParam('protoMin', null);
 if (PARAMS.has('protoFeatures')) localCapabilityOverrides.features = parseFeatureParam('protoFeatures');
 if (PARAMS.has('protoRequired')) localCapabilityOverrides.requiredFeatures = parseFeatureParam('protoRequired');
-const LOCAL_CAPABILITIES = buildLocalCapabilities(localCapabilityOverrides);
+const BASE_CAPABILITIES = buildLocalCapabilities(localCapabilityOverrides);
+let localCapabilitiesUsed = null;
+
+// Stage 37: quantum-safe keys need X25519 in WebCrypto, as join codes do. Decided once, when
+// there is first another device to tell, long after the browser has answered: a browser
+// without it does not offer them, so the two devices never disagree about using them.
+function localCapabilities() {
+  if (!localCapabilitiesUsed) {
+    localCapabilitiesUsed = joinCodesUsable === true
+      ? BASE_CAPABILITIES
+      : buildLocalCapabilities({
+        ...localCapabilityOverrides,
+        features: BASE_CAPABILITIES.features.filter((f) => f !== FEATURE_PQ),
+      });
+  }
+  return localCapabilitiesUsed;
+}
 
 const E2E_STATE = IS_E2E ? (window.__epheraE2E = {
   role: E2E_ROLE || null,
@@ -181,7 +207,7 @@ const E2E_STATE = IS_E2E ? (window.__epheraE2E = {
   peerReady: false,
   capabilitiesCompatible: false,
   compatibilityReason: 'Protocol negotiation pending',
-  localProtocolVersion: LOCAL_CAPABILITIES.protocolVersion,
+  localProtocolVersion: BASE_CAPABILITIES.protocolVersion,
   peerProtocolVersion: null,
   passphraseVerified: false,
   iceConnectionState: null,
@@ -604,6 +630,7 @@ const cryptoStateEl = document.getElementById('crypto-state');
 const statusEl = document.getElementById('status');
 const iceServersJsonInput = document.getElementById('ice-servers-json');
 const iceRelayOnlyInput = document.getElementById('ice-relay-only');
+const hideAddressInput = document.getElementById('hide-address');
 const iceStateEl = document.getElementById('ice-state');
 const enableDiagnosticsInput = document.getElementById('enable-diagnostics');
 const copyDiagnosticsBtn = document.getElementById('copy-diagnostics');
@@ -664,6 +691,7 @@ const securityCardEl = document.getElementById('security-card');
 const securityChipEl = document.getElementById('security-chip');
 const securityCopyEl = document.getElementById('security-copy');
 const securityCodeEl = document.getElementById('security-code');
+const securityPqEl = document.getElementById('security-pq');
 const securityCodeValueEl = document.getElementById('security-code-value');
 const joinCodeBoxEl = document.getElementById('join-code-box');
 const joinCodeValueEl = document.getElementById('join-code-value');
@@ -681,6 +709,7 @@ const receiveChipEl = document.getElementById('receive-chip');
 const receiveCopyEl = document.getElementById('receive-copy');
 const sendChipEl = document.getElementById('send-chip');
 const stripLocationInput = document.getElementById('strip-location');
+const stripDetailsInput = document.getElementById('strip-details');
 const askEachBatchInput = document.getElementById('ask-each-batch');
 const alertSoundInput = document.getElementById('alert-sound');
 const alertPopupsRow = document.getElementById('alert-popups-row');
@@ -770,6 +799,8 @@ let securityExpanded = false;
 let iceServersOverride = null;
 let runtimeIceServers = null;
 let iceRelayOnly = false;
+// Stage 37: this device's address is kept from the other one (each device decides for itself).
+let hideAddress = false;
 
 let diagnosticsEnabled = false;
 let diagnosticsTimer = null;
@@ -806,7 +837,9 @@ let qrScanInFlight = false;
 let offline = null;
 let pendingOutboundEntries = [];
 let pendingOutboundSource = 'none'; // 'none' | 'files' | 'folder'
-let sendDropzoneDragDepth = 0;
+// The elements a file drag has entered and not yet left (trackFileDrag).
+const fileDragTargets = new Set();
+let filesDraggedOver = false;
 // A random marker each page makes for a session and sends with its "ready" message. A
 // transfer is only ever continued to the device that showed the same marker before the
 // drop: somebody else who joins the room in the meantime is sent nothing that was not sent
@@ -1738,7 +1771,37 @@ function getIceServers() {
 }
 
 function getRtcConfig() {
-  return iceRelayOnly ? { iceTransportPolicy: 'relay' } : null;
+  return iceRelayOnly || hideAddress ? { iceTransportPolicy: 'relay' } : null;
+}
+
+// Only relays, so that with the address hidden no STUN server is asked either. Null when
+// there is none.
+function relaysOnly(servers) {
+  if (!Array.isArray(servers)) return null;
+  const out = [];
+  for (const server of servers) {
+    if (!server || typeof server !== 'object') continue;
+    const urls = (Array.isArray(server.urls) ? server.urls : [server.urls])
+      .filter((url) => /^turns?:/i.test(String(url || '').trim()));
+    if (urls.length) out.push({ ...server, urls });
+  }
+  return out.length ? out : null;
+}
+
+function connectionIceServers() {
+  return hideAddress ? relaysOnly(getIceServers()) : getIceServers();
+}
+
+// A hidden address needs a relay. Without one nothing is started, rather than a direct
+// connection that would give the address away.
+function hidingNeedsRelay() {
+  if (!hideAddress || connectionIceServers()) return false;
+  showNotice({
+    tone: 'warn',
+    title: 'No relay to hide your address behind',
+    text: 'Hiding your address sends everything through Ephera’s relay, and none is available right now. Try again later, or turn off Hide my address.',
+  });
+  return true;
 }
 
 function buildJoinLink({ includePassphrase = false, includeIce = false } = {}) {
@@ -1976,8 +2039,8 @@ function getInviteQrPayload() {
 // neither, and together they are almost as large as this file, so they are not part of the
 // page: each is fetched from this site, as a script like any other, the first time it is
 // wanted, or once the connect screen is up (prefetchForOffline: connecting without internet
-// needs both when there may be no way to fetch them). A fetch that failed is not kept, so
-// asking again tries again.
+// needs both, and the fingerprint worker, when there may be no way to fetch them). A fetch
+// that failed is not kept, so asking again tries again.
 const VENDOR_QR_GENERATOR = 'vendor/qrcode-generator.js';
 const VENDOR_JSQR = 'vendor/jsQR.js';
 const VENDOR_RETRY_AFTER_MS = 4000;
@@ -2459,8 +2522,8 @@ async function collectDiagnosticsSnapshot(forTransport) {
       hasDirectoryPicker: typeof window.showDirectoryPicker === 'function',
       localCryptoMode: getLocalCryptoMode(),
       peerCryptoMode: link.peerCryptoMode,
-      localProtocolVersion: LOCAL_CAPABILITIES.protocolVersion,
-      localMinProtocolVersion: LOCAL_CAPABILITIES.minSupported,
+      localProtocolVersion: BASE_CAPABILITIES.protocolVersion,
+      localMinProtocolVersion: BASE_CAPABILITIES.minSupported,
       peerProtocolVersion: link.peerCapabilities ? link.peerCapabilities.protocolVersion : null,
       peerMinProtocolVersion: link.peerCapabilities ? link.peerCapabilities.minSupported : null,
       capabilitiesCompatible: !!link.capabilitiesCompatible,
@@ -2610,11 +2673,12 @@ function getLocalCryptoMode() {
 
 function sendLocalCapabilities(reason = '', to = null) {
   try {
-    sendApp('capabilities', LOCAL_CAPABILITIES, to);
+    const capabilities = localCapabilities();
+    sendApp('capabilities', capabilities, to);
     if (reason) {
-      addActivity('conn', `Sent capabilities (${reason}) v${LOCAL_CAPABILITIES.protocolVersion}`);
+      addActivity('conn', `Sent capabilities (${reason}) v${capabilities.protocolVersion}`);
     } else {
-      addActivity('conn', `Sent capabilities v${LOCAL_CAPABILITIES.protocolVersion}`);
+      addActivity('conn', `Sent capabilities v${capabilities.protocolVersion}`);
     }
   } catch {
     // Signaling may be down; caller handles reconnect path.
@@ -3506,9 +3570,11 @@ function renderExperience(gate) {
     pillState = security.key === 'verified' ? 'secure' : 'open';
     // Said only when it is known: a relayed session is not a direct one.
     pillLabel = link.connectionRoute === 'relay'
-      ? 'Connected through a relay'
+      ? (hideAddress ? 'Connected, your address hidden' : 'Connected through a relay')
       : (link.connectionRoute === 'direct' ? 'Connected directly' : 'Connected');
-    pillMeta = security.key === 'verified' ? 'Encrypted with your passphrase' : 'No passphrase set';
+    pillMeta = security.key === 'verified'
+      ? 'Encrypted with your passphrase'
+      : (security.key === 'sealed' ? 'Encrypted, no passphrase set' : 'No passphrase set');
   }
   // Stage 34: with several devices, the pill speaks for all of them.
   const open = links.filter((l) => l.transportOpen);
@@ -3516,9 +3582,12 @@ function renderExperience(gate) {
     const states = open.map((l) => l.getSecurityState());
     const allVerified = open.every((l, i) => l.isSessionVerified(states[i]));
     const allSecure = states.every((st) => st.key === 'verified');
+    const allSealed = states.every((st) => st.key === 'verified' || st.key === 'sealed');
     pillState = !allVerified ? 'checking' : (allSecure ? 'secure' : 'open');
     pillLabel = open.length === 1 ? 'Connected to 1 device' : `Connected to ${open.length} devices`;
-    pillMeta = !allVerified ? 'Checking security…' : (allSecure ? 'Encrypted with your passphrase' : 'No passphrase set');
+    pillMeta = !allVerified
+      ? 'Checking security…'
+      : (allSecure ? 'Encrypted with your passphrase' : (allSealed ? 'Encrypted, no passphrase set' : 'No passphrase set'));
   }
   // Stage 36: without the server.
   if (offline && !link.transportOpen) {
@@ -3603,7 +3672,13 @@ function renderExperience(gate) {
     if (security.key === 'needed') copy = 'The other device encrypts with a passphrase. Enter the same one here to unlock the transfer.';
     else if (security.key === 'plain' || security.key === 'off') copy = 'No passphrase is set. Files still travel over WebRTC’s built-in encryption, but a passphrase adds protection that does not depend on the server.';
     else if (security.key === 'verified') copy = 'Both devices proved they hold the same passphrase. Every file is encrypted with it before it leaves this device.';
+    else if (security.key === 'sealed') copy = 'No passphrase is set, yet every file is still encrypted on this device before it leaves, with keys the two devices agreed just now. Compare the security code to be sure nobody is in between, or add a passphrase.';
     if (securityCopyEl.textContent !== copy) securityCopyEl.textContent = copy;
+  }
+  // Stage 37: said only once every connected device has agreed the quantum-safe keys.
+  if (securityPqEl) {
+    const connected = multiDevice() ? links.filter((l) => l.transportOpen) : [link];
+    securityPqEl.hidden = !(connected.length > 0 && connected.every((l) => l.transportOpen && l.pqAgreed));
   }
 
   // Receive card
@@ -4069,6 +4144,43 @@ function addTransferRow({ direction, title, hidden = false, device = null }) {
 
   transfersEl.appendChild(row);
 
+  // Stage 37: the file's fingerprint, and whether the other device's is the same.
+  let fingerprint = null;
+  const setFingerprint = (hex, state) => {
+    if (!fingerprint) {
+      fingerprint = document.createElement('div');
+      fingerprint.className = 'transfer-fingerprint';
+      const label = document.createElement('span');
+      label.textContent = 'Fingerprint';
+      const code = document.createElement('code');
+      const note = document.createElement('span');
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'btn btn-quiet';
+      copy.textContent = 'Copy';
+      copy.title = 'Copy the whole fingerprint (SHA-256)';
+      copy.setAttribute('aria-label', copy.title);
+      copy.onclick = () => {
+        copyText(fingerprint.dataset.hex).then((ok) => {
+          if (!ok) return;
+          copy.textContent = 'Copied';
+          setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+        }).catch(() => {});
+      };
+      fingerprint.append(label, code, note, copy);
+      row.appendChild(fingerprint);
+    }
+    const [, code, note] = fingerprint.children;
+    fingerprint.dataset.hex = hex;
+    fingerprint.dataset.state = state;
+    code.textContent = shortFingerprint(hex);
+    code.title = hex;
+    note.textContent = state === 'match'
+      ? 'Same on both devices'
+      : (state === 'mismatch' ? 'Not the same on the other device' : '');
+    note.className = state === 'match' ? 'transfer-outcome-ok' : (state === 'mismatch' ? 'transfer-outcome-warn' : '');
+  };
+
   // Byte counters tick once per 64 KiB chunk; painting each tick is wasted work.
   let pendingBytes = null;
   let bytesFrame = 0;
@@ -4150,6 +4262,7 @@ function addTransferRow({ direction, title, hidden = false, device = null }) {
       }
     },
     setThumbnail,
+    setFingerprint,
     destroy: () => {
       setThumbnail(null);
       try { row.remove(); } catch {}
@@ -4433,7 +4546,7 @@ function renderSendDropzone(gate) {
   const count = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
   const staged = count > 0;
   const source = inferOutboundSource(pendingOutboundEntries);
-  const dragging = sendDropzoneDragDepth > 0;
+  const dragging = filesDraggedOver;
   const ready = !!(g && g.enabled);
   const live = !!activeRoomId;
 
@@ -4458,6 +4571,9 @@ function renderSendDropzone(gate) {
   sendDropzoneEl.classList.toggle('send-dropzone-ready', ready);
   sendDropzoneEl.classList.toggle('send-dropzone-staged', staged);
   sendDropzoneEl.classList.toggle('send-dropzone-drag', dragging);
+  // The whole window says so too, wherever the box is scrolled (app.css, body[data-drop]).
+  if (dragging) document.body.dataset.drop = title;
+  else delete document.body.dataset.drop;
 }
 
 function syncOutboundSelectionSummary() {
@@ -4481,7 +4597,7 @@ function syncOutboundSelectionSummary() {
   } else if (count > 1) {
     text = `${count} files ready to send${sizeText}.`;
   }
-  sendSelectionSummaryEl.textContent = count > 0 ? `${text}${locationNote()}` : text;
+  sendSelectionSummaryEl.textContent = count > 0 ? `${text}${detailsNote()}` : text;
 }
 
 function setPendingOutboundEntries(entries, source = 'none') {
@@ -4494,73 +4610,125 @@ function setPendingOutboundEntries(entries, source = 'none') {
     const inferred = inferOutboundSource(pendingOutboundEntries);
     pendingOutboundSource = inferred === 'none' ? source : inferred;
   }
-  checkLocations(pendingOutboundEntries);
+  checkDetails(pendingOutboundEntries);
   syncOutboundSelectionSummary();
   renderSendDropzone();
 }
 
-/* ---------- Where photos and videos were taken (Stage 35, client/photo-location.js) ---------- */
+/* ---------- Hidden details (Stages 35 and 37, client/hidden-details.js) ---------- */
 
-// Chosen files are checked at once, so the summary says what will go before anything does.
-// Only the few bytes that say where are read, and nothing is copied.
-let locationCheck = { entries: [], results: [] };
+// Chosen files are checked at once, so the summary says what will go before anything does,
+// and again when a tick box changes. Nothing is copied: a cleaned file is the original's
+// bytes with the few that told something overwritten.
+let detailsCheck = { want: {}, byFile: new Map(), results: [], found: [] };
 
-function checkLocations(entries) {
-  const check = { entries, results: entries.length ? null : [] };
-  locationCheck = check;
-  if (check.results) return;
-  removeLocations(entries.map((entry) => entry.file)).then((results) => {
+function wantedDetails() {
+  return {
+    location: !stripLocationInput || stripLocationInput.checked,
+    details: !stripDetailsInput || stripDetailsInput.checked,
+  };
+}
+
+function checkDetails(entries) {
+  const want = wantedDetails();
+  const files = entries.map((entry) => entry.file);
+  const check = { want, byFile: new Map(), results: null, found: null };
+  detailsCheck = check;
+  if (!files.length) {
+    check.results = [];
+    check.found = [];
+    return;
+  }
+  const asIs = () => files.map((file) => ({ file, kind: '', removed: [], failed: false, note: '' }));
+  const cleaning = want.location || want.details ? cleanFiles(files, want) : Promise.resolve(asIs());
+  // With a box unticked, a look for everything says what is being kept.
+  const finding = want.location && want.details ? cleaning : cleanFiles(files, { location: true, details: true });
+  Promise.all([cleaning, finding]).then(([results, found]) => {
+    files.forEach((file, i) => check.byFile.set(file, results[i]));
     check.results = results;
-    if (locationCheck !== check) return;
+    check.found = found;
+    if (detailsCheck !== check) return;
     syncOutboundSelectionSummary();
     updateSendButton();
   });
 }
 
-function stripLocation() {
-  return !stripLocationInput || stripLocationInput.checked;
-}
-
-// Sending waits for the check while locations are to be removed.
-function locationPending() {
-  return stripLocation() && !locationCheck.results;
+// Sending waits for the check.
+function detailsPending() {
+  return !detailsCheck.results;
 }
 
 const countOf = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const listOf = (parts) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
+const DETAIL_KINDS = [['photo', 'photo'], ['video', 'video'], ['pdf', 'PDF'], ['document', 'document']];
+const DETAIL_WORDS = [['device', 'device'], ['people', 'names'], ['time', 'times'], ['history', 'edit history']];
+// Files a cleaner leaves as they are, by its note: what they are called, and why.
+const SENT_AS_IS = [
+  ['signed', 'signed PDF', '', (one) => `so ${one ? 'its signature still holds' : 'their signatures still hold'}`],
+  ['encrypted', 'locked file', '', (one) => `as ${one ? 'it' : 'they'} cannot be cleaned without unlocking`],
+  ['old-format', 'older Office file', ' (.doc, .xls, .ppt)', () => 'as only the newer formats can be cleaned'],
+];
 
-function countLocations(results) {
-  const n = { photo: 0, video: 0, unchecked: 0 };
-  for (const r of results) {
-    if (r.removed) n[r.kind === 'video' ? 'video' : 'photo'] += 1;
-    if (r.failed) n.unchecked += 1;
-  }
-  n.found = [n.photo && countOf(n.photo, 'photo'), n.video && countOf(n.video, 'video')].filter(Boolean).join(' and ');
-  return n;
+const hasLocation = (r) => r.removed.includes('location');
+const hasDetails = (r) => r.removed.some((category) => category !== 'location');
+const notFullyChecked = (r) => r.failed && !SENT_AS_IS.some(([note]) => note === r.note);
+
+// "2 photos, 1 PDF and 1 document": the files `test` picks, by kind.
+function countKinds(results, test) {
+  const picked = results.filter(test);
+  const parts = DETAIL_KINDS
+    .map(([kind, word]) => countOf(picked.filter((r) => r.kind === kind).length, word))
+    .filter((part) => !part.startsWith('0 '));
+  return { n: picked.length, text: listOf(parts), picked };
 }
 
-// The end of the selection summary: what the chosen files say about where they were taken.
-function locationNote() {
-  if (!locationCheck.results) return '';
-  const n = countLocations(locationCheck.results);
-  if (!stripLocation()) {
-    return n.found ? ` ${n.found} will be sent with where ${n.photo + n.video === 1 ? 'it was' : 'they were'} taken.` : '';
+// The end of the selection summary: what the chosen files say besides their content.
+function detailsNote() {
+  const { want, results, found } = detailsCheck;
+  if (!results) return '';
+  let note = '';
+
+  const located = countKinds(want.location ? results : found, hasLocation);
+  if (located.n && want.location) note += ` Location will be removed from ${located.text}.`;
+  else if (located.n) note += ` ${located.text} will be sent with where ${located.n === 1 ? 'it was' : 'they were'} taken.`;
+
+  const detailed = countKinds(want.details ? results : found, hasDetails);
+  if (detailed.n && want.details) {
+    const what = listOf(DETAIL_WORDS.filter(([category]) => detailed.picked.some((r) => r.removed.includes(category))).map(([, word]) => word));
+    note += ` ${what[0].toUpperCase()}${what.slice(1)} will be removed from ${detailed.text}.`;
+  } else if (detailed.n) {
+    note += ` ${detailed.text} will be sent with ${detailed.n === 1 ? 'its' : 'their'} other hidden details.`;
   }
-  let note = n.found ? ` Location will be removed from ${n.found}.` : '';
-  if (n.unchecked) {
-    note += ` ${countOf(n.unchecked, 'file')} could not be fully checked and may still say where ${n.unchecked === 1 ? 'it was' : 'they were'} taken.`;
+
+  if (!want.location && !want.details) return note;
+  for (const [kind, word, after, why] of SENT_AS_IS) {
+    const n = results.filter((r) => r.note === kind).length;
+    if (n) note += ` ${countOf(n, word)}${after} ${n === 1 ? 'is' : 'are'} sent as ${n === 1 ? 'it is' : 'they are'}, ${why(n === 1)}.`;
+  }
+  const unchecked = results.filter(notFullyChecked).length;
+  if (unchecked) {
+    note += ` ${countOf(unchecked, 'file')} could not be fully checked and may still carry what you chose to remove.`;
   }
   return note;
 }
 
-// The chosen files as they go: photos and videos without where they were taken, unless kept.
+// The chosen files as they go: without the hidden details chosen to be removed.
 function entriesToSend(entries) {
-  if (!stripLocation()) return entries;
-  const results = locationCheck.results;
-  const n = countLocations(results);
-  if (n.found) addActivity('transfer', `Location removed from ${n.found}`);
-  if (n.unchecked) addActivity('warn', `${countOf(n.unchecked, 'file')} could not be fully checked for location`);
-  if (E2E_STATE) E2E_STATE.locationsRemoved = (E2E_STATE.locationsRemoved || 0) + n.photo + n.video;
-  return entries.map((entry, i) => (results[i].removed ? { ...entry, file: results[i].file } : entry));
+  const { results, byFile } = detailsCheck;
+  const located = countKinds(results, hasLocation);
+  const detailed = countKinds(results, hasDetails);
+  const unchecked = results.filter(notFullyChecked).length;
+  if (located.n) addActivity('transfer', `Location removed from ${located.text}`);
+  if (detailed.n) addActivity('transfer', `Hidden details removed from ${detailed.text}`);
+  if (unchecked) addActivity('warn', `${countOf(unchecked, 'file')} could not be fully checked for hidden details`);
+  if (E2E_STATE) {
+    E2E_STATE.locationsRemoved = (E2E_STATE.locationsRemoved || 0) + located.n;
+    E2E_STATE.detailsRemoved = (E2E_STATE.detailsRemoved || 0) + detailed.n;
+  }
+  return entries.map((entry) => {
+    const result = byFile.get(entry.file);
+    return result && result.file !== entry.file ? { ...entry, file: result.file } : entry;
+  });
 }
 
 /* ---------- Alerts when something arrives (Stage 35, client/alerts.js) ---------- */
@@ -4760,6 +4928,77 @@ function hexId(u8) {
   return s;
 }
 
+function hexBytes(hex) {
+  const out = new Uint8Array(hex.length >> 1);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+/* ---------- File fingerprints (Stage 37, client/sha256.js) ---------- */
+
+// One file at a time, so a folder of thousands never reads them all at once; each file
+// once, however many devices it went to. In a worker where the browser allows one, started
+// with what connecting without internet needs (prefetchForOffline) or on the first file.
+const fingerprintsByFile = new WeakMap();
+let fingerprintTurn = Promise.resolve();
+let fingerprintWorker = null;
+let fingerprintAsk = null;
+let fingerprintAsks = 0;
+
+function fingerprintFile(blob) {
+  let promise = fingerprintsByFile.get(blob);
+  if (!promise) {
+    promise = fingerprintTurn.then(() => digestAway(blob));
+    fingerprintTurn = promise.catch(() => {});
+    fingerprintsByFile.set(blob, promise);
+    promise.catch(() => fingerprintsByFile.delete(blob));
+  }
+  return promise;
+}
+
+// The worker is loaded once a first, empty file has come back through it.
+function warmFingerprints() {
+  fingerprintFile(new Blob([])).then(() => {
+    if (E2E_STATE) E2E_STATE.fingerprintWorker = fingerprintWorker ? 'ready' : 'page';
+  }, () => {});
+}
+
+function digestAway(blob) {
+  if (fingerprintWorker === null) {
+    try {
+      fingerprintWorker = new Worker(new URL('./fingerprint-worker.js', import.meta.url), { type: 'module' });
+      fingerprintWorker.onmessage = ({ data }) => {
+        const ask = fingerprintAsk;
+        if (!ask || !data || data.id !== ask.id) return;
+        fingerprintAsk = null;
+        if (data.digest instanceof Uint8Array) ask.resolve(data.digest);
+        else ask.reject(new Error(data.error || 'Fingerprint failed'));
+      };
+      // No module workers here: the page does it, a slice at a time.
+      fingerprintWorker.onerror = () => {
+        const ask = fingerprintAsk;
+        fingerprintAsk = null;
+        try { fingerprintWorker.terminate(); } catch {}
+        fingerprintWorker = false;
+        if (ask) digestBlob(ask.blob).then(ask.resolve, ask.reject);
+      };
+    } catch {
+      fingerprintWorker = false;
+    }
+  }
+  if (!fingerprintWorker) return digestBlob(blob);
+  return new Promise((resolve, reject) => {
+    fingerprintAsks += 1;
+    fingerprintAsk = { id: fingerprintAsks, blob, resolve, reject };
+    fingerprintWorker.postMessage({ id: fingerprintAsks, blob });
+  });
+}
+
+// Sixteen of the sixty-four characters, in fours: enough to compare by eye.
+function shortFingerprint(hex) {
+  return hex.slice(0, 16).toUpperCase().match(/.{4}/g).join(' ');
+}
+
 const META_FLAG_ENCRYPTED = 0x01;
 // A reserved-domain META frame with this flag (and not the encrypted one) is a greeting:
 // its payload is the sender's link nonce. Older builds ignore unencrypted frames there.
@@ -4767,6 +5006,12 @@ const META_FLAG_HELLO = 0x02;
 // Stage 36: a reserved-domain META frame with only this flag carries, as JSON, what the
 // server carries on other connections: { type: 'capabilities' | 'ready', payload }.
 const META_FLAG_APP = 0x08;
+// Stage 37: the quantum-safe offer and answer (client/pq-link.js), and the fingerprint of a
+// file, each in a reserved-domain META frame of its own.
+const META_FLAG_PQ = 0x10;
+const META_FLAG_FINGERPRINT = 0x20;
+// A file's id in a fingerprint: the 32 hex characters of client/resume.js, as bytes.
+const FILE_ID_BYTES = 16;
 const MAX_RECEIPT_PLAINTEXT_BYTES = 1024;
 
 /* ---------- One connection to one other device (Stage 34) ----------
@@ -4861,6 +5106,14 @@ function createPeerLink() {
   let localLinkNonce = null;
   let peerLinkNonce = null;
   let linkSecretCache = null;
+  // Stage 37: this connection's quantum-safe exchange, and an offer that came before the
+  // capabilities said it would.
+  let pq = null;
+  let earlyPqFrame = null;
+  // Stage 37: fileId -> { own, peer, row, state }, the fingerprints of this device's files
+  // with this one; a fingerprint for any other file is dropped. Keys made for them.
+  const fingerprints = new Map();
+  let fingerprintKeys = null;
 
   let handshakeRetryTimer = null;
   let handshakeRetryStep = 0;
@@ -4918,7 +5171,7 @@ function createPeerLink() {
   }
 
   function evaluateCapabilitiesCompatibilityState() {
-    const result = evaluateCapabilityCompatibility(LOCAL_CAPABILITIES, peerCapabilities);
+    const result = evaluateCapabilityCompatibility(localCapabilities(), peerCapabilities);
     capabilitiesCompatible = !!result.ok;
     compatibilityReason = result && typeof result.reason === 'string'
       ? result.reason
@@ -4938,7 +5191,7 @@ function createPeerLink() {
   function getSendGateState({ ignoreFiles = false, text = false } = {}) {
     const localMode = getLocalCryptoMode();
     const modeOk = peerCryptoMode === localMode;
-    const passOk = localMode !== 'passphrase' || passphraseVerified;
+    const passOk = !linkKeying() || passphraseVerified;
     const fileCount = Array.isArray(pendingOutboundEntries) ? pendingOutboundEntries.length : 0;
 
     if (!transportOpen) {
@@ -4969,7 +5222,8 @@ function createPeerLink() {
       return { enabled: false, reason, localMode, modeOk, passOk, fileCount };
     }
     if (!passOk) {
-      return { enabled: false, reason: 'Checking that both devices have the same passphrase', localMode, modeOk, passOk, fileCount };
+      const reason = localMode === 'passphrase' ? 'Checking that both devices have the same passphrase' : 'Setting up encryption';
+      return { enabled: false, reason, localMode, modeOk, passOk, fileCount };
     }
     if (text) {
       if (!peerSupportsText()) {
@@ -4981,8 +5235,8 @@ function createPeerLink() {
       // Nothing is in the way: there is simply nothing chosen yet.
       return { enabled: false, idle: true, reason: 'Choose at least one file to send', localMode, modeOk, passOk, fileCount };
     }
-    if (!ignoreFiles && locationPending()) {
-      return { enabled: false, idle: true, reason: 'Checking the files for location', localMode, modeOk, passOk, fileCount };
+    if (!ignoreFiles && detailsPending()) {
+      return { enabled: false, idle: true, reason: 'Checking the files for hidden details', localMode, modeOk, passOk, fileCount };
     }
 
     return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
@@ -5012,6 +5266,10 @@ function createPeerLink() {
         if (v && typeof v.id === 'string') byId.set(v.id, v);
       });
       route = readConnectionRoute(byId);
+      if (E2E_STATE) {
+        E2E_STATE.remoteCandidateTypes = [...new Set([...byId.values()]
+          .filter((v) => v.type === 'remote-candidate').map((v) => v.candidateType))].sort();
+      }
     } catch {
       return;
     }
@@ -5069,8 +5327,10 @@ function createPeerLink() {
     if (E2E_STATE) E2E_STATE.route = '';
   }
 
+  // With the quantum-safe secret every device sends proofs, so only what the other one
+  // says about itself counts (Stage 37).
   function peerUsesPassphrase() {
-    return peerCryptoMode === 'passphrase' || peerHandshakeSeen;
+    return peerCryptoMode === 'passphrase' || (peerHandshakeSeen && !pqActive());
   }
 
   /**
@@ -5092,6 +5352,12 @@ function createPeerLink() {
 
     if (transportOpen && peerUsesPassphrase()) return { key: 'needed', label: 'Passphrase needed', tone: 'bad' };
     if (!transportOpen) return { key: 'off', label: 'Off', tone: '' };
+    // Stage 37: no passphrase, but the quantum-safe secret encrypts every file all the same.
+    if (pqActive()) {
+      if (passphraseVerified) return { key: 'sealed', label: 'No passphrase, still encrypted', tone: 'ok' };
+      if (cryptoCheckSlow) return { key: 'mismatch', label: 'Not matching yet', tone: 'bad' };
+      return { key: 'checking', label: 'Checking…', tone: 'wait' };
+    }
     return { key: 'plain', label: 'No passphrase', tone: 'wait' };
   }
 
@@ -5101,7 +5367,7 @@ function createPeerLink() {
       transportOpen
       && peerCapabilities
       && capabilitiesCompatible
-      && (sec.key === 'verified' || sec.key === 'plain')
+      && (sec.key === 'verified' || sec.key === 'sealed' || sec.key === 'plain')
     );
   }
 
@@ -5110,23 +5376,127 @@ function createPeerLink() {
     peerLinkNonce = null;
     linkSecretCache = null;
     codeExchange = null;
+    pq = null;
+    earlyPqFrame = null;
+    fingerprintKeys = null;
+  }
+
+  /* ---------- Quantum-safe keys (Stage 37, client/pq-link.js) ---------- */
+
+  // Stage 37 features are used only when both devices said they do them. The other device
+  // first, so this one's capabilities are not settled before there is a device to tell.
+  function bothDo(feature) {
+    return peerSupportsFeature(peerCapabilities, feature) && peerSupportsFeature(localCapabilities(), feature);
+  }
+
+  function pqActive() {
+    return bothDo(FEATURE_PQ);
+  }
+
+  // What this connection's keys are made from: the passphrase, the quantum-safe secret,
+  // or both. Null when nothing of Ephera's own encrypts: an older device and no passphrase.
+  function linkKeying() {
+    const passphrase = getLocalPassphrase();
+    return passphrase || pqActive() ? { passphrase } : null;
+  }
+
+  function pqNonces() {
+    const localFirst = compareBytes(localLinkNonce, peerLinkNonce) < 0;
+    return localFirst
+      ? { low: localLinkNonce, high: peerLinkNonce }
+      : { low: peerLinkNonce, high: localLinkNonce };
+  }
+
+  // Once the connection is up, both greetings are in and both devices are known to do it.
+  // The capabilities come through the server and the greetings through the connection,
+  // so this is tried on each, and an offer that came first waits for the capabilities.
+  function startPq() {
+    if (pq || !transport || !transportOpen || !localLinkNonce || !peerLinkNonce || !pqActive()) return;
+    let resolve;
+    let reject;
+    const secret = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    secret.catch(() => {});
+    const run = { offers: pqNonces().low === localLinkNonce, state: null, done: false, secret, resolve, reject };
+    pq = run;
+    secret.then(() => {
+      if (pq !== run) return;
+      run.agreed = true;
+      addActivity('conn', 'Quantum-safe keys agreed');
+      if (E2E_STATE) E2E_STATE.pqAgreed = true;
+      renderPeerState();
+    }, (err) => {
+      if (pq !== run) return;
+      addActivity('warn', `Quantum-safe keys not agreed (${err && err.message ? err.message : 'failed'})`);
+      if (E2E_STATE) E2E_STATE.pqFailed = true;
+    });
+    if (run.offers) {
+      makePqOffer().then(({ offer, state }) => {
+        if (pq !== run) return;
+        run.state = state;
+        sendPqFrame(offer);
+      }, run.reject);
+    }
+    if (earlyPqFrame) {
+      const frame = earlyPqFrame;
+      earlyPqFrame = null;
+      handleInboundPq(frame);
+    }
+  }
+
+  function sendPqFrame(payload) {
+    const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_PQ, payload);
+    if (frame && transport) transport.send(frame).catch(() => {});
+  }
+
+  // The first offer, or the answer to this device's offer; anything else is dropped.
+  async function handleInboundPq(payload) {
+    if (!pq) {
+      if (transportOpen && !earlyPqFrame && payload.byteLength === PQ_OFFER_BYTES) earlyPqFrame = payload.slice();
+      startPq();
+      return;
+    }
+    const run = pq;
+    if (run.done || payload.byteLength !== (run.offers ? PQ_ANSWER_BYTES : PQ_OFFER_BYTES)) return;
+    if (run.offers && !run.state) return;
+    run.done = true;
+    try {
+      if (run.offers) {
+        run.resolve(await finishPqOffer(run.state, payload.slice(), pqNonces()));
+      } else {
+        const { answer, secret } = await answerPqOffer(payload.slice(), pqNonces());
+        if (pq !== run) return;
+        sendPqFrame(answer);
+        run.resolve(secret);
+      }
+    } catch (err) {
+      run.reject(err);
+    }
   }
 
   // The slow derivation happens once per connection and passphrase; transfers reuse it.
-  function getLinkSecret(passphrase) {
+  // With the quantum-safe secret it waits for that too.
+  function getLinkSecret(keying) {
     const local = localLinkNonce;
     const peer = peerLinkNonce;
-    if (!passphrase || !local || !peer) {
+    const passphrase = keying ? keying.passphrase : null;
+    // Both devices do it, so a key without the secret would not match the other's.
+    if (pqActive()) startPq();
+    const run = pq;
+    if ((pqActive() ? !run : !passphrase) || !local || !peer) {
       return Promise.reject(new Error('The secure link is not established yet'));
     }
 
     const cached = linkSecretCache;
-    if (cached && cached.passphrase === passphrase && cached.local === local && cached.peer === peer) {
+    if (cached && cached.passphrase === passphrase && cached.local === local && cached.peer === peer && cached.pq === run) {
       return cached.promise;
     }
 
-    const promise = deriveLinkSecret(passphrase, local, peer);
-    linkSecretCache = { passphrase, local, peer, promise };
+    const promise = (run ? run.secret : Promise.resolve(null))
+      .then((pqSecret) => deriveLinkSecret(passphrase, local, peer, { pqSecret }));
+    linkSecretCache = { passphrase, local, peer, pq: run, promise };
     promise.catch(() => {
       if (linkSecretCache && linkSecretCache.promise === promise) linkSecretCache = null;
     });
@@ -5134,19 +5504,106 @@ function createPeerLink() {
   }
 
   // Key for something this device encrypts first (a file it sends, its passphrase proof).
-  async function deriveOutboundKey(passphrase, transferId) {
+  async function deriveOutboundKey(keying, transferId) {
     const local = localLinkNonce;
     const peer = peerLinkNonce;
-    const secret = await getLinkSecret(passphrase);
+    const secret = await getLinkSecret(keying);
     return deriveTransferKey(secret, local, peer, transferId);
   }
 
   // Key for something the other device encrypted first.
-  async function deriveInboundKey(passphrase, transferId) {
+  async function deriveInboundKey(keying, transferId) {
     const local = localLinkNonce;
     const peer = peerLinkNonce;
-    const secret = await getLinkSecret(passphrase);
+    const secret = await getLinkSecret(keying);
     return deriveTransferKey(secret, peer, local, transferId);
+  }
+
+  /* ---------- File fingerprints (Stage 37) ---------- */
+
+  function watchFingerprint(fileId, row) {
+    if (!fileId || !bothDo(FEATURE_FINGERPRINT)) return;
+    const rec = fingerprints.get(fileId);
+    if (rec) rec.row = row;
+    else fingerprints.set(fileId, { own: null, peer: null, row, state: '' });
+  }
+
+  // The fingerprint of what this device sent or kept: shown, and given to the other device.
+  function fingerprintOwn(fileId, blob) {
+    const rec = fingerprints.get(fileId);
+    if (!rec || !blob) return;
+    fingerprintFile(blob).then((digest) => {
+      if (fingerprints.get(fileId) !== rec) return;
+      rec.own = digest;
+      showFingerprint(fileId, rec);
+      sendFingerprint(fileId, rec);
+    }, (err) => addActivity('warn', `Fingerprint not taken (${err && err.message ? err.message : 'failed'})`));
+  }
+
+  function showFingerprint(fileId, rec) {
+    if (!rec.own) return;
+    const hex = hexId(rec.own);
+    const state = !rec.peer ? 'own' : (compareBytes(rec.own, rec.peer) === 0 ? 'match' : 'mismatch');
+    rec.row.setFingerprint(hex, state);
+    if (state === rec.state) return;
+    rec.state = state;
+    if (state === 'match') addActivity('transfer', `Fingerprints match: ${shortFingerprint(hex)}`);
+    if (state === 'mismatch') addActivity('warn', `Fingerprints differ: ${shortFingerprint(hex)} here`);
+    if (E2E_STATE) {
+      if (!E2E_STATE.fingerprints) E2E_STATE.fingerprints = {};
+      E2E_STATE.fingerprints[fileId] = { own: hex, peer: rec.peer ? hexId(rec.peer) : null, state };
+    }
+  }
+
+  // Sealed with this connection's keys, so only the other device can read or make one.
+  function fingerprintKey(direction) {
+    const secret = getLinkSecret(linkKeying());
+    if (!fingerprintKeys || fingerprintKeys.secret !== secret) {
+      const local = localLinkNonce;
+      const peer = peerLinkNonce;
+      fingerprintKeys = {
+        secret,
+        out: secret.then((s) => deriveFingerprintKey(s, local, peer)),
+        in: secret.then((s) => deriveFingerprintKey(s, peer, local)),
+      };
+      fingerprintKeys.out.catch(() => {});
+      fingerprintKeys.in.catch(() => {});
+    }
+    return fingerprintKeys[direction];
+  }
+
+  async function sendFingerprint(fileId, rec) {
+    if (!rec.own || !transport || !transportOpen || !peerLinkNonce || !bothDo(FEATURE_FINGERPRINT)) return;
+    try {
+      const id = hexBytes(fileId);
+      const sealed = await sealFingerprint(await fingerprintKey('out'), id, rec.own);
+      const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_FINGERPRINT | META_FLAG_ENCRYPTED, concatBytes(id, sealed));
+      if (frame && transport) await transport.send(frame);
+    } catch {
+      // Sent again on the next connection.
+    }
+  }
+
+  // Each connection, once both greetings and the capabilities are in: a fingerprint may
+  // have been lost with the one before.
+  function sendFingerprints() {
+    for (const [fileId, rec] of fingerprints) sendFingerprint(fileId, rec);
+  }
+
+  async function handleInboundFingerprint(payload, flags) {
+    if (flags !== (META_FLAG_FINGERPRINT | META_FLAG_ENCRYPTED)) return;
+    if (payload.byteLength !== FILE_ID_BYTES + SEALED_FINGERPRINT_BYTES) return;
+    const id = payload.slice(0, FILE_ID_BYTES);
+    const fileId = hexId(id);
+    const rec = fingerprints.get(fileId);
+    if (!rec) return;
+    try {
+      rec.peer = await openFingerprint(await fingerprintKey('in'), id, payload.slice(FILE_ID_BYTES));
+    } catch {
+      addActivity('warn', 'A fingerprint from the other device could not be opened');
+      return;
+    }
+    showFingerprint(fileId, rec);
   }
 
   function sendLinkHello() {
@@ -5167,9 +5624,11 @@ function createPeerLink() {
     peerLinkNonce = payload.slice();
     linkSecretCache = null;
     if (E2E_STATE) E2E_STATE.linkBound = true;
+    startPq();
     maybeSendPassphraseHandshake('link established', { force: true }).catch(() => {});
     ensurePassphraseHandshakeLoop();
     startCodeExchange();
+    sendFingerprints();
   }
 
   // Each device starts once the connection is up and both greetings are in, or as soon as
@@ -5187,6 +5646,7 @@ function createPeerLink() {
       host: !typedJoinCode,
       run: CpaceRun.start(joinCodeRun({ code, localNonce: localLinkNonce, peerNonce: peerLinkNonce, localCert, peerCert })),
       key: null,
+      sealed: null,
       opened: false,
     };
     codeExchange = exchange;
@@ -5210,7 +5670,7 @@ function createPeerLink() {
       exchange.key = exchange.run
         .then((run) => run.finish(share))
         .then((isk) => crypto.subtle.importKey('raw', isk, 'HKDF', false, ['deriveKey']));
-      exchange.key.then(() => sendCodeSeal(exchange), () => {
+      exchange.sealed = exchange.key.then(() => sendCodeSeal(exchange), () => {
         if (codeExchange === exchange) joinCodeFailed();
       });
       return;
@@ -5225,6 +5685,9 @@ function createPeerLink() {
       const key = await deriveTransferKey(await exchange.key, peerLinkNonce, localLinkNonce, transferId);
       body = JSON.parse(_dec.decode(await decryptMeta(key, transferId, flags, payload)));
     } catch {
+      // This device's own seal goes out first, so the other one finds the mismatch itself
+      // rather than only seeing this one leave.
+      await exchange.sealed;
       if (codeExchange === exchange) joinCodeFailed();
       return;
     }
@@ -5351,7 +5814,7 @@ function createPeerLink() {
   }
 
   function needsPassphraseProof() {
-    return !!(transport && transportOpen && getLocalCryptoMode() === 'passphrase' && !passphraseVerified);
+    return !!(transport && transportOpen && linkKeying() && !passphraseVerified);
   }
 
   /**
@@ -5408,15 +5871,19 @@ function createPeerLink() {
     // Best-effort: confirms both peers share the same passphrase so we don't
     // waste time/bandwidth sending a large encrypted transfer that will fail.
     if (!transport || !transportOpen) return;
-    if (getLocalCryptoMode() !== 'passphrase') return;
+    // Stage 37: whether the quantum-safe secret goes in is known once the capabilities are.
+    if (!peerCapabilities) return;
+    // A join code still being checked brings the passphrase: a proof made before it could
+    // not match, and would cost the other device a derivation ahead of the code's seal.
+    if (heldJoinCode()) return;
+    const keying = linkKeying();
+    if (!keying) return;
 
     const now = Date.now();
     if (handshakeSending) return;
     const minGap = force ? HANDSHAKE_FORCE_MIN_MS : HANDSHAKE_DEBOUNCE_MS;
     if (handshakeLastSentAt && (now - handshakeLastSentAt) < minGap) return;
 
-    const passphrase = getLocalPassphrase();
-    if (!passphrase) return;
     // The proof is bound to the peer's nonce; its greeting triggers this again.
     if (!peerLinkNonce) return;
 
@@ -5426,7 +5893,7 @@ function createPeerLink() {
     const transferId = makeHandshakeTransferId();
 
     try {
-      const aesKey = await deriveOutboundKey(passphrase, transferId);
+      const aesKey = await deriveOutboundKey(keying, transferId);
       const obj = { v: 1, kind: 'handshake', ts: now, reason: String(reason || '') };
       const plain = _enc.encode(JSON.stringify(obj));
       if (plain.byteLength === 0 || plain.byteLength > MAX_HANDSHAKE_PLAINTEXT_BYTES) return;
@@ -5463,6 +5930,17 @@ function createPeerLink() {
       return;
     }
 
+    // Not waited for: its crypto would hold up the frames behind it, such as a join code's
+    // seal, and whatever needs the secret waits for it anyway.
+    if (flags === META_FLAG_PQ) {
+      handleInboundPq(frame.subarray(12, 12 + metaLen)).catch(() => {});
+      return;
+    }
+    if ((flags & ~META_FLAG_ENCRYPTED) === META_FLAG_FINGERPRINT) {
+      await handleInboundFingerprint(frame.subarray(12, 12 + metaLen), flags);
+      return;
+    }
+
     const encrypted = (flags & META_FLAG_ENCRYPTED) !== 0;
     if (!encrypted) {
       if ((flags & META_FLAG_HELLO) !== 0) handleInboundLinkHello(frame.subarray(12, 12 + metaLen));
@@ -5471,7 +5949,7 @@ function createPeerLink() {
 
     // A well-formed handshake means the peer encrypts with a passphrase, whether
     // or not we can open it. That is what lets a device that joined without one
-    // ask for it straight away.
+    // ask for it straight away (with an older device: see peerUsesPassphrase).
     if (!peerHandshakeSeen) {
       peerHandshakeSeen = true;
       if (getLocalCryptoMode() !== 'passphrase') {
@@ -5480,10 +5958,8 @@ function createPeerLink() {
       }
     }
 
-    if (getLocalCryptoMode() !== 'passphrase') return;
-
-    const passphrase = getLocalPassphrase();
-    if (!passphrase) return;
+    const keying = linkKeying();
+    if (!keying) return;
 
     // Bound the key-derivation work a peer can make this side do.
     const arrivedAt = Date.now();
@@ -5494,7 +5970,7 @@ function createPeerLink() {
     // This device's own proof sent back to it does not, and neither does an old one.
     let aesKey = null;
     try {
-      aesKey = await deriveInboundKey(passphrase, transferId);
+      aesKey = await deriveInboundKey(keying, transferId);
     } catch {
       return;
     }
@@ -5843,10 +6319,16 @@ function createPeerLink() {
       ? new EpheraTransport(null, [])
       : new EpheraTransport({
         sendCandidate: (candidate) => sendSignal({ candidate }, peerId),
-      }, getIceServers() || undefined, getRtcConfig() || undefined);
-
+      }, connectionIceServers() || undefined, getRtcConfig() || undefined);
     transport.onOpen = () => {
       transportOpen = true;
+      if (E2E_STATE && transport.pc) {
+        const config = transport.pc.getConfiguration();
+        E2E_STATE.connectionConfig = {
+          policy: config.iceTransportPolicy,
+          urls: (config.iceServers || []).flatMap((server) => [].concat(server.urls || [])),
+        };
+      }
       if (!everOpen) tellArrival('connected');
       everOpen = true;
       const recovered = linkRecoveryActive;
@@ -6346,6 +6828,11 @@ function createPeerLink() {
         addActivity('conn', `Protocol compatible (negotiated v${result.negotiatedVersion})`);
         startLinkLiveness();
         startCodeExchange();
+        // Stage 37: whether keys take the quantum-safe secret is known from here on.
+        startPq();
+        maybeSendPassphraseHandshake('capabilities', { force: true }).catch(() => {});
+        ensurePassphraseHandshakeLoop();
+        sendFingerprints();
       } else {
         addActivity('warn', compatibilityReason);
         setStatus(compatibilityReason);
@@ -6475,7 +6962,7 @@ function createPeerLink() {
     }
   }
 
-  async function startOutboundTransfer(entry, { weight, passphrase, markE2E = false, ledgerTransfer = null, resume = null, text = null } = {}) {
+  async function startOutboundTransfer(entry, { weight, keying, markE2E = false, ledgerTransfer = null, resume = null, text = null } = {}) {
     const file = entry && entry.file ? entry.file : entry;
     if (!file || !transport) return false;
 
@@ -6528,6 +7015,7 @@ function createPeerLink() {
     });
     if (text !== null) row.setMessage(text);
     else if (!resume && canPreview(file.type, totalBytes)) row.setThumbnail(file);
+    if (text === null) watchFingerprint(fileId, row);
 
     const srcReader = (resumeFrom > 0 ? file.slice(resumeFrom) : file).stream().getReader();
     const stream = new ReadableStream({
@@ -6597,9 +7085,9 @@ function createPeerLink() {
     const keyHolder = { key: null };
     const localSender = new EpheraSender(transport, {
       weight,
-      ...(passphrase ? {
+      ...(keying ? {
         deriveKey: async (id) => {
-          keyHolder.key = await deriveOutboundKey(passphrase, id);
+          keyHolder.key = await deriveOutboundKey(keying, id);
           return keyHolder.key;
         },
       } : null),
@@ -6659,7 +7147,7 @@ function createPeerLink() {
         delivered: false,
         ledgerTransfer,
         // What a genuine receipt has to match.
-        encrypted: !!passphrase,
+        encrypted: !!keying,
         keyHolder,
         getSentBytes: () => sentBytes,
         // Stage 26: enough to continue this file if the link drops before the receipt.
@@ -6751,6 +7239,7 @@ function createPeerLink() {
         : `Outbound sent: ${displayName}`);
       if (IS_E2E && E2E_STATE) E2E_STATE.sentDoneCount = (E2E_STATE.sentDoneCount || 0) + 1;
       if (markE2E && E2E_STATE) E2E_STATE.sentDone = true;
+      if (text === null) fingerprintOwn(fileId, file);
       return true;
     } catch (err) {
       const cancellationReason = String(localSender.cancelReason || '').trim();
@@ -6934,7 +7423,7 @@ function createPeerLink() {
       return;
     }
 
-    const passphrase = getLocalPassphrase();
+    const keying = linkKeying();
     const records = Array.from(outboundResumables.values());
     outboundResumables.clear();
     if (E2E_STATE) E2E_STATE.outboundResumablesCount = 0;
@@ -6976,7 +7465,7 @@ function createPeerLink() {
         try {
           await startOutboundTransfer(rec.entry, {
             weight: rec.weight,
-            passphrase,
+            keying,
             ledgerTransfer: rec.ledgerTransfer,
             resume: rec,
           });
@@ -7022,7 +7511,7 @@ function createPeerLink() {
   async function launchOutboundBatch(files, { weight, peerToken }) {
     setStatus(files.length === 1 ? 'Sending 1 file' : `Sending ${files.length} files`);
 
-    const passphrase = getLocalPassphrase();
+    const keying = linkKeying();
     const source = inferOutboundSource(files);
     const totalBytes = files.reduce((sum, current) => {
       const file = current && current.file ? current.file : null;
@@ -7079,7 +7568,7 @@ function createPeerLink() {
         try {
           resolve(await startOutboundTransfer(entry, {
             weight,
-            passphrase,
+            keying,
             markE2E: IS_E2E && i === 0,
             ledgerTransfer: transfer,
           }));
@@ -7194,13 +7683,13 @@ function createPeerLink() {
       offer.resend = true;
       return;
     }
-    const passphrase = getLocalPassphrase();
+    const keying = linkKeying();
     const keyHolder = { key: null };
     const sender = new EpheraSender(transport, {
       weight: 8,
-      ...(passphrase ? {
+      ...(keying ? {
         deriveKey: async (id) => {
-          keyHolder.key = await deriveOutboundKey(passphrase, id);
+          keyHolder.key = await deriveOutboundKey(keying, id);
           return keyHolder.key;
         },
       } : null),
@@ -7226,7 +7715,7 @@ function createPeerLink() {
       receiptTimer: null,
       delivered: false,
       ledgerTransfer: null,
-      encrypted: !!passphrase,
+      encrypted: !!keying,
       keyHolder,
       getSentBytes: null,
       resumeInfo: null,
@@ -8115,10 +8604,10 @@ function createPeerLink() {
     renderStateStrip();
 
     try {
-      const passphrase = getLocalPassphrase();
-      if (passphrase) {
+      const keying = linkKeying();
+      if (keying) {
         row.setStatus('Preparing');
-        aesKey = await deriveInboundKey(passphrase, session.transferId);
+        aesKey = await deriveInboundKey(keying, session.transferId);
       }
 
       // Nothing is named or opened before the first CHUNK (or END) is here. Deciding any
@@ -8200,6 +8689,7 @@ function createPeerLink() {
         writable = partial.writable;
         memorySink = partial.memorySink;
         createdTarget = partial.createdTarget;
+        savedFileHandle = createdTarget ? createdTarget.fileHandle || null : null;
         outputName = partial.outputName;
         outputRelativePath = partial.outputRelativePath;
         if (partial.metaType) metaType = partial.metaType;
@@ -8224,6 +8714,7 @@ function createPeerLink() {
         }
       } else {
         joinInboundRun(ledgerTransfer, metaRun, resumeFields ? resumeFields.fileId : '');
+        if (resumeFields && !isText && !offerKind) watchFingerprint(resumeFields.fileId, row);
         outputName = saveName || DEFAULT_NAME;
         outputRelativePath = saveRelativePath || outputName;
 
@@ -8435,6 +8926,7 @@ function createPeerLink() {
         const downloadName = sanitizeFileName(getTransferPathBasename(finalLabel) || finalLabel) || DEFAULT_NAME;
         const offered = offerHeldDownload(row, held, downloadName);
         if (!offered) throw new Error('Could not hand the file to the browser');
+        if (resumeFields) fingerprintOwn(resumeFields.fileId, held.blob);
         if (canPreview(metaType, bytes)) row.setThumbnail(offered.url);
         outcomeText = `downloaded -> ${downloadName}`;
         // Received in full; whether the browser has saved it is for the line below to say.
@@ -8445,8 +8937,12 @@ function createPeerLink() {
         );
       } else {
         row.setStatus(discard ? 'Checked · test mode' : 'Saved');
-        if (savedFileHandle && canPreview(metaType, bytes)) {
-          savedFileHandle.getFile().then((saved) => row.setThumbnail(saved)).catch(() => {});
+        // What was written, read back: the fingerprint is of the file as kept.
+        if (savedFileHandle && !discard && (resumeFields || canPreview(metaType, bytes))) {
+          savedFileHandle.getFile().then((saved) => {
+            if (canPreview(metaType, bytes)) row.setThumbnail(saved);
+            if (resumeFields) fingerprintOwn(resumeFields.fileId, saved);
+          }).catch(() => {});
         }
       }
       updateTransferLedgerTransfer(ledgerTransfer, {
@@ -8760,6 +9256,9 @@ function createPeerLink() {
     showSecurityCode,
     startConnection,
     startOutboundTransfer,
+    linkKeying,
+    get pqAgreed() { return !!(pq && pq.agreed); },
+    get pqActive() { return pqActive(); },
     stopRouteProbe,
     triggerIceRestart,
   };
@@ -10159,6 +10658,7 @@ const SILENT_ROW = Object.freeze({
   setMessage() {},
   setBody() {},
   setThumbnail() {},
+  setFingerprint() {},
   setOutcome() {},
   reveal() {},
   destroy() {},
@@ -10231,6 +10731,7 @@ function prefetchForOffline() {
     ensureQrGenerator({ retryNow: false }).catch(() => {});
     if (!QR_DETECTOR_SUPPORTED || QR_SCAN_MODE === 'jsqr') ensureJsQr({ retryNow: false }).catch(() => {});
     if (document.fonts) for (const face of document.fonts) face.load().catch(() => {});
+    warmFingerprints();
   }, 1500);
 }
 
@@ -10249,6 +10750,14 @@ function setOfflineState(text, ok = null) {
 
 function beginOfflinePairing(first) {
   if (offline || activeRoomId || ws || roomEntryInFlight) return false;
+  if (hideAddress) {
+    showNotice({
+      tone: 'warn',
+      title: 'Hide my address is on',
+      text: 'Without internet there is no relay to hide behind: the other device would see this device’s address on your network. Turn off Hide my address to connect this way.',
+    });
+    return false;
+  }
   clearNotice();
   offline = { first, step: '', camera: false, code: '', offer: null, answeredAt: 0 };
   syncNearby();
@@ -10876,33 +11385,47 @@ function isFileDragEvent(event) {
   return types.includes('Files');
 }
 
-function handleSendDropDragEnter(event) {
-  if (!isFileDragEvent(event)) return;
-  event.preventDefault();
-  sendDropzoneDragDepth += 1;
+// Files dropped anywhere on the page go to the send list while the send box is on screen, as
+// if dropped on it. Any other file drop is refused: one the page does not cancel makes the
+// browser open the file in Ephera's place, which would end the session.
+function canTakeDroppedFiles() {
+  return !!sendDropzoneEl && sendDropzoneEl.getClientRects().length > 0;
+}
+
+function setFilesDraggedOver(over) {
+  if (over === filesDraggedOver) return;
+  filesDraggedOver = over;
   renderSendDropzone();
 }
 
-function handleSendDropDragOver(event) {
+// The drag is over the page while an element it entered is still there and not yet left. An
+// element replaced under the pointer never gets its dragleave, so those are let go.
+function handleFileDrag(event) {
   if (!isFileDragEvent(event)) return;
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-  if (sendDropzoneDragDepth < 1) sendDropzoneDragDepth = 1;
-  renderSendDropzone();
+  const take = canTakeDroppedFiles();
+  if (event.type === 'dragleave') {
+    fileDragTargets.delete(event.target);
+  } else {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = take ? 'copy' : 'none';
+    fileDragTargets.add(event.target);
+  }
+  for (const target of fileDragTargets) {
+    if (!target.isConnected) fileDragTargets.delete(target);
+  }
+  setFilesDraggedOver(take && fileDragTargets.size > 0);
 }
 
-function handleSendDropDragLeave(event) {
-  if (!isFileDragEvent(event)) return;
-  event.preventDefault();
-  sendDropzoneDragDepth = Math.max(0, sendDropzoneDragDepth - 1);
-  renderSendDropzone();
+function endFileDrag() {
+  fileDragTargets.clear();
+  setFilesDraggedOver(false);
 }
 
 async function handleSendDrop(event) {
   if (!isFileDragEvent(event)) return;
   event.preventDefault();
-  sendDropzoneDragDepth = 0;
-  renderSendDropzone();
+  endFileDrag();
+  if (!canTakeDroppedFiles()) return;
 
   let entries = [];
   try {
@@ -10970,7 +11493,7 @@ async function sendMessage() {
   // A higher weight takes it past files already moving.
   await Promise.all(targets.map((l) => l.startOutboundTransfer({ file }, {
     weight: 8,
-    passphrase: getLocalPassphrase(),
+    keying: l.linkKeying(),
     ledgerTransfer: createTransferLedgerTransfer(ledgerEntry, {
       title: 'Message',
       totalBytes: gate.bytes,
@@ -11195,13 +11718,17 @@ if (pickSendFolderBtn) {
   };
 }
 
+for (const type of ['dragenter', 'dragover', 'dragleave']) document.addEventListener(type, handleFileDrag);
+document.addEventListener('drop', (event) => {
+  void handleSendDrop(event);
+});
+// A drag that left from a replaced element sends its dragleave there, out of the page's reach.
+// No pointer moves during a drag, so one moving over the page means the drag is over.
+document.addEventListener('pointermove', () => {
+  if (filesDraggedOver) endFileDrag();
+}, { passive: true });
+
 if (sendDropzoneEl) {
-  sendDropzoneEl.addEventListener('dragenter', handleSendDropDragEnter);
-  sendDropzoneEl.addEventListener('dragover', handleSendDropDragOver);
-  sendDropzoneEl.addEventListener('dragleave', handleSendDropDragLeave);
-  sendDropzoneEl.addEventListener('drop', (event) => {
-    void handleSendDrop(event);
-  });
   sendDropzoneEl.addEventListener('click', () => {
     if (!fileInput) return;
     try { fileInput.click(); } catch {}
@@ -11298,6 +11825,10 @@ async function createRoom({ generatePassphrase = true, joinCode = true } = {}) {
   if (!beginRoomEntry()) return null;
   clearNotice();
   try { await RUNTIME_CONFIG_READY; } catch {}
+  if (hidingNeedsRelay()) {
+    roomEntryInFlight = false;
+    return null;
+  }
 
   let roomId = roomIdInput.value.trim();
   if (!roomId) {
@@ -11347,6 +11878,7 @@ async function joinRoom() {
   try {
     clearNotice();
     try { await RUNTIME_CONFIG_READY; } catch {}
+    if (hidingNeedsRelay()) return;
 
     const roomId = roomIdInput.value.trim();
     if (!roomId) {
@@ -11420,6 +11952,7 @@ async function joinWithCode(text, hint = setJoinCodeState) {
     clearNotice();
     hint('', true);
     try { await RUNTIME_CONFIG_READY; } catch {}
+    if (hidingNeedsRelay()) return;
     typedJoinCode = read.code;
     await connectSignaling(null, false, null, read.nameplate);
     enteredRoomAsGuest();
@@ -11843,6 +12376,14 @@ if (includeIceLinkInput) {
   };
 }
 
+if (hideAddressInput) {
+  hideAddressInput.onchange = () => {
+    hideAddress = !!hideAddressInput.checked;
+    addActivity('conn', hideAddress ? 'Address hidden from the other device: relay only' : 'Address no longer hidden');
+    if (E2E_STATE) E2E_STATE.hideAddress = hideAddress;
+  };
+}
+
 if (iceRelayOnlyInput) {
   iceRelayOnlyInput.onchange = () => {
     iceRelayOnly = !!iceRelayOnlyInput.checked;
@@ -12030,9 +12571,11 @@ if (alertPopupsRow && alertPopupsInput && arrivalAlerts.popupsPossible) {
   };
 }
 
-if (stripLocationInput) {
-  stripLocationInput.onchange = () => {
-    addActivity('transfer', stripLocationInput.checked ? 'Removing location from photos and videos' : 'Keeping location in photos and videos');
+for (const [input, what] of [[stripLocationInput, 'location'], [stripDetailsInput, 'other hidden details']]) {
+  if (!input) continue;
+  input.onchange = () => {
+    addActivity('transfer', `${input.checked ? 'Removing' : 'Keeping'} ${what}`);
+    checkDetails(pendingOutboundEntries);
     syncOutboundSelectionSummary();
     updateSendButton();
   };

@@ -27,9 +27,14 @@ import { runLivenessTest } from './liveness.test.js';
 import { runTransportStartOverTest } from './transport.start-over.test.js';
 import { runCpaceTest } from './cpace.test.js';
 import { runJoinCodeTest } from './join-code.test.js';
-import { runPhotoLocationTest } from './photo-location.test.js';
+import { runMediaDetailsTest } from './media-details.test.js';
 import { runAlertsTest } from './alerts.test.js';
 import { runOfflineCodeTest } from './offline-code.test.js';
+import { runMlkemTest } from './mlkem.test.js';
+import { runPqLinkTest } from './pq-link.test.js';
+import { runFingerprintTest } from './fingerprint.test.js';
+import { runPdfDetailsTest } from './pdf-details.test.js';
+import { runOfficeDetailsTest } from './office-details.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -63,9 +68,14 @@ async function main() {
   await runTransportStartOverTest();
   await runCpaceTest();
   await runJoinCodeTest();
-  await runPhotoLocationTest();
+  await runMediaDetailsTest();
   await runAlertsTest();
   await runOfflineCodeTest();
+  await runMlkemTest();
+  await runPqLinkTest();
+  await runFingerprintTest();
+  await runPdfDetailsTest();
+  await runOfficeDetailsTest();
 }
 
 main().catch((err) => {

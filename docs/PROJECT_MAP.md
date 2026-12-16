@@ -165,10 +165,26 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     needs to reach the other one (ICE credentials, certificate fingerprint, DTLS role, host
     addresses) and, in the first code, the passphrase. Every field is checked before SDP is
     made of it again.
-- `client/photo-location.js`
-  - Stage 35: `removeLocation`, where a photo or video was taken, overwritten in place before
-    sending: JPEG (with MPF pictures and motion photos), HEIC/HEIF/AVIF, PNG, WebP, TIFF and
+- `client/media-details.js`
+  - Stage 35 (`photo-location.js` until Stage 37): where a photo or video was taken, and since
+    Stage 37 its device, names, times and edit history, overwritten in place before sending:
+    JPEG (with MPF pictures and motion photos), HEIC/HEIF/AVIF, PNG, WebP, TIFF and raw, and
     MP4/MOV/3GP. Same size, every other byte kept, nothing decoded.
+- `client/pdf-details.js`
+  - Stage 37: a PDF without its Info, XMP, annotation authors and dates, earlier revisions and
+    unused objects, written out again; signed and encrypted ones left as they are.
+- `client/office-details.js`
+  - Stage 37: Word, Excel, PowerPoint and OpenDocument files without their properties, comment
+    and revision authors and dates, and ZIP times; signed, locked and old binary ones left.
+- `client/hidden-details.js`
+  - Stage 37: `cleanFiles`, each file to the cleaner of its kind, found from its bytes.
+- `client/sha3.js`, `client/mlkem.js`
+  - Stage 37: SHA-3 and SHAKE (FIPS 202) and ML-KEM-768 (FIPS 203), checked against NIST.
+- `client/pq-link.js`
+  - Stage 37: the quantum-safe offer and answer (ML-KEM-768 and X25519) and the secret both
+    devices derive from them.
+- `client/sha256.js`, `client/fingerprint-worker.js`
+  - Stage 37: SHA-256 a slice at a time, and the worker that fingerprints files off the page.
 - `client/alerts.js`
   - Stage 35: `ArrivalAlerts`, the chime, the count in the tab's title, the vibration and the
     pop-ups that tell of an arrival while the page is not in front. They name nothing.
@@ -329,10 +345,20 @@ All tests here run against the real engine stack using loopback transports (fast
 - `client/test/route.test.js`
   - Stage 28: direct, relay or not known for every combination of candidate types, and the
     pair in use found in each of the ways browsers mark it.
-- `client/test/photo-location.test.js`
+- `client/test/media-details.test.js`
   - Stage 35: every format built byte by byte with a known location; each comes out the same
     size, without it, and changed nowhere else. Damaged, overlapping, unreadable and oversized
-    files too.
+    files too. Stage 37: every other detail, what is kept, and each output cleaned again unchanged.
+- `client/test/pdf-details.test.js`, `client/test/office-details.test.js`
+  - Stage 37: built files with every detail the cleaners remove, what they keep, and every case
+    they refuse.
+- `client/test/mlkem.test.js`
+  - Stage 37: NIST's ACVP vectors for ML-KEM-768 (`client/test/fixtures/mlkem768-acvp.json`)
+    and the FIPS 202 examples for SHA-3.
+- `client/test/pq-link.test.js`, `client/test/fingerprint.test.js`
+  - Stage 37: both devices get one secret, tampering gives two; SHA-256 against FIPS 180-4 and
+    WebCrypto however it is split; a sealed fingerprint opens only for its file, connection
+    and direction.
 - `client/test/alerts.test.js`
   - Stage 35: the count, the chime and its pause, vibration, sound off, and pop-ups allowed,
     refused, impossible on a phone or in a browser that throws, and taken back.

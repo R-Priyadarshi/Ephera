@@ -14,7 +14,7 @@
  * - both devices arrive at the same security code, say "Connected without
  *   internet", and move files both ways, checked byte for byte;
  * - the connection is cut in the middle of a file: the devices swap codes again
- *   and the file continues from where it stopped;
+ *   and the file continues from where it stopped, with one fingerprint on both;
  * - one device leaves, and the other is told rather than left reconnecting.
  *
  * Before the pairings, each engine shows "No internet" when its browser is
@@ -60,7 +60,7 @@ const SCAN_PAUSE_MS = Number(process.env.OFFLINE_SCAN_PAUSE_MS) || 7_000;
 const PAGE_QUERY = 'dashboard=1&e2e=1&askEachBatch=1&qrScanMode=jsqr&recvDelayMs=6';
 
 // The server being gone is reported by the browser itself; nothing else may be.
-const SERVER_GONE = /WebSocket|can.t establish a connection|Could not connect to the server|^failed: \S+\/signal$/i;
+const SERVER_GONE = /WebSocket|can.t establish a connection|Could not connect to the server|connection to ws:\/\/\S+\/signal was interrupted|^failed: \S+\/signal$/i;
 
 function text(page, selector) {
   return page.evaluate((s) => String(document.querySelector(s).textContent || '').replace(/\s+/g, ' ').trim(), selector);
@@ -217,6 +217,12 @@ async function runPair({ first: firstEngine, second: secondEngine }) {
     for (const watched of requests) {
       assert.deepStrictEqual(watched.vendor().sort(), ['/vendor/jsQR.js', '/vendor/qrcode-generator.js'], `${label}: what was fetched for the codes`);
     }
+    // And the worker that fingerprints files, so without the server it still does.
+    await Promise.all([first, second].map((page) => page.waitForFunction(
+      () => window.__epheraE2E.fingerprintWorker === 'ready',
+      null,
+      { timeout: STEP_TIMEOUT_MS },
+    )));
 
     // 2. The server goes away. Each page notices, and puts connecting without it first.
     await stopProcess(app.proc);
@@ -307,6 +313,12 @@ async function runPair({ first: firstEngine, second: secondEngine }) {
     assert.strictEqual(downloads[0].suggestedFilename(), cutName, `${label}: the download's name`);
     const received = fs.readFileSync(await downloads[0].path());
     assert.strictEqual(sha256(received), sha256(cutBody), `${label}: the file that was cut off arrived different`);
+    // Both devices show it with one fingerprint, worked out without the server.
+    await Promise.all([first, second].map((page) => page.waitForFunction(
+      (hex) => Object.values(window.__epheraE2E.fingerprints || {}).some((f) => f.own === hex && f.peer === hex && f.state === 'match'),
+      sha256(cutBody),
+      { timeout: STEP_TIMEOUT_MS },
+    )));
 
     // 7. The second device leaves; the first is told, not left waiting for codes.
     await second.locator('#disconnect').click();

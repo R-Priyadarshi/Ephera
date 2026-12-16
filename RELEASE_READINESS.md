@@ -57,7 +57,11 @@ headers matched, and the smoke test passed. In `CI`, `full-e2e`, `relay-required
 that Create a room ends on the first screen at 320 px wide. With DejaVu Sans, the default font
 of GitHub's runner, it ends at 978 px of 900, and it did before Stage 36 too (measured on both,
 in the same place). The check now asks what it was there for: that connecting without
-internet comes after both choices.
+internet comes after both choices. With that fixed (`dab85d2`), every job of `CI` passed.
+
+Stage 37 (quantum-safe keys, a fingerprint for every file, hiding this device's address and
+taking the hidden details out of files) follows, with the same rule for the rows that name
+it. Its gates are under "Gates"; it is deployed after this commit.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -319,6 +323,44 @@ is the 2,048-character limit, which no valid code comes near; one is the short w
 the goodbye reach the other device, which only matters on a slow network; and one ends a
 failed attempt at once in place of the 3 s the connection takes to give up by itself.
 
+Then, on Stage 37 (quantum-safe keys, a fingerprint for every file, hiding the address,
+taking the hidden details out of files, and dropping files anywhere on the page), these were
+run again and passed, on Node 22: the zero-memory scan; `npm test`, with the new suites
+(ML-KEM-768 against NIST's ACVP vectors, the quantum-safe link with known answers, SHA-256
+against FIPS 180-4's vectors, and the photo and video, PDF and Office cleaners); the fast E2E
+(51 scenarios); the full E2E (77 scenario checks and the GC check); the 100 MB run (peak heap
+growth about 1.1 MB, within 0.3 MB of the start after GC, peak `bufferedAmount` 2.9 MB); the
+soak; the relay gate (79 scenario checks, `hide-address` among them); the cross-browser gate,
+where every pairing of Chromium, Firefox and WebKit agrees quantum-safe keys; the offline
+gate, where the file that was cut off has one fingerprint on both devices; the layout gate,
+also with DejaVu Sans; the Cloudflare copy's tests and its remote E2E (8 fast, 50 full); and
+the landing page's HTML check.
+
+Found on the way and fixed: WebKit on Linux exports an X25519 public key that is not the one
+it derives with, so Chromium and WebKit never agreed a key (the public key is now worked out
+from the private one; RFC 7748's vectors pass in all three engines); the fingerprint worker
+was fetched with the first file, too late once the server was gone (it now starts with the
+connect screen); and a guest that typed a wrong join code sent passphrase proofs the host
+derived ahead of the code's seal, so in 2 runs of 5 the host saw it leave before it could say
+the code was wrong (6 of 6 after). A file dropped beside the send box was opened by the
+browser in Ephera's place, ending the session; the page now takes it. `forged-message` now
+uses a sender from before Stage 37, as its tamper needs metadata in plaintext, which two
+current devices no longer send. Two runs of the offline gate each failed in one pairing on a
+message the browser logs by itself: WebKit's "Error sending binary data through
+RTCDataChannel.", for a send that failed underneath once the other device had gone (a probe
+sent 400 frames past WebKit's 16 MB queue, each `send()` in a `try`: none threw, and the same
+page error appeared), and Firefox's "The connection to ws://…/signal was interrupted", its
+other wording for the server the test stops. The error watcher now leaves out the first from
+WebKit only, and the offline gate the second with the first. With both left out, the offline
+gate passed twice in a row, all 9 pairings each time, and the cross-browser gate passed again.
+
+In scratch copies, 10 changes were made to the key, fingerprint and hiding code in turn; the
+tests caught 4, and all 10 after tests were added (known answers for the link secret, a copy
+whose fingerprint differs, and a STUN server that hiding has to leave out). All 9 changes made
+to the dropping code were caught. The cleaners were checked the same way as they were
+written: all 20 changes to the photo and video cleaner, and all 26 to the PDF cleaner, were
+caught.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -328,14 +370,14 @@ failed attempt at once in place of the 3 s the connection takes to give up by it
 | Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data, and the comparison's four columns and seven rows. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
-| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified |
-| Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks` |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35 and 36, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73 and 73 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
-| Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full) |
+| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys |
+| Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks`. Again on Stage 37, all 9 pairings, the file that was cut off with one fingerprint on both devices |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36 and 37, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73 and 79 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full). Again on Stage 37 (8 fast, 50 full) |
 | Live check | `npm run verify:live -- <site>` | pass on Stage 35, in `npm test` (a repository made for the test: its newest commit, an older one, too few commits, a changed file, a missing file, a weaker header and bad usage), and against the app server serving this stage, committed in a scratch clone: all 48 files and the four security headers the same. On GitHub, the `Live check` workflow runs it against the public site every hour; it passed after the Stage 35 deploy (`1bdf984`), all 48 files the same. On Stage 36, against the test address and then the public site (`305955f`), all 49 files the same |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
 | Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel), and after the Stage 32 deploy (`ce904d5`) on 2026-12-16, when all 43 files the site serves were identical to the repository, and after the Stage 33 deploy (`f9fe99f`) the same day, when all 46 were, and after the Stage 34 deploy (`1ce4130`), when all 46 were again, and against the site on Cloudflare after the Stage 35 deploy (`1bdf984`), when all 48 were, and against `https://ephera.pages.dev` after the move (`2a8c47f`), once before the Worker was changed and once after, and after Stage 36 (`305955f`), against the test address and then the public site |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks`, and since Stage 35 `cloudflare` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path. On Stage 32 (`ce904d5`), `fast-checks` and `full-e2e` passed and `relay-required` failed once: Chrome 159 on the runner refused to apply the joining page's own answer ("Fingerprint provided but no identity available") in `folder-input-fallback`, in code Stage 32 did not change. Run again, all four passed. On Stage 33 (`f9fe99f`), all four passed, and on Stage 34 (`1ce4130`); on Stage 35 (`1bdf984`), all five did, and again on the move to `ephera.pages.dev` (`2a8c47f`). On Stage 36 (`305955f`), `full-e2e`, `relay-required` and `cloudflare` passed and `fast-checks` failed in a layout check that was wrong on a wide font (see the summary) |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks`, and since Stage 35 `cloudflare` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path. On Stage 32 (`ce904d5`), `fast-checks` and `full-e2e` passed and `relay-required` failed once: Chrome 159 on the runner refused to apply the joining page's own answer ("Fingerprint provided but no identity available") in `folder-input-fallback`, in code Stage 32 did not change. Run again, all four passed. On Stage 33 (`f9fe99f`), all four passed, and on Stage 34 (`1ce4130`); on Stage 35 (`1bdf984`), all five did, and again on the move to `ephera.pages.dev` (`2a8c47f`). On Stage 36 (`305955f`), `full-e2e`, `relay-required` and `cloudflare` passed and `fast-checks` failed in a layout check that was wrong on a wide font (see the summary); with it fixed (`dab85d2`), all five passed |
 
 Also checked, outside the gates:
 
@@ -390,6 +432,11 @@ Also checked, outside the gates:
   browsers on one machine and reads each code from a picture of the other's canvas. Phone
   cameras reading a code off another screen, a phone's hotspot, and a Wi-Fi network with no
   internet have not been tried by hand.
+- **Stage 37 on real devices.** Quantum-safe keys were agreed between Chromium, Firefox and
+  WebKit on Linux, where WebKit exports an X25519 public key that is not the one it derives
+  with (Ephera works the key out itself). Safari on macOS and iOS has not been tried. Hide my
+  address was tested against a coturn container, not the public site's relay, and cleaned
+  Word, Excel and PowerPoint files were checked by their structure, not opened in Office.
 - **A relayed session on the public site.** "Connected through a relay" was tested with a
   coturn container on one machine. Whether a phone on mobile data shows it with the public
   site's relay has not been seen.
@@ -471,15 +518,31 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
    or a phone and a laptop, with mobile data and Wi-Fi off and one device on the other's
    hotspot. Each reads the other's code with its camera, a file goes each way, and Leave is
    seen on the other device. Stage 36 is on the public site already; this is still to do.
+5. Stage 37 on real devices: an iPhone with Safari and an Android phone with Chrome both show
+   "Quantum-safe" and "Same on both devices" for a file; one of them on mobile data with Hide
+   my address ticked shows "Connected through a relay"; and a photo taken with the phone and
+   a Word file, sent cleaned, open as before on the other device.
 
 ## Known Limits
 
 - **Location is removed where it is written** (Stage 35): in JPEG (with the further images
   in one and a motion photo's video), HEIC, HEIF, AVIF, PNG, WebP, TIFF and the raw formats
-  built on it, and MP4, MOV and 3GP. Other files go as they are. The date and time, and the
-  camera's make and model, stay, and so does a place a person typed into a caption or a
-  file's name. A file that needs more than 256 MB of reading to check, or that is damaged, is
-  named on the send card as not fully checked.
+  built on it, and MP4, MOV and 3GP. Other files go as they are. Since Stage 37 the camera,
+  names, dates and edit history go too, unless **Remove other hidden details** is unticked;
+  a caption stays, and so does a place a person typed into it or into a file's name. A file
+  that needs more than 256 MB of reading to check, or that is damaged, is named on the send
+  card as not fully checked.
+- **Hidden details in documents** (Stage 37) are removed from PDFs and from Word, Excel,
+  PowerPoint and OpenDocument files. A PDF/A file loses its PDF/A label, which is kept in
+  what is removed; attachments inside a PDF, files inside an archive, old binary Office
+  files, and signed or encrypted files are sent as they are.
+- **Hide my address** (Stage 37) needs the relay, whose free allowance is a limited amount
+  each month; once it is used up, a connection with the address hidden does not come up,
+  and none is made without it. The relay's operator still sees both addresses.
+- **Quantum-safe keys** (Stage 37) need X25519 in the browser (from about 2024). The
+  capabilities pass through the server, so a malicious server can leave them out; the
+  passphrase still protects the files then, and the security card does not say
+  "Quantum-safe".
 - **Pop-ups only on computers** (Stage 35): a phone's browser shows them only through a
   service worker, which Ephera does not have. The chime plays after the first tap or key
   press on the page, and vibration only where the browser offers it, as Chrome on Android

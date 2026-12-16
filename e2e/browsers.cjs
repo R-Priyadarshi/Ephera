@@ -146,8 +146,19 @@ async function probeEngine(browser, baseUrl) {
   }
 }
 
+// WebKit logs a data-channel send that failed underneath, as one does once the other device is
+// gone, as a console error, which Playwright passes on as a page error: send() itself returned,
+// so no script can catch it. Anything that lost would still fail the transfer it was part of.
+const WEBKIT_SEND_FAILED = 'Error sending binary data through RTCDataChannel.';
+
 function watchErrors(page, sink) {
-  page.on('pageerror', (error) => sink.push(`pageerror: ${error && error.message ? error.message : error}`));
+  const browser = page.context().browser();
+  const webkit = !!browser && browser.browserType().name() === 'webkit';
+  page.on('pageerror', (error) => {
+    const message = error && error.message ? error.message : String(error);
+    if (webkit && message === WEBKIT_SEND_FAILED) return;
+    sink.push(`pageerror: ${message}`);
+  });
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
     const text = message.text();

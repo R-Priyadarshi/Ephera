@@ -154,6 +154,10 @@ TURN is optional and off by default. The public deployment has had one since 202
 **Note:** routing through a relay is a deliberate operator choice. It trades the "bytes go only
 between the two devices" property for reachability on networks that block direct connections.
 
+**Hide my address (Stage 37):** a person can choose the relay so that the other device learns the
+relay's address in place of theirs. The relay operator still sees both addresses; the hiding is
+from the other device.
+
 **What the page says (Stage 28):** "Connected through a relay" when the candidate pair in use
 has a relay candidate at either end, "Connected directly" when both ends are the devices' own
 addresses, and only "Connected" when it cannot tell. It reads this from the connection's own
@@ -226,6 +230,8 @@ still allows is using up its connection slots. See `docs/DEPLOYMENT.md`.
    signaling server, so on its own it does not defend against an actively malicious server.
 2. **Passphrase mode** (default for a new room) — application-layer AES-256-GCM that does not
    depend on the server at all.
+3. **Quantum-safe keys** (Stage 37) — between two current devices, every key also takes a secret
+   agreed with ML-KEM-768 and X25519 on the data channel, with or without a passphrase (2.10).
 
 ### 2.2 Passphrase mode
 
@@ -361,6 +367,27 @@ and nothing that names a file, a device or a person. No STUN or TURN server is a
 | Make a device reach a server or an address outside the network | A code names only addresses in IPv4, IPv6 or `.local` form with a UDP port, and the connection has no ICE servers; addresses on other networks are unreachable without a route, as with any host candidate |
 | Imitate the server's messages from inside a room | App frames are taken only between two devices connected without the server; in a room they are ignored |
 | Learn the devices' addresses | The two devices learn each other's local addresses, as any direct connection does. A code shown on a screen shows them to whoever sees it |
+
+### 2.10 Quantum-safe keys, fingerprints, a hidden address, hidden details (Stage 37)
+
+The quantum-safe secret: the lower-nonce device offers an ML-KEM-768 encapsulation key and an
+X25519 key, the other answers with a ciphertext and its X25519 key, and both derive 32 bytes with
+HKDF from both shared secrets, both nonces and a hash of the exchange. It joins the PBKDF2 output
+in the link secret, so every key needs it. Fingerprints are SHA-256 of the bytes sent or kept,
+exchanged sealed under a key of their own from the same link secret.
+
+| Attack | Outcome |
+|--------|---------|
+| Record a connection now, break X25519 later with a quantum computer | The keys also need the ML-KEM-768 secret, which that does not give |
+| A flaw found in ML-KEM | The X25519 secret is still needed, and the passphrase where there is one |
+| Strip `pq-v1` from the capabilities to force the older keys | The capabilities travel through the server (1.3), so a malicious server can. The passphrase still protects the files then, and the security card does not say "Quantum-safe" |
+| Tamper with the offer or answer on the way | It travels inside DTLS. A changed ciphertext or key leaves the two devices with different secrets, so the proof fails and nothing is sent |
+| A room with no passphrase | Encrypted by Ephera all the same ("No passphrase, still encrypted"). The exchange is not authenticated: a server that also swaps the DTLS fingerprints can sit in between, and the security code on both screens is what shows it |
+| Claim a file matched when it did not | A fingerprint is sealed with a key only the other device of this connection has, and bound to its file; one that does not open, or another file's, is dropped |
+| Learn the files from the fingerprints | They travel on the data channel only, sealed; the server never sees them |
+| Learn this device's address as the other device, with Hide my address on | Only relay candidates are gathered and no STUN server is asked; with no relay, nothing is started |
+| Read who made a file, on what and when | Removed before sending, when ticked (the default): device and software, names, dates and editing history from photos, videos, PDFs and Office files, and pictures inside them |
+| Read them from a file that cannot be cleaned without breaking it | Signed, password-protected and old binary Office files are sent as they are, and the summary says so before anything is sent |
 
 ---
 

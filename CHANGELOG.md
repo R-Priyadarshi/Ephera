@@ -1,5 +1,34 @@
 # Changelog
 
+## 2026-12-17
+
+### Quantum-safe keys, proof a file is untouched, a hidden address, and clean files (Stage 37)
+
+- **Quantum-safe.** Two devices now also agree a secret with ML-KEM-768, the new NIST
+  standard, alongside X25519, and every file and message key is made from it. Someone who
+  records a transfer today and has a quantum computer later still cannot open it. It needs no
+  passphrase: a room without one is still encrypted by Ephera itself ("No passphrase, still
+  encrypted"). The security card says "Quantum-safe" once both devices have agreed it.
+- **Proof the file is untouched.** Each file row shows a short fingerprint, the start of the
+  file's SHA-256, and "Same on both devices" once the other device's fingerprint has come back
+  sealed and matches, or "Not the same on the other device" when it does not. **Copy** gives
+  the whole SHA-256, the same as `sha256sum` prints.
+- **Hide my address.** A tick on the first screen sends everything through Ephera's relay, so
+  the other device sees the relay's address and never this device's. With no relay to use,
+  nothing starts.
+- **Clean every file.** Besides the location, **Remove other hidden details** (ticked by
+  default) takes out camera and lens makes, models and serial numbers, software, owner and
+  author names, dates, edit history and thumbnails from photos and videos; the author, dates,
+  XMP and earlier versions from PDFs; and the properties, comment and revision authors and
+  dates from Word, Excel, PowerPoint and OpenDocument files, with the pictures inside both.
+  The line under **Send** says what goes from which files before anything is sent.
+- **Drop files anywhere.** Once connected, files and folders dropped anywhere on the page are
+  added, not only on the box, and the whole window says "Release to add" while they are
+  dragged over it.
+- **Fixed:** removing the location from a photo could change accented letters in its caption.
+- **Fixed:** a file dropped outside the box was opened by the browser in Ephera's place,
+  which ended the session. Before connecting, a dropped file is now refused.
+
 ## 2026-12-16
 
 ### Connect without internet (Stage 36)

@@ -320,6 +320,12 @@ body.body-shell-dashboard {
   white-space: nowrap;
 }
 
+.security-pq {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--ok);
+}
+
 .message-composer {
   display: grid;
   gap: 8px;
@@ -865,6 +871,16 @@ body.body-shell-dashboard {
   order: -1;
 }
 
+/* Stage 37: across the row under the two choices, before connecting. */
+.hide-address {
+  grid-column: 1 / -1;
+  padding: 0 4px;
+}
+
+.hide-address .fine {
+  margin: 4px 0 0;
+}
+
 .nearby-visible {
   display: inline-flex;
   align-items: center;
@@ -1180,6 +1196,37 @@ details[open] > summary::before {
 .dropzone.send-dropzone-drag {
   border-color: var(--accent);
   background: rgba(98, 217, 255, 0.2);
+}
+
+/* Files dragged over a page that takes them: the whole window is where they can go. */
+body[data-drop]::before,
+body[data-drop]::after {
+  position: fixed;
+  z-index: 100;
+  pointer-events: none;
+}
+
+body[data-drop]::before {
+  content: '';
+  inset: 12px;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-lg);
+  background: rgba(5, 11, 20, 0.88);
+  box-shadow: 0 0 0 100vmax rgba(5, 11, 20, 0.88);
+}
+
+body[data-drop]::after {
+  content: attr(data-drop);
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 12px 22px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 1.125rem;
+  font-weight: 650;
+  white-space: nowrap;
 }
 
 .send-gate-reason-ok {
@@ -1513,6 +1560,26 @@ details[open] > summary::before {
 
 .transfer-outcome-warn {
   color: var(--warn);
+}
+
+/* Stage 37: a file's fingerprint, compared with the other device's. */
+.transfer-fingerprint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+
+.transfer-fingerprint code {
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+.transfer-fingerprint .btn {
+  padding: 0 10px;
+  font-size: 0.85rem;
 }
 
 /* ---------- Advanced ---------- */

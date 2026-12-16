@@ -362,5 +362,15 @@
     sent, as with the server
   - The server's messages travel as app frames only between two devices connected without
     it; in a room such a frame is ignored
+- Quantum-Safe Keys, Fingerprints, Hidden Address, Hidden Details (Stage 37):
+  - Between two devices that both offer `pq-v1`, no key is made without the ML-KEM-768 and
+    X25519 secret; with an older device nothing claims to be quantum-safe
+  - The quantum-safe exchange and the fingerprints travel on the data channel only, and a
+    fingerprint is always sealed and bound to its file
+  - A match is shown only when the other device's fingerprint opened and is equal to this one's
+  - With Hide my address on, no connection is made without a relay, and no STUN server is asked
+  - Cleaning happens on the device before sending; a file that cannot be cleaned without
+    breaking it is sent as it is, and the summary says so
+  - Nothing of this is kept anywhere but the page's memory
 
 If a behavior is not listed here, it is forbidden.

@@ -457,6 +457,8 @@ async function run() {
   let signaling = null;
   let appServer = null;
   let relayAppServer = null;
+  let hideAppServer = null;
+  let hideAppBaseUrl = '';
   let secureServer = null;
   let signalPort = null;
   let baseUrl = REMOTE_APP_BASE_URL;
@@ -504,6 +506,17 @@ async function run() {
 
       relayAppServer = await startAppServer(relayPort, relayEnv);
       relayAppBaseUrl = `http://127.0.0.1:${relayPort}`;
+
+      // Stage 37: the same relay, offered but not forced and next to a STUN server, as on
+      // the public site, so hiding has to leave the STUN server out.
+      const hidePort = await getFreePort();
+      const { ICE_TRANSPORT_POLICY: _forced, ...offeredEnv } = relayEnv;
+      offeredEnv.ICE_SERVERS_JSON = JSON.stringify([
+        { urls: String(relayUrls[0]).replace(/^turns?:/i, 'stun:').replace(/\?.*$/, '') },
+        ...(offeredEnv.ICE_SERVERS_JSON ? JSON.parse(offeredEnv.ICE_SERVERS_JSON) : []),
+      ]);
+      hideAppServer = await startAppServer(hidePort, offeredEnv);
+      hideAppBaseUrl = `http://127.0.0.1:${hidePort}`;
     }
   } else {
     console.log(`--- E2E MODE: REMOTE (${REMOTE_APP_BASE_URL}) ---`);
@@ -647,7 +660,7 @@ async function run() {
             const st = window.__epheraE2E;
             const pill = document.getElementById('product-signal-label').textContent;
             if (!st || st.route !== route) return false;
-            const verified = (st.securityState === 'verified' || st.securityState === 'plain') && st.capabilitiesCompatible === true;
+            const verified = ['verified', 'sealed', 'plain'].includes(st.securityState) && st.capabilitiesCompatible === true;
             return strict && verified ? pill === text : (pill === text || !/directly|relay/i.test(pill));
           }, { route: want, text: wanted, strict: exact }, { timeout: 15_000 });
         } catch {
@@ -726,9 +739,87 @@ async function run() {
       }, payloads);
 
       try {
-        await page.dispatchEvent(selector, 'dragenter', { dataTransfer: dt });
-        await page.dispatchEvent(selector, 'dragover', { dataTransfer: dt });
-        await page.dispatchEvent(selector, 'drop', { dataTransfer: dt });
+        await watchDropEffect(dt);
+        const drag = (type) => page.dispatchEvent(selector, type, { dataTransfer: dt });
+        await drag('dragenter');
+        await drag('dragover');
+        // Taken, and the box and the whole window say so.
+        const shown = await dt.evaluate((data) => ({
+          effect: data.dropEffect,
+          window: document.body.dataset.drop || '',
+          box: document.getElementById('send-dropzone').classList.contains('send-dropzone-drag'),
+        }));
+        if (shown.effect !== 'copy' || shown.window !== 'Release to add' || !shown.box) {
+          throw new Error(`files dragged over the page were not taken: ${JSON.stringify(shown)}`);
+        }
+        // It ends when the drag leaves, even when an element it entered was replaced meanwhile;
+        // and when it leaves from that element, out of the page's reach, once the pointer moves.
+        const ended = await dt.evaluate((data, sel) => {
+          const fire = (target, type) => target.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
+          const showing = () => 'drop' in document.body.dataset;
+          const enterReplaced = () => {
+            const el = document.body.appendChild(document.createElement('div'));
+            fire(el, 'dragenter');
+            el.remove();
+          };
+          enterReplaced();
+          fire(document.querySelector(sel), 'dragleave');
+          const left = !showing();
+          enterReplaced();
+          const leftFromReplaced = showing();
+          document.dispatchEvent(new PointerEvent('pointermove'));
+          return { left, leftFromReplaced, moved: !showing() };
+        }, selector);
+        if (!ended.left || !ended.leftFromReplaced || !ended.moved) {
+          throw new Error(`a drag that left the page was not ended: ${JSON.stringify(ended)}`);
+        }
+        await drag('dragenter');
+        await drag('dragover');
+        await drag('drop');
+        if (await page.evaluate(() => 'drop' in document.body.dataset)) {
+          throw new Error('the window still showed the drop after it');
+        }
+      } finally {
+        try { await dt.dispose(); } catch {}
+      }
+    }
+
+    // A DataTransfer made by a script keeps "none" whatever the page sets, so what the page
+    // sets is kept on the object itself.
+    async function watchDropEffect(dt) {
+      await dt.evaluate((data) => {
+        let effect = 'none';
+        Object.defineProperty(data, 'dropEffect', { get: () => effect, set: (value) => { effect = value; } });
+      });
+    }
+
+    // With nowhere to send, a file dragged over the page is refused, and its drop cancelled so
+    // the browser does not open the file in Ephera's place.
+    async function checkDropRefused(page) {
+      const dt = await page.evaluateHandle(() => {
+        const data = new DataTransfer();
+        data.items.add(new File(['x'], 'x.txt', { type: 'text/plain' }));
+        return data;
+      });
+      try {
+        await watchDropEffect(dt);
+        const seen = await dt.evaluate((data) => {
+          const fire = (type) => {
+            const event = new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true });
+            document.querySelector('.topbar').dispatchEvent(event);
+            return event.defaultPrevented;
+          };
+          fire('dragenter');
+          const over = fire('dragover');
+          const effect = data.dropEffect;
+          const shown = 'drop' in document.body.dataset;
+          const dropped = fire('drop');
+          const summary = (document.getElementById('send-selection-summary') || {}).textContent || '';
+          return { over, effect, shown, dropped, summary };
+        });
+        if (!seen.over || seen.effect !== 'none' || seen.shown || !seen.dropped || seen.summary.toLowerCase() !== 'no files chosen yet.') {
+          throw new Error(`a file dragged over the start screen was not refused: ${JSON.stringify(seen)}`);
+        }
       } finally {
         try { await dt.dispose(); } catch {}
       }
@@ -794,6 +885,7 @@ async function run() {
       passphrase,
       files,
       selectionMode = 'input',
+      dropAnywhere = false,
       folderInputPath = '',
       expectSelectionSummaryIncludes = '',
       expectSelectionSummaryExcludes = '',
@@ -820,6 +912,7 @@ async function run() {
       contextOptions = null,
       expectRelayPolicy = false,
       onSendStarted = null,
+      expectSecurity = '',
     }) {
       const activeBaseUrl = baseUrlOverride || baseUrl;
       const activeSignalUrl = signalUrlOverride || signalUrl;
@@ -1113,7 +1206,18 @@ async function run() {
 
         console.log(`--- E2E (${label}): selecting payloads + sending ---`);
         if (selectionMode === 'drop') {
-          await stagePayloadsViaDrop(sender, '#send-dropzone', fileList);
+          if (dropAnywhere) {
+            console.log(`--- E2E (${label}): a file dragged over the start screen is refused ---`);
+            const start = await sender.context().newPage();
+            try {
+              await start.goto(`${activeBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+              await start.waitForFunction(() => !!window.__epheraE2E, null, { timeout: shortWaitMs });
+              await checkDropRefused(start);
+            } finally {
+              await start.close();
+            }
+          }
+          await stagePayloadsViaDrop(sender, dropAnywhere ? '.topbar' : '#send-dropzone', fileList);
           await sender.waitForFunction(
             () => {
               const txt = (document.getElementById('send-selection-summary') || {}).textContent || '';
@@ -1374,6 +1478,14 @@ async function run() {
         }
         assertLedgerContainsPayloads('Sender', senderLedger, expectedNames);
         assertLedgerContainsPayloads('Receiver', receiverLedger, expectedNames);
+
+        // Stage 37: every file went under keys that include the quantum-safe secret.
+        if (senderState.pqAgreed !== true || receiverState.pqAgreed !== true) {
+          throw new Error(`${label}: quantum-safe keys not agreed (sender ${senderState.pqAgreed}, receiver ${receiverState.pqAgreed})`);
+        }
+        if (expectSecurity && (senderState.securityState !== expectSecurity || receiverState.securityState !== expectSecurity)) {
+          throw new Error(`${label}: expected security "${expectSecurity}", got ${senderState.securityState} / ${receiverState.securityState}`);
+        }
 
         console.log(`--- E2E (${label}) PASS: ${expectedTotalBytes} bytes transferred over WebRTC P2P (${expectedCount} file(s)) ---`);
 
@@ -5385,11 +5497,228 @@ async function run() {
         if (s.outOffset !== r.inOffset || s.outOffset < 1 * MIB) throw new Error(`Unexpected resume point: ${s.outOffset} vs ${r.inOffset}`);
         if (s.error || r.error) throw new Error(`Unexpected error state: ${s.error || r.error}`);
         if (r.inRows.length !== 1) throw new Error(`Receiver shows ${r.inRows.length} rows for one file`);
+        await expectFingerprintsMatch(label, [['sender', sender], ['receiver', receiver]], body);
       } finally {
         try { await hostCtx.close(); } catch {}
         try { await guestCtx.close(); } catch {}
       }
-      console.log(`--- E2E (${label}) PASS: a file held in memory continued after a drop and downloaded intact ---`);
+      console.log(`--- E2E (${label}) PASS: a file held in memory continued after a drop and downloaded intact, same fingerprint on both ---`);
+    }
+
+    // Stage 37: both devices show the file's SHA-256, the same on each, as the same.
+    async function expectFingerprintsMatch(label, pages, body) {
+      const want = crypto.createHash('sha256').update(body).digest('hex');
+      const short = want.slice(0, 16).toUpperCase().match(/.{4}/g).join(' ');
+      for (const [who, page] of pages) {
+        let seen = null;
+        try {
+          await page.waitForFunction(
+            (hex) => Object.values(window.__epheraE2E.fingerprints || {}).some((f) => f.own === hex && f.peer === hex && f.state === 'match'),
+            want,
+            { timeout: 30_000 }
+          );
+          seen = await page.evaluate((hex) => {
+            const line = Array.from(document.querySelectorAll('#transfers .transfer-fingerprint')).find((el) => el.dataset.hex === hex);
+            return line ? { code: line.querySelector('code').textContent, text: line.textContent, state: line.dataset.state } : null;
+          }, want);
+        } catch {}
+        if (!seen || seen.code !== short || seen.state !== 'match' || !seen.text.includes('Same on both devices')) {
+          const all = await page.evaluate(() => window.__epheraE2E.fingerprints || null);
+          throw new Error(`${label}: the ${who} should show ${short} as the same on both devices, shows ${JSON.stringify(seen)} (${JSON.stringify(all)})`);
+        }
+      }
+    }
+
+    // What an Ephera from before Stage 37 says it does: no quantum-safe keys, no fingerprints.
+    const BEFORE_STAGE_37 = 'capabilities-v1,ready-v1,meaning-v1,receipt-v1,receipt-v2,secure-passphrase-v1,flow-v1,link-binding-v1,resume-v1,text-v1,offer-v1,alive-v1,code-v1';
+
+    // Stage 37: two current devices agree quantum-safe keys and say so, and both show one
+    // fingerprint for a file. With an older Ephera there is neither, and files still go.
+    async function runQuantumSafeScenario() {
+      const label = 'quantum-safe';
+      const pair = await connectPair({ label, guestCtxOptions: { acceptDownloads: true } });
+      try {
+        for (const page of [pair.host, pair.guest]) {
+          await page.waitForFunction(
+            () => window.__epheraE2E.pqAgreed === true && !document.getElementById('security-pq').hidden,
+            null,
+            { timeout: 15_000 }
+          );
+        }
+        await pair.guest.evaluate(() => document.getElementById('ready-download').click());
+        await pair.host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        const body = crypto.randomBytes(300_000);
+        await selectAndSend(pair.host, [{ name: 'checked.bin', mimeType: 'application/octet-stream', buffer: body }]);
+        await expectFingerprintsMatch(label, [['sender', pair.host], ['receiver', pair.guest]], body);
+      } finally {
+        try { await pair.hostCtx.close(); } catch {}
+        try { await pair.guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: quantum-safe keys agreed and shown, one fingerprint on both devices ---`);
+
+      // A receiver whose copy is not the sent file (its fingerprint worker answers wrong
+      // here): both devices say so.
+      const wrong = await connectPair({
+        label: `${label}-wrong`,
+        guestCtxOptions: { acceptDownloads: true },
+        initScript: () => {
+          if (!location.search.includes('role=join')) return;
+          window.Worker = function FakeFingerprintWorker() {
+            const fake = {
+              onmessage: null,
+              onerror: null,
+              terminate() {},
+              postMessage({ id }) {
+                setTimeout(() => fake.onmessage({ data: { id, digest: new Uint8Array(32).fill(0xee) } }), 0);
+              },
+            };
+            return fake;
+          };
+        },
+      });
+      try {
+        await wrong.guest.evaluate(() => document.getElementById('ready-download').click());
+        await wrong.host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        const body = crypto.randomBytes(100_000);
+        const real = crypto.createHash('sha256').update(body).digest('hex');
+        await selectAndSend(wrong.host, [{ name: 'changed.bin', mimeType: 'application/octet-stream', buffer: body }]);
+        for (const [who, page, own] of [['sender', wrong.host, real], ['receiver', wrong.guest, 'ee'.repeat(32)]]) {
+          let seen = null;
+          try {
+            await page.waitForFunction(
+              (hex) => Object.values(window.__epheraE2E.fingerprints || {}).some((f) => f.own === hex && f.peer && f.state === 'mismatch'),
+              own,
+              { timeout: 30_000 }
+            );
+            seen = await page.evaluate((hex) => {
+              const line = Array.from(document.querySelectorAll('#transfers .transfer-fingerprint')).find((el) => el.dataset.hex === hex);
+              return line ? { state: line.dataset.state, text: line.textContent } : null;
+            }, own);
+          } catch {}
+          if (!seen || seen.state !== 'mismatch' || !seen.text.includes('Not the same on the other device') || seen.text.includes('Same on both devices')) {
+            const all = await page.evaluate(() => window.__epheraE2E.fingerprints || null);
+            throw new Error(`${label}: the ${who} should warn that the fingerprints differ: ${JSON.stringify(seen)} (${JSON.stringify(all)})`);
+          }
+        }
+      } finally {
+        try { await wrong.hostCtx.close(); } catch {}
+        try { await wrong.guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a copy that is not the sent file is shown as different on both devices ---`);
+
+      const old = await connectPair({ label: `${label}-old`, hostExtra: `&protoFeatures=${BEFORE_STAGE_37}`, guestCtxOptions: { acceptDownloads: true } });
+      try {
+        await old.guest.evaluate(() => document.getElementById('ready-download').click());
+        await old.host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await selectAndSend(old.host, [{ name: 'from-old.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(50_000) }]);
+        await old.host.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 1, null, { timeout: 15_000 });
+        for (const [who, page] of [['older', old.host], ['current', old.guest]]) {
+          const st = await page.evaluate(() => ({
+            pq: window.__epheraE2E.pqAgreed === true,
+            shown: !document.getElementById('security-pq').hidden,
+            fingerprints: document.querySelectorAll('#transfers .transfer-fingerprint').length,
+            security: window.__epheraE2E.securityState,
+          }));
+          if (st.pq || st.shown || st.fingerprints || st.security !== 'verified') {
+            throw new Error(`${label}: the ${who} device with an older one: ${JSON.stringify(st)}`);
+          }
+        }
+      } finally {
+        try { await old.hostCtx.close(); } catch {}
+        try { await old.guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: with an older Ephera, the passphrase alone, no claim of either ---`);
+    }
+
+    // Stage 37: with Hide my address on and no relay, nothing is started, so no direct
+    // connection gives the address away; without internet it is refused the same way.
+    async function runHideAddressWithoutRelayScenario() {
+      const label = 'hide-address-no-relay';
+      const ctx = await newContext();
+      const page = await ctx.newPage();
+      try {
+        await page.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+        await page.evaluate(() => {
+          const box = document.getElementById('hide-address');
+          box.checked = true;
+          box.dispatchEvent(new Event('change'));
+        });
+        for (const button of ['launchpad-host', 'launchpad-host', 'offline-show']) {
+          await page.evaluate(() => { window.__epheraE2E.notice = ''; });
+          await page.evaluate((id) => document.getElementById(id).click(), button);
+          const want = button === 'offline-show' ? 'Hide my address is on' : 'No relay to hide your address behind';
+          await page.waitForFunction((t) => window.__epheraE2E.notice === t, want, { timeout: 10_000 });
+        }
+        await sleep(1500);
+        const st = await page.evaluate(() => ({
+          signaling: window.__epheraE2E.signaling,
+          connected: window.__epheraE2E.transportOpen === true,
+          offline: !document.getElementById('offline-pair-card').hidden,
+        }));
+        if (st.signaling === 'room-created' || st.connected || st.offline) {
+          throw new Error(`${label}: something started with the address to hide: ${JSON.stringify(st)}`);
+        }
+      } finally {
+        try { await ctx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: no relay, no room and no connection ---`);
+    }
+
+    // Stage 37: the hiding device uses only the relay, and the other device is never told
+    // any address of it but the relay's.
+    async function runHideAddressScenario() {
+      const label = 'hide-address';
+      const hostCtx = await newContext();
+      const guestCtx = await newContext({ acceptDownloads: true });
+      const host = await hostCtx.newPage();
+      const guest = await guestCtx.newPage();
+      try {
+        await host.goto(`${hideAppBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+        await host.evaluate(() => {
+          const box = document.getElementById('hide-address');
+          box.checked = true;
+          box.dispatchEvent(new Event('change'));
+          document.getElementById('launchpad-host').click();
+        });
+        await host.waitForFunction(() => window.__epheraE2E.signaling === 'room-created', null, { timeout: 20_000 });
+        const room = await host.evaluate(() => ({
+          roomId: document.getElementById('room-id').value,
+          roomJoinKey: document.getElementById('room-join-key').value,
+          passphrase: document.getElementById('passphrase').value,
+        }));
+        const hash = `#roomJoinKey=${encodeURIComponent(room.roomJoinKey)}&passphrase=${encodeURIComponent(room.passphrase)}`;
+        await guest.goto(`${hideAppBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(room.roomId)}${hash}`, { waitUntil: 'domcontentloaded' });
+        await waitLinkVerified(host, guest);
+
+        const config = await Promise.all([host, guest].map((p) => p.evaluate(() => window.__epheraE2E.connectionConfig)));
+        if (config[0].policy !== 'relay' || !config[0].urls.length || !config[0].urls.every((u) => /^turns?:/.test(u))) {
+          throw new Error(`${label}: the hiding device should use only relays, uses ${JSON.stringify(config[0])}`);
+        }
+        if (config[1].policy === 'relay' || !config[1].urls.some((u) => /^stun:/.test(u))) {
+          throw new Error(`${label}: the other device should use every server as usual, uses ${JSON.stringify(config[1])}`);
+        }
+
+        await guest.evaluate(() => document.getElementById('ready-download').click());
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        const body = crypto.randomBytes(200_000);
+        await selectAndSend(host, [{ name: 'hidden.bin', mimeType: 'application/octet-stream', buffer: body }]);
+        await expectFingerprintsMatch(label, [['hiding', host], ['other', guest]], body);
+
+        await host.waitForFunction(
+          () => document.getElementById('product-signal-label').textContent === 'Connected, your address hidden',
+          null,
+          { timeout: 15_000 }
+        );
+        await guest.waitForFunction(() => Array.isArray(window.__epheraE2E.remoteCandidateTypes) && window.__epheraE2E.remoteCandidateTypes.length > 0, null, { timeout: 15_000 });
+        const seen = await guest.evaluate(() => window.__epheraE2E.remoteCandidateTypes);
+        if (!seen.includes('relay') || seen.some((t) => t !== 'relay' && t !== 'prflx')) {
+          throw new Error(`${label}: the other device learned candidates of the hiding one: ${JSON.stringify(seen)}`);
+        }
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: relay only, the other device saw only the relay ---`);
     }
 
     async function runResumeRefusedScenario() {
@@ -5908,6 +6237,59 @@ async function run() {
         try { await guestCtx.close(); } catch {}
       }
       console.log(`--- E2E (${label}) PASS: a photo's position is removed before sending unless kept ---`);
+    }
+
+    // Stage 37: a PDF goes without who made it and when, unless that is kept.
+    async function runCleanEveryFileScenario() {
+      const label = 'clean-every-file';
+      const objects = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>',
+        '<< /Author (Alice Example) /CreationDate (D:20240101120000Z) >>',
+      ];
+      let text = '%PDF-1.4\n';
+      const offsets = objects.map((body, i) => {
+        const at = text.length;
+        text += `${i + 1} 0 obj\n${body}\nendobj\n`;
+        return at;
+      });
+      const xref = text.length;
+      text += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}`;
+      text += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 4 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+      const pdf = Buffer.from(text, 'latin1');
+
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, guestCtxOptions: { acceptDownloads: true } });
+      const send = async (summaryEnd) => {
+        await sender.setInputFiles('#file-input', [{ name: 'report.pdf', mimeType: 'application/pdf', buffer: pdf }]);
+        await sender.waitForFunction((end) => document.getElementById('send-selection-summary').textContent.endsWith(end), summaryEnd, { timeout: 10_000 });
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        const download = receiver.waitForEvent('download', { timeout: 30_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        return fs.readFileSync(await (await download).path());
+      };
+      try {
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): the author and the date are gone on arrival ---`);
+        const cleaned = await send(' will be removed from 1 PDF.');
+        const seen = cleaned.toString('latin1');
+        if (seen.includes('Alice') || seen.includes('D:2024') || !seen.startsWith('%PDF-') || !seen.includes('/Type /Page')) {
+          throw new Error(`The received PDF: ${seen.length} bytes, ${seen.includes('Alice') ? 'author still there' : 'author gone'}`);
+        }
+
+        console.log(`--- E2E (${label}): unticked, the PDF goes as it is ---`);
+        await sender.evaluate(() => document.getElementById('strip-details').click());
+        const kept = await send(' 1 PDF will be sent with its other hidden details.');
+        if (!kept.equals(pdf)) throw new Error('With the box unticked the PDF was changed');
+        const removed = await sender.evaluate(() => window.__epheraE2E.detailsRemoved || 0);
+        if (removed !== 1) throw new Error(`Details removed: ${removed}`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: a PDF's author and dates are removed before sending unless kept ---`);
     }
 
     async function runAlertsScenario() {
@@ -6629,7 +7011,8 @@ async function run() {
       // Stage 32: a message is held in memory until it is shown, so the receiver refuses
       // one that says it is over 64 KB before taking any of it in, and stops one that says
       // it is short but keeps coming. Without a passphrase the metadata can be read, so
-      // the sending page rewrites a file's into a message's.
+      // the sending page rewrites a file's into a message's. Only with a device from before
+      // Stage 37: between two current ones it is encrypted all the same.
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
       const secretHash = `#roomJoinKey=${encodeURIComponent(generateRoomJoinKey(label))}`;
       const senderCtx = await newContext();
@@ -6641,7 +7024,7 @@ async function run() {
       receiver.on('download', () => { downloads += 1; });
 
       try {
-        await sender.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await sender.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}&protoFeatures=${BEFORE_STAGE_37}${secretHash}`, { waitUntil: 'domcontentloaded' });
         await sender.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
         await sender.evaluate(() => document.getElementById('clear-passphrase').click());
         await receiver.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
@@ -6990,6 +7373,9 @@ async function run() {
       await runPreviewScenario();
       await runNearbyScenario();
       await runLocationScenario();
+      await runQuantumSafeScenario();
+      await runCleanEveryFileScenario();
+      await runHideAddressWithoutRelayScenario();
       await runAlertsScenario();
       return;
     }
@@ -7136,6 +7522,8 @@ async function run() {
       await runPreviewScenario();
       await runNearbyScenario();
       await runLocationScenario();
+      await runQuantumSafeScenario();
+      await runCleanEveryFileScenario();
       await runAlertsScenario();
 
       if (PERF) {
@@ -7197,7 +7585,7 @@ async function run() {
       senderExtraQuery: 'protoVersion=3&protoMin=3',
       receiverExtraQuery: 'protoVersion=1&protoMin=1',
     });
-    await runScenario({ label: 'plain', passphrase: null, expectReceipt: true });
+    await runScenario({ label: 'plain', passphrase: null, expectReceipt: true, expectSecurity: 'sealed' });
     await runScenario({
       label: 'multi-plain',
       passphrase: null,
@@ -7211,6 +7599,7 @@ async function run() {
       sameOrigin: true,
       files: [filePathB],
       selectionMode: 'drop',
+      dropAnywhere: true,
       expectReceipt: true,
     });
     await runFolderInputFallbackScenario();
@@ -7271,6 +7660,7 @@ async function run() {
         transferTimeoutMs: 120_000,
         expectRelayPolicy: true,
       });
+      await runHideAddressScenario();
       relayScenarioRan = true;
     } else {
       console.log('--- E2E (relay-runtime-config): SKIP (run `npm run e2e:relay` or `npm run e2e:relay:required`) ---');
@@ -7351,6 +7741,9 @@ async function run() {
     await runPreviewScenario();
     await runNearbyScenario();
     await runLocationScenario();
+    await runQuantumSafeScenario();
+    await runCleanEveryFileScenario();
+    await runHideAddressWithoutRelayScenario();
     await runAlertsScenario();
 
     await runScenario({
@@ -7432,6 +7825,7 @@ async function run() {
     try { if (signaling) signaling.proc.kill('SIGINT'); } catch {}
     try { if (appServer) appServer.proc.kill('SIGINT'); } catch {}
     try { if (relayAppServer) relayAppServer.proc.kill('SIGINT'); } catch {}
+    try { if (hideAppServer) hideAppServer.proc.kill('SIGINT'); } catch {}
     try { if (secureServer) secureServer.proc.kill('SIGINT'); } catch {}
 
     // Best-effort temp cleanup
