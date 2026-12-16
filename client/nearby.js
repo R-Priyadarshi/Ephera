@@ -74,7 +74,7 @@ export class NearbyClient {
     ws.onmessage = (event) => {
       let msg = null;
       try { msg = JSON.parse(String(event.data)); } catch {}
-      // The Cloudflare copy's ping (cloudflare/worker.js): the answer keeps the socket open.
+      // The Cloudflare copy's ping (cloudflare/worker/worker.js): the answer keeps the socket open.
       if (msg && msg.type === 'ping') this._send({ type: 'pong' });
       else if (msg && typeof msg.type === 'string') this._handle(msg);
     };

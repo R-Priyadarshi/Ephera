@@ -24,39 +24,46 @@ Why TLS matters:
 
 ## Cloudflare (The Public Site, Stage 35)
 
-The public site, https://ephera.rpriyadarshi.workers.dev, runs on Cloudflare's free plan, which needs no card. Cloudflare serves the
-files itself; one Worker with one Durable Object answers `/signal`, `/healthz`, `/readyz` and
-`/runtime-config` (`cloudflare/`). Unlike a free plan that stops an idle app, it answers at
-once at any hour. Rooms live in the Durable Object's memory only; Workers Logs, traces,
-Logpush and source maps are off (`cloudflare/wrangler.jsonc`).
+The public site, https://ephera.pages.dev, runs on Cloudflare's free plan, which needs no card.
+Cloudflare Pages serves the files (`cloudflare/pages/`) and passes `/signal`, `/healthz`,
+`/readyz` and `/runtime-config` to one Worker with one Durable Object (`cloudflare/worker/`);
+the Worker's own `workers.dev` address only sends visitors on to the site. Unlike a free plan
+that stops an idle app, it answers at once at any hour. Rooms live in the Durable Object's
+memory only; Workers Logs, traces, Logpush and source maps are off
+(`cloudflare/worker/wrangler.jsonc`).
 
 Once:
 
 1. `npm ci --prefix cloudflare` (Wrangler needs Node 22.19 or newer).
 2. `npx --prefix cloudflare wrangler login`, which opens the browser to sign in to Cloudflare.
-3. Give the account its `workers.dev` subdomain (Cloudflare's dashboard, Workers & Pages); the
-   site is then `https://ephera.<subdomain>.workers.dev`.
-4. The relay, if any: `npx --prefix cloudflare wrangler secret put ICE_SERVERS_JSON` reads the
-   JSON from its input. `ICE_TRANSPORT_POLICY` and the `TURN_*` settings of the app server
-   below work the same way.
+3. `npx --prefix cloudflare wrangler pages project create ephera --production-branch main`;
+   the site is then `https://ephera.pages.dev`.
+4. The relay, if any: `npx --prefix cloudflare wrangler secret put ICE_SERVERS_JSON --cwd cloudflare/worker`
+   reads the JSON from its input. `ICE_TRANSPORT_POLICY` and the `TURN_*` settings of the app
+   server below work the same way.
 
 Each release, after pushing the commit:
 
-1. `npm --prefix cloudflare run deploy` builds `cloudflare/dist` from the committed files
-   (`git archive HEAD`, so nothing uncommitted can go out) and deploys it with the Worker.
+1. `npm --prefix cloudflare run deploy` builds `cloudflare/pages/dist` from the committed files
+   (`git archive HEAD`, so nothing uncommitted can go out), then deploys the Worker and the
+   site.
 2. `node scripts/verify-live.cjs https://<address>` says the site serves that commit, file by
    file; `STAGING_BASE_URL=https://<address> npm run e2e:staging-smoke` connects two browsers
-   through it. The hourly `live-check` workflow keeps comparing.
+   through it. In the first minute after a deploy Cloudflare may still answer 404 for a file;
+   check again then. The hourly `live-check` workflow keeps comparing.
 
-The free plan's limits (December 2026): 100,000 Worker requests a day, of which a visit makes
-about three (files are not counted), and 100,000 Durable Object requests, where an incoming
-WebSocket message counts as one twentieth. Past either, connecting fails until 00:00 UTC while
-the page still loads. A deploy restarts the Durable Object, so rooms in its memory go:
-connected devices keep their connection, and a waiting room is made again by its page.
+The free plan's limits (December 2026): 100,000 requests a day that run code, which only the
+four paths above do (a visit makes about three; files are free and unlimited). Pages passing a
+request on to the Worker adds no request fee, by Cloudflare's pricing; whether it counts a
+second time toward this limit, Cloudflare does not say. And 100,000 Durable Object requests,
+where an incoming WebSocket message counts as one twentieth. Past either, connecting fails
+until 00:00 UTC while the page still loads. A deploy restarts the Durable Object, so rooms in
+its memory go: connected devices keep their connection, and a waiting room is made again by
+its page.
 
-`cloudflare/test/worker.test.cjs` (`npm --prefix cloudflare test`) runs the Worker locally
-beside the app server and compares them; `npm --prefix cloudflare run e2e` runs the browser
-suite against it.
+`cloudflare/test/worker.test.cjs` (`npm --prefix cloudflare test`) runs the site and the Worker
+locally (`wrangler pages dev`, `wrangler dev`) beside the app server and compares them;
+`npm --prefix cloudflare run e2e` runs the browser suite against them.
 
 ## Quick Public Staging (No Custom Domain)
 
@@ -108,7 +115,7 @@ Repository dispatch payload shape:
 {
   "event_type": "staging_deployed",
   "client_payload": {
-    "base_url": "https://ephera.rpriyadarshi.workers.dev",
+    "base_url": "https://ephera.pages.dev",
     "signal_url": "",
     "mode": "fast"
   }

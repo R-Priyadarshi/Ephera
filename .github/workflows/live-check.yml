@@ -33,4 +33,4 @@ jobs:
           node-version: 22
 
       - name: Compare the live site with this repository
-        run: node scripts/verify-live.cjs https://ephera.rpriyadarshi.workers.dev
+        run: node scripts/verify-live.cjs https://ephera.pages.dev

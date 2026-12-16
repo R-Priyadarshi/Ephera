@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       base_url:
-        description: 'HTTPS base URL for deployed Ephera (example: https://ephera.rpriyadarshi.workers.dev)'
+        description: 'HTTPS base URL for deployed Ephera (example: https://ephera.pages.dev)'
         required: true
         type: string
       signal_url:

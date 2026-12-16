@@ -2,4 +2,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://ephera.rpriyadarshi.workers.dev/sitemap.xml
+Sitemap: https://ephera.pages.dev/sitemap.xml

@@ -1,0 +1,11 @@
+// The site (Stage 35): Cloudflare Pages serves ./dist, built by scripts/build-cloudflare.cjs,
+// at https://ephera.pages.dev, and passes /signal, /healthz, /readyz and /runtime-config
+// to the Worker that keeps the rooms (../worker/wrangler.jsonc) through the ROOMS binding.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ephera",
+  "pages_build_output_dir": "./dist",
+  "compatibility_date": "2026-12-01",
+  "services": [{ "binding": "ROOMS", "service": "ephera" }],
+  "send_metrics": false
+}

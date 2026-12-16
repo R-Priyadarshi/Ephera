@@ -112,7 +112,7 @@ function requestHost(req) {
 
 // Stage 35: Ephera runs on Cloudflare now (cloudflare/), where it never sleeps. A visitor to
 // an old address is sent on, path and query kept; the health checks still answer here.
-const MOVED = new Map([['ephera.onrender.com', 'https://ephera.rpriyadarshi.workers.dev']]);
+const MOVED = new Map([['ephera.onrender.com', 'https://ephera.pages.dev']]);
 
 function setSecurityHeaders(res) {
   // No request logging; no identifying headers.

@@ -1,21 +1,23 @@
 /**
  * The Cloudflare copy against the app server (Stage 35).
  *
- * Runs the Worker in Cloudflare's own runtime on this machine (`wrangler dev`, no account
- * needed) next to server/serve.js, and checks that a visitor cannot tell them apart: the same
- * files with the same bytes and headers, the same answers, and the same rooms over /signal,
- * down to the close codes. The signaling rules themselves are tested in server/test.
+ * Runs the site as Cloudflare Pages serves it, with the Worker that keeps the rooms behind it,
+ * in Cloudflare's own runtime on this machine (`wrangler pages dev` and `wrangler dev`, no
+ * account needed) next to server/serve.js, and checks that a visitor cannot tell them apart:
+ * the same files with the same bytes and headers, the same answers, and the same rooms over
+ * /signal, down to the close codes. The signaling rules themselves are tested in server/test.
  */
 
 'use strict';
 
 const assert = require('assert');
 const { execFileSync } = require('child_process');
+const http = require('http');
 const path = require('path');
 const WebSocket = require('../../server/node_modules/ws');
 const { listStaticFiles } = require('../../server/static');
 const { SECURITY_HEADERS, STRICT_TRANSPORT_SECURITY } = require('../../server/security-headers');
-const { sleep, startWorker, startNode, stop } = require('./servers.cjs');
+const { sleep, startSite, startNode, stop } = require('./servers.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const PING_MS = 1200;
@@ -38,20 +40,39 @@ async function checkFiles(cf, node) {
     assert.deepStrictEqual(securityHeadersOf(a), SECURITY_HEADERS, `${url}: headers on Cloudflare`);
     assert.deepStrictEqual(securityHeadersOf(b), SECURITY_HEADERS, `${url}: headers on Node`);
     assert.strictEqual(a.headers.get('strict-transport-security'), STRICT_TRANSPORT_SECURITY, `${url}: HSTS`);
+    assert.strictEqual(a.headers.get('access-control-allow-origin'), b.headers.get('access-control-allow-origin'), `${url}: CORS`);
   }
   return files.length;
 }
 
 async function checkNotServed(cf) {
-  for (const url of ['/nope', '/test/run-all.js', '/premium-dashboard/package.json', '/package.json', '/_headers', '/.gitignore', '/signal']) {
+  // `wrangler pages deploy` leaves _headers, _routes.json and _worker.js out of what it uploads,
+  // but `pages dev` answers for them all the same, so they are not asked for here.
+  for (const url of ['/nope', '/test/run-all.js', '/premium-dashboard/package.json', '/package.json', '/.gitignore', '/signal']) {
     const res = await fetch(cf.base + url);
     assert.strictEqual(res.status, 404, `${url}: ${res.status}`);
     assert.strictEqual(await res.text(), 'Not Found', url);
     assert.deepStrictEqual(securityHeadersOf(res), SECURITY_HEADERS, `${url}: headers`);
+    assert.strictEqual(res.headers.get('access-control-allow-origin'), null, `${url}: CORS`);
   }
-  const post = await fetch(`${cf.base}/nope`, { method: 'POST' });
-  assert.strictEqual(post.status, 405);
-  assert.strictEqual(post.headers.get('allow'), 'GET, HEAD');
+  assert.strictEqual((await fetch(`${cf.base}/nope`, { method: 'POST' })).status, 405);
+}
+
+// The Worker's own workers.dev address sends each visitor on to the same path of the site.
+function checkMoved(cf) {
+  const { hostname, port } = new URL(cf.workerBase);
+  return new Promise((resolve, reject) => {
+    http.get({ hostname, port, path: '/some/path?x=1', headers: { Host: 'ephera.example.workers.dev' } }, (res) => {
+      res.resume();
+      try {
+        assert.strictEqual(res.statusCode, 308);
+        assert.strictEqual(res.headers.location, 'https://ephera.pages.dev/some/path?x=1');
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    }).on('error', reject);
+  });
 }
 
 async function checkEndpoints(cf, node) {
@@ -64,10 +85,12 @@ async function checkEndpoints(cf, node) {
   }
 }
 
-// A page's socket, with every message it receives kept in order.
-function open(cf, { origin = cf.base, answerPings = true } = {}) {
+// A page's socket, with every message it receives kept in order. `address` stands in for the
+// visitor's address, which Cloudflare's network puts in CF-Connecting-IP.
+function open(cf, { origin = cf.base, answerPings = true, address } = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`${cf.base.replace('http', 'ws')}/signal`, { headers: { Origin: origin } });
+    const headers = { Origin: origin, ...(address ? { 'CF-Connecting-IP': address } : {}) };
+    const ws = new WebSocket(`${cf.base.replace('http', 'ws')}/signal`, { headers });
     const page = { ws, inbox: [], waiters: [], pings: 0, closed: null };
     const deliver = () => {
       for (const w of page.waiters.slice()) {
@@ -169,38 +192,40 @@ async function checkPings(cf) {
   alive.ws.close();
 }
 
+// The address reaches the rooms through Pages: devices behind one are grouped, and a device
+// behind another is not.
 async function checkNearby(cf) {
-  const a = await open(cf);
-  const b = await open(cf);
-  a.ws.send(JSON.stringify({ type: 'nearby-join', device: 'phone' }));
-  const me = await take(a, 'nearby-you');
-  b.ws.send(JSON.stringify({ type: 'nearby-join', device: 'computer' }));
-  await take(b, 'nearby-you');
-  let seen = [];
-  const deadline = Date.now() + 5000;
-  while (!seen.length && Date.now() < deadline) {
-    seen = ((await take(b, 'nearby-peers')).peers || []).filter((p) => p.id === me.id);
+  const pages = [];
+  for (const address of ['203.0.113.1', '203.0.113.2', '203.0.113.1']) pages.push(await open(cf, { address }));
+  const ids = [];
+  for (const page of pages) {
+    page.ws.send(JSON.stringify({ type: 'nearby-join', device: 'computer' }));
+    ids.push((await take(page, 'nearby-you')).id);
   }
-  assert.strictEqual(seen.length, 1, 'the other device on this network');
-  a.ws.close();
-  b.ws.close();
+  let peers = [];
+  const deadline = Date.now() + 5000;
+  while (!peers.includes(ids[0]) && Date.now() < deadline) {
+    peers = ((await take(pages[2], 'nearby-peers')).peers || []).map((p) => p.id);
+  }
+  assert.deepStrictEqual(peers, [ids[0]], 'only the other device on this network');
+  for (const page of pages) page.ws.close();
 }
 
 async function checkBadSettings() {
-  const cf = await startWorker({ ICE_SERVERS_JSON: 'not json' });
+  const cf = await startSite({ ICE_SERVERS_JSON: 'not json' });
   try {
     assert.strictEqual((await fetch(`${cf.base}/healthz`)).status, 200);
     assert.strictEqual((await fetch(`${cf.base}/readyz`)).status, 503);
     assert.strictEqual((await fetch(`${cf.base}/runtime-config`)).status, 503);
   } finally {
-    stop(cf.proc);
+    stop(cf);
   }
 }
 
 async function main() {
   console.log('--- STARTING CLOUDFLARE WORKER TESTS ---');
   execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-cloudflare.cjs'), '--worktree'], { stdio: 'inherit' });
-  const cf = await startWorker({ ICE_SERVERS_JSON: ICE, PING_INTERVAL_MS: String(PING_MS) });
+  const cf = await startSite({ ICE_SERVERS_JSON: ICE, PING_INTERVAL_MS: String(PING_MS) });
   const node = await startNode({ ICE_SERVERS_JSON: ICE });
   try {
     const count = await checkFiles(cf, node);
@@ -215,10 +240,12 @@ async function main() {
     await checkPings(cf);
     console.log('  a page that stops answering pings is let go; one that answers stays');
     await checkNearby(cf);
-    console.log('  devices on one network see each other');
+    console.log('  devices on one network see each other, and only them');
+    await checkMoved(cf);
+    console.log("  the Worker's own address sends visitors on to the site");
   } finally {
-    stop(cf.proc);
-    stop(node.proc);
+    stop(cf);
+    stop(node);
   }
   await checkBadSettings();
   console.log('  a relay setting that cannot be read makes /readyz fail');

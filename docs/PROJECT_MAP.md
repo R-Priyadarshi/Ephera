@@ -56,15 +56,19 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
   - Template env for TURN shared secret/TTL/ports/public host.
 - `cloudflare/`
   - Stage 35: the copy of the app server that runs the public site on Cloudflare's free plan.
-    `worker.js` answers `/signal`, `/healthz`, `/readyz` and `/runtime-config` and runs every
-    room in one Durable Object, in memory, with `server/signaling-core.js`; `wrangler.jsonc`
-    configures it with every log off; `npm --prefix cloudflare run deploy` builds `dist/`
-    (`scripts/build-cloudflare.cjs`) and deploys. `test/worker.test.cjs` runs it beside the
-    app server and compares the two; `test/e2e.cjs` runs the browser suite against it.
+    `pages/` is the site on Cloudflare Pages (`wrangler.jsonc`; `dist/`, built by
+    `scripts/build-cloudflare.cjs`), which passes `/signal`, `/healthz`, `/readyz` and
+    `/runtime-config` to `worker/`: `worker.js` answers them and runs every room in one
+    Durable Object, in memory, with `server/signaling-core.js`, and `wrangler.jsonc`
+    configures it with every log off. `npm --prefix cloudflare run deploy` builds and deploys
+    both. `test/worker.test.cjs` runs them beside the app server and compares the two;
+    `test/e2e.cjs` runs the browser suite against them.
 - `scripts/build-cloudflare.cjs`
   - Stage 35: copies the files the app server serves (`listStaticFiles`), from the committed
-    tree or with `--worktree` from disk, into `cloudflare/dist`, with a `_headers` file made
-    from `server/security-headers.js`.
+    tree or with `--worktree` from disk, into `cloudflare/pages/dist`, with a `_headers` file
+    made from `server/security-headers.js`, and the files that make Pages pass the app
+    server's own paths to the Worker (`_routes.json`, `_worker.js`) and answer "Not Found"
+    (`404.html`).
 - `scripts/verify-live.cjs`
   - Stage 35: the live check. Downloads every file of the app from a site and compares it,
     byte for byte, with the newest commits; names the commit and lists each file's SHA-256.
@@ -336,7 +340,7 @@ All tests here run against the real engine stack using loopback transports (fast
 - `server/signaling-core.js`
   - Stage 35: the signaling protocol, apart from any one kind of server (`attachSignaling`):
     everything listed under `server/signaling.js` below. Runs on `ws` here and on a Durable
-    Object on Cloudflare (`cloudflare/worker.js`), where pings are `{"type":"ping"}` messages.
+    Object on Cloudflare (`cloudflare/worker/worker.js`), where pings are `{"type":"ping"}` messages.
 - `server/runtime-config.js`, `server/security-headers.js`
   - Stage 35: the ICE/TURN settings behind `/runtime-config`, and the headers every response
     carries, shared by `server/serve.js` and the Cloudflare copy.

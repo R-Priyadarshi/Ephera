@@ -72,7 +72,7 @@ function testRefused() {
   eq(readJoinCode('').reason, 'empty', 'nothing typed');
   eq(readJoinCode('   ').reason, 'empty', 'only spaces');
   eq(readJoinCode(null).reason, 'empty', 'not text');
-  eq(readJoinCode('https://ephera.rpriyadarshi.workers.dev/#room=a').reason, 'not-a-code', 'an invite link');
+  eq(readJoinCode('https://ephera.pages.dev/#room=a').reason, 'not-a-code', 'an invite link');
   eq(readJoinCode('427.913.802').reason, 'not-a-code', 'other separators');
   eq(readJoinCode('42791380').reason, 'not-a-code', 'too short');
   eq(readJoinCode('1'.repeat(15)).reason, 'not-a-code', 'too long');

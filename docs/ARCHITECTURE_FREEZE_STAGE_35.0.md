@@ -57,14 +57,21 @@ stored does not change.
 
 ### The site on Cloudflare
 
-- `cloudflare/` is the Cloudflare copy of the app server, on the free plan. Cloudflare
-  serves the files of `cloudflare/dist` itself, without running the Worker;
-  `scripts/build-cloudflare.cjs` copies there exactly the files `server/static.js`
-  `listStaticFiles` says the app server serves, from the committed tree (or the working tree
-  for tests), and writes `_headers` from `server/security-headers.js`.
-- `cloudflare/worker.js` answers the rest as `server/serve.js` does: `/signal`, `/healthz`,
-  `/readyz`, `/runtime-config`, 405 for other methods and "Not Found". Every signaling socket
-  goes to one Durable Object, `Signaling`, named "ephera", which runs
+- `cloudflare/` is the Cloudflare copy of the app server, on the free plan, at
+  https://ephera.pages.dev. Cloudflare Pages (`cloudflare/pages/wrangler.jsonc`) serves the
+  files of `cloudflare/pages/dist` without running any code; `scripts/build-cloudflare.cjs`
+  copies there exactly the files `server/static.js` `listStaticFiles` says the app server
+  serves, from the committed tree (or the working tree for tests), and writes `_headers` from
+  `server/security-headers.js` (taking off the `Access-Control-Allow-Origin: *` Pages would
+  add), `404.html` ("Not Found"), and `_routes.json` with a one-line `_worker.js`, which pass
+  `/signal`, `/healthz`, `/readyz` and `/runtime-config`, and nothing else, to the Worker
+  through the service binding `ROOMS`.
+- `cloudflare/worker/worker.js` (`cloudflare/worker/wrangler.jsonc`) answers those as
+  `server/serve.js` does, and "Not Found" to anything else; its own `workers.dev` address
+  answers every request with 308 to the same path and query on the site. A signaling socket
+  without `CF-Connecting-IP`, the address Cloudflare names each visitor with, is refused (403):
+  Nearby devices and the limits per visitor go by it. Every signaling socket goes to one
+  Durable Object, `Signaling`, named "ephera", which runs
   `server/signaling-core.js`: the same rooms, limits, close codes and abuse controls as the
   app server. `PageSocket` makes a Workers WebSocket look like a `ws` socket to it.
 - A Worker cannot send a WebSocket ping, so there the server's ping is the message
@@ -102,8 +109,8 @@ stored does not change.
 - `client/app.js`: `checkLocations`, `locationPending`, `locationNote`, `entriesToSend`,
   `tellArrival`, `tellSettled`, `answerServerPing`; `client/index.html`: `#strip-location`,
   `#alert-sound`, `#alert-popups-row`, `#alert-popups`
-- `cloudflare/worker.js` (`Signaling`, `PageSocket`), `cloudflare/wrangler.jsonc`,
-  `scripts/build-cloudflare.cjs`
+- `cloudflare/worker/worker.js` (`Signaling`, `PageSocket`), `cloudflare/worker/wrangler.jsonc`,
+  `cloudflare/pages/wrangler.jsonc`, `scripts/build-cloudflare.cjs`
 - `server/signaling-core.js`, `server/signaling.js`, `server/runtime-config.js`,
   `server/security-headers.js`, `server/static.js` `listStaticFiles`, the move in
   `server/serve.js`
@@ -141,9 +148,10 @@ server. A file sent with its location removed is an ordinary file to any receivi
   above (Matroska and WebM, AVI, files inside archives) go as they are.
 - Sound needs one click or key press on the page first; phones get no pop-ups; a phone's
   browser may silence or pause a page in the background.
-- Cloudflare's free plan allows 100,000 Worker requests a day (a visit makes about three) and
-  100,000 Durable Object requests (an incoming WebSocket message counts as one twentieth).
-  Past either, connecting fails until 00:00 UTC; the page itself still loads.
+- Cloudflare's free plan allows 100,000 requests a day that run code (a visit makes about
+  three; files are free) and 100,000 Durable Object requests (an incoming WebSocket message
+  counts as one twentieth). Past either, connecting fails until 00:00 UTC; the page itself
+  still loads.
 - A Durable Object with no socket open is dropped after a minute or two, and a deploy
   restarts it: rooms in its memory go. Connected devices keep their connection, and a room
   still waiting for its second device is made again by its page.

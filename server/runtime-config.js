@@ -1,7 +1,7 @@
 /**
  * EPHERA — What /runtime-config tells the page: the STUN and TURN servers to use.
  *
- * Shared by the app server (server/serve.js) and the Cloudflare Worker (cloudflare/worker.js),
+ * Shared by the app server (server/serve.js) and the Cloudflare Worker (cloudflare/worker/worker.js),
  * which read the same settings: ICE_SERVERS_JSON, TURN_URLS_JSON with TURN_AUTH_SECRET and
  * TURN_TTL_SECONDS, and ICE_TRANSPORT_POLICY.
  */

@@ -2,7 +2,7 @@
  * EPHERA — Signaling on Node's `ws` (the app server, the dev runners and the tests)
  *
  * The rooms and their rules live in signaling-core.js, which the Cloudflare Worker runs
- * too (cloudflare/worker.js). This file only opens the WebSocket server they run on.
+ * too (cloudflare/worker/worker.js). This file only opens the WebSocket server they run on.
  *
  * This module is testable and does not attach process signal handlers.
  * The CLI entrypoint lives in server/index.js.

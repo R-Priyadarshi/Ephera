@@ -270,7 +270,7 @@ const SIGNALING_URL = (() => {
 })();
 
 // The Cloudflare copy pings each socket with a message, as a Worker cannot send a WebSocket
-// ping (cloudflare/worker.js); a socket that does not answer is closed. The app server pings
+// ping (cloudflare/worker/worker.js); a socket that does not answer is closed. The app server pings
 // at the WebSocket level, which the browser answers by itself.
 function answerServerPing(socket, msg) {
   if (msg.type !== 'ping') return false;

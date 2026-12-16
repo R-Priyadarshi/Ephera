@@ -3,7 +3,7 @@ const quickSteps = [
     title: 'Open Ephera on both devices',
     short: 'One device creates the room. The other one joins it.',
     details: [
-      'Open ephera.rpriyadarshi.workers.dev on both devices and press Start a transfer. Any current browser works, on a computer or a phone.',
+      'Open ephera.pages.dev on both devices and press Start a transfer. Any current browser works, on a computer or a phone.',
       'Keep both tabs open, and both devices awake and online, until the transfer has finished.',
       'The four numbered steps at the top of the screen (Room, Connect, Verify, Transfer) show where you are. The heading under them always says what to do next.'
     ]

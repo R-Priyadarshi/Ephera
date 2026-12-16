@@ -1,21 +1,19 @@
-// The Cloudflare copy of Ephera (Stage 35): see cloudflare/worker.js and docs/DEPLOYMENT.md.
+// The Worker that keeps the rooms (Stage 35): see worker.js and docs/DEPLOYMENT.md.
+// Cloudflare Pages serves the site and passes it the paths that are not files
+// (../pages/wrangler.jsonc).
 {
-  "$schema": "./node_modules/wrangler/config-schema.json",
+  "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "ephera",
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
-  // Files Cloudflare serves without running the Worker; built by scripts/build-cloudflare.cjs.
-  "assets": {
-    "directory": "./dist",
-    "not_found_handling": "none"
-  },
   // Every room lives in one object, in memory. Cloudflare's free plan offers only objects
   // with SQLite storage; Ephera never writes to it.
   "durable_objects": {
     "bindings": [{ "name": "SIGNALING", "class_name": "Signaling" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Signaling"] }],
+  // Its own address only sends visitors on to the site (worker.js).
   "workers_dev": true,
   "preview_urls": false,
   // Workers Logs and traces, Logpush, source maps and Wrangler's own usage reports: all off.

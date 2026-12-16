@@ -12,13 +12,13 @@
 
 const { execFileSync, spawn } = require('child_process');
 const path = require('path');
-const { startWorker, stop } = require('./servers.cjs');
+const { startSite, stop } = require('./servers.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 
 async function main() {
   execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-cloudflare.cjs'), '--worktree'], { stdio: 'inherit' });
-  const cf = await startWorker({ PING_INTERVAL_MS: '2000' });
+  const cf = await startSite({ PING_INTERVAL_MS: '2000' });
   try {
     const code = await new Promise((resolve) => {
       const run = spawn(process.execPath, [path.join(ROOT, 'e2e', 'webrtc-app.e2e.cjs')], {
@@ -30,7 +30,7 @@ async function main() {
     });
     process.exitCode = code;
   } finally {
-    stop(cf.proc);
+    stop(cf);
   }
 }
 

@@ -22,7 +22,7 @@ the same day, with the same rule again, and Stage 34 (several devices at once) a
 the same rule. Stage 35 (where a photo or video was taken, removed before it is sent; alerts
 when something arrives; the site moved to Cloudflare; and a public check that it serves this
 repository) came next, with the same rule. Since Stage 35 the public site is
-`https://ephera.rpriyadarshi.workers.dev`, and the old address sends every request there.
+`https://ephera.pages.dev`, and the old address sends every request there.
 
 Everything below describes the code in this repository, and the public site serves it: after
 each of the six deploys of 2026-11-28 the client files it serves were compared with this
@@ -30,9 +30,12 @@ repository byte for byte (33 of 33 after the last), and the smoke test passed ag
 version replaced on 2026-11-27 could be stopped by a single malformed request or WebSocket
 frame (see the first two items below).
 
-Since Stage 35 anyone can check that: `node scripts/verify-live.cjs https://ephera.rpriyadarshi.workers.dev`
+Since Stage 35 anyone can check that: `node scripts/verify-live.cjs https://ephera.pages.dev`
 fetches every file the site serves and compares it, and the page's security headers, with the
-newest commits here, and the `Live check` workflow on GitHub does the same every hour.
+newest commits here, and the `Live check` workflow on GitHub does the same every hour. After
+the Stage 35 deploy (`1bdf984`) it passed against the site on Cloudflare: all 48 files and the
+headers the same. In the first minute after the deploy two of the files answered 404; checked
+again, they matched.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -265,6 +268,13 @@ to the location and alert code in turn, and 7 to the live check and the old addr
 redirect; after tests were added for the ten that the first passes missed, the tests caught
 all 39.
 
+Then the site moved from the Worker's own address to `https://ephera.pages.dev`: Cloudflare
+Pages serves the files and passes the four paths of the app server to the Worker, which
+refuses a signaling socket that comes without the visitor's address. These were run again and
+passed: the zero-memory scan, `npm test`, the landing page's HTML check, the layout gate (the
+page's head names the new address) and the Cloudflare copy, now with Pages in front (see its
+row).
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -276,11 +286,11 @@ all 39.
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified |
 | TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34 and 35, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70 and 73 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
-| Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full) |
-| Live check | `npm run verify:live -- <site>` | pass on Stage 35, in `npm test` (a repository made for the test: its newest commit, an older one, too few commits, a changed file, a missing file, a weaker header and bad usage), and against the app server serving this stage, committed in a scratch clone: all 48 files and the four security headers the same. On GitHub, the `Live check` workflow runs it against the public site every hour |
+| Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full) |
+| Live check | `npm run verify:live -- <site>` | pass on Stage 35, in `npm test` (a repository made for the test: its newest commit, an older one, too few commits, a changed file, a missing file, a weaker header and bad usage), and against the app server serving this stage, committed in a scratch clone: all 48 files and the four security headers the same. On GitHub, the `Live check` workflow runs it against the public site every hour; it passed after the Stage 35 deploy (`1bdf984`), all 48 files the same |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
-| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel), and after the Stage 32 deploy (`ce904d5`) on 2026-12-16, when all 43 files the site serves were identical to the repository, and after the Stage 33 deploy (`f9fe99f`) the same day, when all 46 were, and after the Stage 34 deploy (`1ce4130`), when all 46 were again |
-| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path. On Stage 32 (`ce904d5`), `fast-checks` and `full-e2e` passed and `relay-required` failed once: Chrome 159 on the runner refused to apply the joining page's own answer ("Fingerprint provided but no identity available") in `folder-input-fallback`, in code Stage 32 did not change. Run again, all four passed. On Stage 33 (`f9fe99f`), all four passed, and on Stage 34 (`1ce4130`) |
+| Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel), and after the Stage 32 deploy (`ce904d5`) on 2026-12-16, when all 43 files the site serves were identical to the repository, and after the Stage 33 deploy (`f9fe99f`) the same day, when all 46 were, and after the Stage 34 deploy (`1ce4130`), when all 46 were again, and against the site on Cloudflare after the Stage 35 deploy (`1bdf984`), when all 48 were |
+| GitHub `CI` | `fast-checks`, `full-e2e`, `relay-required`, `required-checks`, and since Stage 35 `cloudflare` | pass on the first two deploys of 2026-11-28. A run on a commit that changed only this file then failed in `full-e2e`, which is how the defect described under "Review" was found. On the third deploy, which fixed it, `fast-checks` and `relay-required` passed and `full-e2e` failed in a test, `sender-close-mid-transfer`. Of the two runs after that, on commits that changed no application code, one passed and one failed in `connect-disconnect-cycles`, which is not explained (see "Review"). The commit after those, which reworked the first of those tests and added the page-state printout, passed. On the fourth deploy, Stage 27, all four passed. On the fifth, Stages 28 and 29 (`39ba53e`), `full-e2e` and `relay-required` passed and `fast-checks` failed in one new test of the layout gate: GitHub's runner had Chrome 158, which fetches a module script again after a failed fetch, where Chrome 149 on this machine keeps it failed. The app handled both (the landing page arrived and the intro waited for it); the test had assumed the second. With the test fixed, all four passed on the sixth (`6eaa1ee`), and the log shows Chrome 158 taking the other path. On Stage 32 (`ce904d5`), `fast-checks` and `full-e2e` passed and `relay-required` failed once: Chrome 159 on the runner refused to apply the joining page's own answer ("Fingerprint provided but no identity available") in `folder-input-fallback`, in code Stage 32 did not change. Run again, all four passed. On Stage 33 (`f9fe99f`), all four passed, and on Stage 34 (`1ce4130`); on Stage 35 (`1bdf984`), all five did |
 
 Also checked, outside the gates:
 
@@ -335,9 +345,11 @@ Also checked, outside the gates:
   coturn container on one machine. Whether a phone on mobile data shows it with the public
   site's relay has not been seen.
 - **The visitor's address on Cloudflare.** Since Stage 35 the Worker groups nearby devices by
-  `CF-Connecting-IP`, which Cloudflare's network sets on every request; no header a visitor
-  sends is read. Whether that keeps two networks apart on the live site needs two networks to
-  see: a phone on mobile data must not see a computer on Wi-Fi under Nearby devices.
+  `CF-Connecting-IP`, which Cloudflare's network sets on every request and Pages passes on
+  with it (two addresses were kept apart through Pages in `workerd`); a socket that comes
+  without it is refused, and no header a visitor sends is read. Whether that keeps two
+  networks apart on the live site needs two networks to see: a phone on mobile data must not
+  see a computer on Wi-Fi under Nearby devices.
 - **A real folder picker.** Saving into a folder is tested with a stand-in for the browser's
   folder picker, which cannot be automated. The rules a real file system applies to names
   (reserved characters, length) are handled in code but were not exercised against one.
@@ -375,9 +387,10 @@ Also checked, outside the gates:
   in each format, with Pillow's JPEG, PNG, WebP and TIFF files, and with a real JPEG sent
   between two browsers. Photos and videos straight from an iPhone, a Pixel or a Samsung phone
   have not been tried.
-- **Cloudflare's own servers, before the move** (Stage 35). The Worker and its Durable Object
-  were tested in `workerd`, Cloudflare's runtime, on this machine. They reach Cloudflare's
-  network when the site moves; the live check and the smoke test run against it then.
+- **Cloudflare Pages, before the move to `ephera.pages.dev`** (Stage 35). Pages serving the
+  files and passing the four paths to the Worker was tested with `wrangler pages dev`, in
+  `workerd` on this machine; the Worker itself has run on Cloudflare's network since the Stage
+  35 deploy. The live check and the smoke test run against the new address when it goes up.
 
 ## Still To Do
 
@@ -416,10 +429,11 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
   service worker, which Ephera does not have. The chime plays after the first tap or key
   press on the page, and vibration only where the browser offers it, as Chrome on Android
   does, while the page is in view.
-- **Cloudflare's free plan** (Stage 35) takes 100,000 Worker requests a day, of which a visit
-  makes about three, and 100,000 Durable Object requests, where an incoming WebSocket message
-  counts as one twentieth. Past either, Cloudflare refuses new requests until midnight UTC.
-  Files never pass through it.
+- **Cloudflare's free plan** (Stage 35) takes 100,000 requests a day that run code, of which a
+  visit makes about three (files are free; whether Pages passing one on to the Worker counts
+  twice, Cloudflare does not say), and 100,000 Durable Object requests, where an incoming
+  WebSocket message counts as one twentieth. Past either, connecting fails until midnight
+  UTC; the page still loads. Files never pass through it.
 
 - **The host's upload is shared** (Stage 34): it sends each device its own copy, so the
   devices it sends to divide its upload speed between them.

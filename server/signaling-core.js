@@ -3,7 +3,7 @@
  *
  * attachSignaling() runs the rooms on a WebSocket server it is given: Node's `ws`
  * (server/signaling.js: the app server, the dev runners, the tests) or the Cloudflare
- * Worker's (cloudflare/worker.js). Both take this same file, so the rules are the same
+ * Worker's (cloudflare/worker/worker.js). Both take this same file, so the rules are the same
  * wherever Ephera runs.
  *
  * ZERO-MEMORY GUARANTEES:
@@ -1272,7 +1272,7 @@ function attachSignaling(wss, options = {}) {
           break;
 
         // The answer to a ping sent as a message, where the server cannot send a WebSocket
-        // ping of its own (cloudflare/worker.js). It counts like any other message.
+        // ping of its own (cloudflare/worker/worker.js). It counts like any other message.
         case 'pong':
           socket.isAlive = true;
           break;

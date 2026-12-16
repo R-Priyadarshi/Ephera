@@ -4,7 +4,7 @@ Ephera sends files **directly from one browser to another**. Nothing is uploaded
 
 ## Live Website
 
-**Production URL:** https://ephera.rpriyadarshi.workers.dev
+**Production URL:** https://ephera.pages.dev
 
 The old address, https://ephera.onrender.com, sends every visitor on to it.
 
@@ -21,7 +21,7 @@ The old address, https://ephera.onrender.com, sends every visitor on to it.
 Every hour the public [`live-check`](https://github.com/R-Priyadarshi/Ephera/actions/workflows/live-check.yml) job downloads each file of the app from the live site and compares it, byte for byte, with this repository: its log names the commit the site serves and lists the SHA-256 of every file. Anyone can run the same check from a clone:
 
 ```bash
-node scripts/verify-live.cjs https://ephera.rpriyadarshi.workers.dev
+node scripts/verify-live.cjs https://ephera.pages.dev
 ```
 
 It sees what any visitor is served. What the server runs cannot be seen from outside, which is why files and messages never pass through it and the passphrase does not depend on it.
@@ -50,7 +50,7 @@ The heading at the top of the dashboard always says what to do next, and the lin
 - `client/`: the browser app. Transfer engine (ES modules, no bundler), the dashboard (`index.html`, `app.js`, `app.css`), the built landing page (`landing-react/`), and the two fonts the site serves itself (`fonts/`)
 - `client/premium-dashboard/`: React + Tailwind source of the landing page (`npm run build:embed` inside it rebuilds `client/landing-react/` and draws the landing page into `client/index.html` as HTML, so that it can be read without running anything)
 - `server/`: stateless signaling server (Node + `ws`) and the static app server
-- `cloudflare/`: the same server as a Cloudflare Worker with one Durable Object, which runs the public site
+- `cloudflare/`: the public site on Cloudflare: Pages serves the files (`pages/`), and the same server as a Worker with one Durable Object keeps the rooms (`worker/`)
 - `docs/`: invariants, change gates, and one freeze note per build stage
 - `client/test/`, `server/test/`, `e2e/`: engine tests, server tests, and real two-browser WebRTC tests
 

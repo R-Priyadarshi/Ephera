@@ -1,10 +1,11 @@
 /**
  * EPHERA — The Cloudflare copy of the app server (Stage 35)
  *
- * Cloudflare serves the files in dist/ itself (scripts/build-cloudflare.cjs puts them there,
- * with the headers of server/security-headers.js), without calling this Worker. The Worker
- * answers the rest, as server/serve.js does: /signal, /healthz, /readyz, /runtime-config,
- * and "Not Found".
+ * Cloudflare Pages serves the site at https://ephera.pages.dev: the files in dist/
+ * (scripts/build-cloudflare.cjs puts them there, with the headers of
+ * server/security-headers.js) and, through its ROOMS binding, this Worker for the rest, as
+ * server/serve.js answers it: /signal, /healthz, /readyz, /runtime-config. The Worker's own
+ * workers.dev address sends every request on to the same path of the site.
  *
  * Every page's signaling socket goes to one Durable Object, which runs the same rooms as the
  * app server (server/signaling-core.js). It keeps them in memory only and never touches the
@@ -14,9 +15,9 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { EventEmitter } from 'node:events';
-import { attachSignaling } from '../server/signaling-core.js';
-import { createRuntimeConfig } from '../server/runtime-config.js';
-import { SECURITY_HEADERS, STRICT_TRANSPORT_SECURITY } from '../server/security-headers.js';
+import { attachSignaling } from '../../server/signaling-core.js';
+import { createRuntimeConfig } from '../../server/runtime-config.js';
+import { SECURITY_HEADERS, STRICT_TRANSPORT_SECURITY } from '../../server/security-headers.js';
 
 const OPEN = 1;
 const CLOSING = 2;
@@ -164,12 +165,20 @@ function runtimeConfigFor(env) {
   return runtimeConfig.build;
 }
 
+// Where the Worker's own address sends its visitors. Through Pages, a request keeps the
+// site's address, so only a visit to the workers.dev address itself is moved.
+const SITE = 'https://ephera.pages.dev';
+
 export default {
   async fetch(request, env) {
-    const { pathname } = new URL(request.url);
+    const { hostname, pathname, search } = new URL(request.url);
+    if (hostname.endsWith('.workers.dev')) return respond(308, null, { Location: SITE + pathname + search });
 
     if (pathname === '/signal') {
       if (request.headers.get('Upgrade') !== 'websocket') return respond(404, 'Not Found');
+      // Nearby devices and the limits per visitor go by the address Cloudflare names each
+      // visitor with. A socket without one cannot be told apart from strangers: refused.
+      if (!request.headers.get('CF-Connecting-IP')) return respond(403, 'Forbidden');
       return env.SIGNALING.getByName('ephera').fetch(request);
     }
 
@@ -187,9 +196,6 @@ export default {
       return build ? respondJson(200, build()) : respondJson(503, { ok: false });
     }
 
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      return respond(405, 'Method Not Allowed', { Allow: 'GET, HEAD' });
-    }
     return respond(404, 'Not Found');
   },
 };

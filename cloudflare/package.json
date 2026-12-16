@@ -4,7 +4,7 @@
   "license": "UNLICENSED",
   "scripts": {
     "build": "node ../scripts/build-cloudflare.cjs",
-    "deploy": "node ../scripts/build-cloudflare.cjs && wrangler deploy",
+    "deploy": "node ../scripts/build-cloudflare.cjs && wrangler deploy --cwd worker && wrangler pages deploy --cwd pages --branch main",
     "test": "node test/worker.test.cjs",
     "e2e": "node test/e2e.cjs"
   },
