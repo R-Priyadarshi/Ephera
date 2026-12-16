@@ -1158,14 +1158,21 @@ async function runPageHead(browser, baseUrl) {
     // Google Search Console checks for this tag; without it the site stops being verified.
     // One tag per address the site was verified at: ephera.onrender.com, then ephera.pages.dev.
     assert.deepStrictEqual(head.googleVerification, ['aM9DEHQETxFH7RD9uPDNP0oakVHNk8IzuckNkKEiVzE', 'N0920fkCmr-IQg5Svr-8N5qA8XbKyN0C_lyoJpE2tfo'], 'page head: Google Search Console tags');
-    // The site's name for search results, as structured data.
-    assert.strictEqual(head.structured.length, 1, 'page head: structured data blocks');
-    const site = JSON.parse(head.structured[0]);
+    // The site's name for search results, and what the site is, as structured data.
+    assert.strictEqual(head.structured.length, 2, 'page head: structured data blocks');
+    const [site, app] = head.structured.map((text) => JSON.parse(text));
     assert.deepStrictEqual(
       { context: site['@context'], type: site['@type'], name: site.name, url: site.url, description: site.description },
       { context: 'https://schema.org', type: 'WebSite', name: 'Ephera', url: head.canonical, description: head.description },
-      'page head: structured data',
+      'page head: structured data for the site',
     );
+    assert.deepStrictEqual(
+      { context: app['@context'], type: app['@type'], name: app.name, url: app.url, free: app.isAccessibleForFree, price: app.offers.price },
+      { context: 'https://schema.org', type: 'WebApplication', name: 'Ephera', url: head.canonical, free: true, price: '0' },
+      'page head: structured data for the app',
+    );
+    const appImage = await fetch(new URL(new URL(app.image).pathname, baseUrl));
+    assert.strictEqual(appImage.status, 200, `page head: ${app.image} is not served`);
 
     // What search engines ask the site for by name.
     const robotsFile = await fetch(`${baseUrl}robots.txt`);

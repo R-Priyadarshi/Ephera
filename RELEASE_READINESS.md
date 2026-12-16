@@ -36,7 +36,9 @@ newest commits here, and the `Live check` workflow on GitHub does the same every
 the Stage 35 deploy (`1bdf984`) it passed against the site on Cloudflare: all 48 files and the
 headers the same. In the first minute after the deploy two of the files answered 404; checked
 again, they matched. After the move to `https://ephera.pages.dev` (`2a8c47f`) it passed there:
-all 48 files and the headers the same, on this machine and in the workflow on GitHub.
+all 48 files and the headers the same, on this machine and in the workflow on GitHub. After
+the second Search Console tag (`093cc1a`) it passed again, as did the smoke test and every job
+of `CI`.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -414,9 +416,11 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
    verified it with the tag (`google-site-verification`) in the head of `client/index.html`,
    and submitted `sitemap.xml`, which Google read at once. On 2026-12-16, after the move, the
    owner added `https://ephera.pages.dev/` the same way; Google gave it a tag of its own, which
-   sits beside the first. Left: ask for the home page to be indexed (on the first day Google
-   answered "Quota Exceeded"). Bing Webmaster Tools can then
-   import the site from Search Console, which covers Bing and the engines that use its index.
+   sits beside the first. Google verified it, took `sitemap.xml` (listed at first as "Couldn't
+   fetch") and showed the home page as indexed, all that day. The repository's website link on
+   GitHub names the new address. Left: Bing Webmaster Tools can import the site from Search
+   Console, which covers Bing and the engines that use its index; if `sitemap.xml` still reads
+   "Couldn't fetch" after a few days, submit it again.
 
 ## Known Limits
 

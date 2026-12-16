@@ -2,6 +2,11 @@
 
 ## 2026-12-16
 
+### Easier to find by name
+
+- **Search engines are told what Ephera is.** Besides the site's name, the page's head now
+  says, as structured data, that Ephera is a free web app that works on any device.
+
 ### Photos without their location, alerts, a server that never sleeps, and proof of the code (Stage 35)
 
 - **Photos and videos go without where they were taken.** Phones and cameras write the place
