@@ -7256,16 +7256,14 @@ async function run() {
       try {
         await old.guest.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 });
         await old.guest.fill('#message-input', 'Only after the link is checked');
+        // The passphrase is checked on its own, and once confirmed it does not stand in for the link.
+        await old.guest.waitForFunction(() => window.__epheraE2E.passphraseVerified === true, null, { timeout: 20_000 });
         await old.guest.waitForFunction(
           () => document.getElementById('message-hint').textContent === 'The other device cannot check this invite link: make a new invite there and open it again',
           null,
           { timeout: 10_000 }
         );
-        const s = await old.guest.evaluate(() => ({
-          verified: window.__epheraE2E.passphraseVerified === true,
-          canSend: !document.getElementById('send-message').disabled,
-        }));
-        if (s.verified || s.canSend) throw new Error(`With a device that cannot check the link: ${JSON.stringify(s)}`);
+        if (!(await old.guest.isDisabled('#send-message'))) throw new Error('A device that cannot check the link was sent to');
       } finally {
         await closePair(old);
       }
