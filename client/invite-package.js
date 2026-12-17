@@ -11,6 +11,14 @@ function sanitizeRoomJoinKey(value) {
   return s;
 }
 
+// Stage 38: the secret an invite link carries for the two devices to check the connection
+// with: 16 random bytes, base64url.
+function sanitizeLinkKey(value) {
+  if (typeof value !== 'string') return '';
+  const s = value.trim();
+  return /^[A-Za-z0-9_-]{22}$/.test(s) ? s : '';
+}
+
 function normalizeInvitePassphrase(raw) {
   if (typeof raw !== 'string') return '';
   const s = raw.trim();
@@ -63,6 +71,7 @@ function parseInvitePackageText(rawText) {
   let passphrase = '';
   let passphraseSeen = false;
   let joinLink = '';
+  let linkKey = '';
   let source = 'package';
 
   try {
@@ -135,6 +144,9 @@ function parseInvitePackageText(rawText) {
         );
       }
 
+      // Only ever in the fragment: anything in the query reaches the server.
+      linkKey = sanitizeLinkKey(h.get('linkKey') || '');
+
       const passRaw = h.has('passphrase')
         ? h.get('passphrase')
         : u.searchParams.get('passphrase');
@@ -182,6 +194,7 @@ function parseInvitePackageText(rawText) {
     passphrase,
     passphraseSeen,
     joinLink,
+    linkKey,
     source,
   };
 }
@@ -189,5 +202,6 @@ function parseInvitePackageText(rawText) {
 export {
   INVITE_PACKAGE_ACCEPT_TEXT,
   sanitizeRoomJoinKey,
+  sanitizeLinkKey,
   parseInvitePackageText,
 };

@@ -2,6 +2,34 @@
 
 ## 2026-12-17
 
+### Invite links a server cannot fake, codes checked by camera, things to see once, a page that clears itself, and disguised files (Stage 38)
+
+- **Invite links a server cannot fake.** Each invite link now carries a secret of its own
+  after the #, which browsers never send to a server. The device that opens it checks the
+  connection with that secret before anything else, by CPace bound to the connection's
+  certificates, as join codes are checked; the security card then says "Nobody is in between:
+  checked with the invite link." A link whose secret was changed on the way fails on both
+  devices ("The invite link did not match"), and a device holding one does not go on with a
+  device that cannot check it. QR codes carry the same link.
+- **Scan to check.** Under the security code, **Show as QR code** on one device and **Scan
+  theirs** on the other compare the connection by camera. The QR code carries all 256 bits
+  behind the eight characters on screen, so it is a far stronger check than reading them out.
+- **Show without sending.** Photos (JPEG, PNG, GIF and WebP) can go ticked **Show only**: the
+  other device sees each one once and gets no copy, and the photo's name is not sent. A
+  message can go ticked **Read once**. Either waits in that tab's memory until **See** or
+  **Read** is pressed, is shown once, and is let go when it is closed, when the tab is left
+  for another, or when the session ends. Nothing can stop a screenshot.
+- **Forgets on its own.** After ten minutes with nobody using the page, Ephera warns, and a
+  minute later it leaves the session and clears the page: transfers, messages, the activity
+  log and the transfer list. Never while something is being sent or received. **Keep it
+  open**, or a click, a key or a touch, keeps it.
+- **Files that are not what their names say.** The receiving device names a program dressed as
+  something else: a document, photo or video name in front of a program's ending
+  ("invoice.pdf.exe"), a name turned around by hidden characters, or a program's first bytes
+  in a file called a PDF or a photo. A batch says so before it is accepted, the file's row
+  says what it really is, and in download mode it is not downloaded until **Save anyway** is
+  pressed. The characters that turn a name around are taken out of every name shown or saved.
+
 ### Quantum-safe keys, proof a file is untouched, a hidden address, and clean files (Stage 37)
 
 - **Quantum-safe.** Two devices now also agree a secret with ML-KEM-768, the new NIST

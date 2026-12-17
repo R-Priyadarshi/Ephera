@@ -51,6 +51,13 @@ export const DEFAULT_FEATURES = Object.freeze([
   // Each device tells the other the SHA-256 of every file it sent or saved, and both show
   // whether they match (Stage 37). Optional: a peer that does not advertise it is told none.
   'fingerprint-v1',
+  // An invite link carries a secret of its own that never reaches the server, and a device
+  // that came with one checks the connection with it, by CPace, before anything else
+  // (Stage 38). A device holding one refuses a peer that does not advertise this.
+  'link-key-v1',
+  // A photo or a message can be sent to be seen once and never saved (Stage 38). Optional:
+  // a peer that does not advertise it is sent neither.
+  'view-once-v1',
 ]);
 
 export const FEATURE_FLOW_CONTROL = 'flow-v1';
@@ -62,6 +69,8 @@ export const FEATURE_ALIVE = 'alive-v1';
 export const FEATURE_CODE = 'code-v1';
 export const FEATURE_PQ = 'pq-v1';
 export const FEATURE_FINGERPRINT = 'fingerprint-v1';
+export const FEATURE_LINK_KEY = 'link-key-v1';
+export const FEATURE_VIEW = 'view-once-v1';
 
 export function peerSupportsFeature(peerCaps, feature) {
   const caps = sanitizeCapabilities(peerCaps);

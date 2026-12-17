@@ -326,6 +326,98 @@ body.body-shell-dashboard {
   color: var(--ok);
 }
 
+/* Stage 38: how the connection was shown to have nobody in between, and the code as a QR code. */
+.security-checked {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--ok);
+}
+
+.security-scan {
+  display: grid;
+  gap: 10px;
+}
+
+.security-scan .fine {
+  margin: 0;
+}
+
+/* ---------- Seen once, and the page that clears itself (Stage 38) ---------- */
+
+.seen-once {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  padding: 24px;
+  /* Nothing else on screen while it is shown. */
+  background: var(--bg);
+}
+
+.seen-once-photo {
+  max-width: min(92vw, 1200px);
+  max-height: 72vh;
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.seen-once-text {
+  max-width: min(92vw, 720px);
+  max-height: 64vh;
+  margin: 0;
+  overflow: auto;
+  padding: 18px 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.seen-once-note {
+  margin: 0;
+  color: var(--text-dim);
+  text-align: center;
+}
+
+.idle-warning {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  /* Above a photo shown once, too. */
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: min(640px, calc(100vw - 32px));
+  padding: 14px 16px;
+  border: 1px solid rgba(251, 191, 119, 0.45);
+  border-radius: var(--radius-md);
+  background: var(--surface-top);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  transform: translateX(-50%);
+}
+
+.idle-warning p {
+  flex: 1;
+  margin: 0;
+}
+
+@media (max-width: 560px) {
+  .idle-warning {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 .message-composer {
   display: grid;
   gap: 8px;
@@ -2081,4 +2173,9 @@ body[data-drop]::after {
   font-family: var(--font-mono);
   font-weight: 400;
   letter-spacing: 0.04em;
+}
+
+.device-code[data-checked]::after {
+  content: " \2713  checked";
+  color: var(--ok);
 }

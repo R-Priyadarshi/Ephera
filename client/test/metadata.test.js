@@ -236,6 +236,30 @@ export async function runMetadataTest() {
       },
     });
   }
+  // Stage 38: a photo to see once, and a message to read once; `once` belongs to messages.
+  for (const passphrase of [null, 'meta-passphrase']) {
+    await runScenario({
+      passphrase,
+      extraMeta: { kind: 'view' },
+      check: (metaObj) => {
+        if (metaObj.kind !== 'view') throw new Error(`FAIL: META view kind lost (got ${JSON.stringify(metaObj.kind)})`);
+      },
+    });
+    await runScenario({
+      passphrase,
+      extraMeta: { kind: 'text', once: true },
+      check: (metaObj) => {
+        if (metaObj.kind !== 'text' || metaObj.once !== true) throw new Error(`FAIL: META once lost (got ${JSON.stringify(metaObj)})`);
+      },
+    });
+  }
+  await runScenario({
+    passphrase: null,
+    extraMeta: { kind: 'view', once: true },
+    check: (metaObj) => {
+      if ('once' in metaObj) throw new Error('FAIL: once was sent on something that is not a message');
+    },
+  });
   await runScenario({
     passphrase: null,
     extraMeta: { kind: 'script' },

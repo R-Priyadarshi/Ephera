@@ -77,6 +77,7 @@
   which browsers do not transmit
 - A join code's secret digits (Stage 33): the server hands out and sees only the room number at
   the start of the code
+- An invite link's own secret (Stage 38): like the passphrase, it lives in the URL fragment
 - Decrypted payload or metadata in **passphrase mode** (AES-256-GCM), unless the passphrase leaks
 
 **Data at risk:**
@@ -102,6 +103,9 @@
 - A device that joins by code is checked with CPace bound to the connection's certificates
   (2.6). A MITM gets one guess at the code's five secret digits, and a wrong guess ends the
   session on both screens and spends the code
+- A device that came by an invite link checks the connection the same way, with the link's own
+  128-bit secret (2.11), even when the passphrase was left out of the link. A MITM cannot pass
+  that check, and a device holding the secret refuses a device that cannot run it
 
 **Where the public site runs (Stage 35):**
 - Signaling runs on Cloudflare: a Worker and one Durable Object, which holds the rooms in
@@ -389,6 +393,35 @@ exchanged sealed under a key of their own from the same link secret.
 | Read who made a file, on what and when | Removed before sending, when ticked (the default): device and software, names, dates and editing history from photos, videos, PDFs and Office files, and pictures inside them |
 | Read them from a file that cannot be cleaned without breaking it | Signed, password-protected and old binary Office files are sent as they are, and the summary says so before anything is sent |
 
+### 2.11 Invite links, checking by camera, seen once, a page that clears itself, disguised files (Stage 38)
+
+An invite link carries 16 random bytes of its own, `linkKey`, in the fragment. The device that
+came by the link runs CPace with it as with a join code (2.6), in a context of its own ("ephera
+invite link v1"), bound to both DTLS certificate fingerprints and both link greetings. The
+device that made the room takes part once the other has started, and both send a seal under the
+key the run gives; the seal carries nothing, not even the passphrase. The QR code for checking
+carries, for each open connection, the whole SHA-256 that the security code is the first 40 bits
+of.
+
+| Attack | Outcome |
+|--------|---------|
+| A hacked server sits between a host and a device that came by the host's invite link | The secret never reaches the server, and a run through a middleman has different certificates on each side, so it never agrees. Both screens say "The invite link did not match", nothing is sent, and the host closes the room (or, with several devices, removes that one) |
+| Change the secret in a link on its way, in a chat app | The same: the check fails on both devices |
+| Strip `link-key-v1` from the capabilities | The device holding the secret does not go on: "The other device cannot check this invite link" |
+| A fake device that never starts the check, at the host | The host goes on as before Stage 38, protected by its passphrase, which is on by default. A host whose passphrase was removed is protected by the security code alone, as before. A device can come by a join code, a pasted invite or typed room values as well as by the link, so the host cannot require the check of every device |
+| Guess the secret | 128 bits, and one guess per connection, which ends it |
+| Someone else given the same invite | Every device given the room's invite holds the same secret: it shows a device has the invite, not which one. Only someone who also controls the server could use that to sit between the host and another guest |
+| Fake "Same code" when scanning | The QR code compares 256 bits, which no search for certificates comes near; the eight characters compared by eye are 40 of them |
+| Keep a photo or a message sent to be seen once | It waits in the receiving tab's memory, unnamed, is shown once and let go when closed, when the tab is left or when the session ends; the photo's address in the page is revoked as soon as it is drawn. A screenshot, a camera or the browser's developer tools while it is shown can still keep it, and so can a receiving page that is not Ephera's own (one changed by whoever serves it, see 1.3): what Ephera holds back is the copy, not the sight |
+| Send something else as a photo to see once | The receiving device shows only what its first bytes say is JPEG, PNG, GIF or WebP, and refuses anything else |
+| Flood a device with things to see once | 25 MiB each at most, and 100 MiB waiting unseen; past that they are refused. Each holds no more than it declared |
+| Read what a page left open shows | After ten minutes with no click, key, touch, scroll or pointer movement, a warning; a minute later the page leaves the session and clears its transfers, messages, activity log and transfer list. Never while anything is on its way or waiting to continue. A phone that put the page to sleep is judged when it wakes, and coming back to it does not count as using it |
+| A program dressed as a document, photo or video | Named on the offer, when its name gives it away, and on its row from its first bytes: a Windows (MZ and PE header), Linux (ELF) or Mac (Mach-O) program, a Java class or universal Mac program (CAFEBABE), a Windows shortcut or a script ("#!/"). In download mode it waits for Save anyway |
+| A name turned around with right-to-left characters ("photo", U+202E, "gpj.exe", which reads as "photoexe.jpg") | The characters are taken out of every name shown or saved, and the row says what the name really was |
+
+These are warnings, not a virus scanner: a program under its own name ("setup.exe"), a document
+with harmful macros or a harmful PDF are not flagged.
+
 ---
 
 ## 3. Memory Safety Analysis
@@ -621,6 +654,9 @@ connect by swapping QR codes (Stage 36)
 | Guaranteed delivery | A dropped connection is retried for 2 minutes; after that the transfer is abandoned |
 | Resume after a reload, a closed tab, or more than 10 minutes | What a paused transfer needs lives in the tab's memory only |
 | Constant memory in download mode | The file is held (bounded) until it can be handed to the browser |
+| That something seen once cannot be kept | A screenshot, a camera, or a receiving page that is not Ephera's own can keep it (Stage 38) |
+| That clearing a page clears what was saved | A page that clears itself clears what it shows and holds; files saved or downloaded stay where they were put, and the browser's list of downloads is the browser's |
+| That every harmful file is caught | Only a file dressed as something it is not is named; Ephera is not a virus scanner |
 
 ---
 

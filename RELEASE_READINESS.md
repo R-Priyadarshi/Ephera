@@ -60,8 +60,15 @@ in the same place). The check now asks what it was there for: that connecting wi
 internet comes after both choices. With that fixed (`dab85d2`), every job of `CI` passed.
 
 Stage 37 (quantum-safe keys, a fingerprint for every file, hiding this device's address and
-taking the hidden details out of files) follows, with the same rule for the rows that name
-it. Its gates are under "Gates"; it is deployed after this commit.
+taking the hidden details out of files) followed on 2026-12-17, with the same rule for the rows
+that name it. After its deploy (`d64a622`) the live check passed: all 57 files and the headers
+the same. The smoke test passed against it, and every job of `CI` passed on it (`fast-checks`,
+`full-e2e`, `relay-required` and `cloudflare`).
+
+Stage 38 (invite links a server cannot fake, checking the connection by camera, photos and
+messages to see once, a page that clears itself, and files that are not what their names say)
+follows, with the same rule for the rows that name it. Its gates are under "Gates"; it is
+deployed after this commit.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -361,6 +368,28 @@ to the dropping code were caught. The cleaners were checked the same way as they
 written: all 20 changes to the photo and video cleaner, and all 26 to the PDF cleaner, were
 caught.
 
+Then, on Stage 38 (invite links a server cannot fake, checking the connection by camera,
+photos and messages to see once, a page that clears itself, and files that are not what their
+names say), these were run again and passed, on Node 22: the zero-memory scan; `npm test`, with
+the new suite for the file check and new cases for the link's own run of the join-code check,
+the link's secret in an invite, and metadata to see once; the fast E2E (56 scenario checks);
+the full E2E (82 scenario checks and the GC check), five of them new: `invite-link`,
+`scan-check`, `seen-once`, `forget` and `disguised`; the 100 MB run (peak heap growth about
+1.0 MB, 0.2 to 0.3 MB above the start after GC, peak `bufferedAmount` 2.9 MB); the soak; the
+relay gate (84 scenario checks); the cross-browser gate; the offline gate, all 9 pairings; the
+layout gate, also with DejaVu Sans; the Cloudflare copy's tests and its remote E2E (8 fast, 55
+full); and the landing page's HTML check. Then two devices on this machine were used as people
+use them: the guest opened the invite link as it came, the link check passed on both devices,
+and its secret never reached the server and was gone from the address bar; a photo and a
+message were seen once and kept nowhere; two disguised files were held while a plain one
+downloaded; and the page, left unused, warned and then cleared.
+
+Found on the way and fixed: the link's secret was taken out of the address bar before it was
+read, so the check never started (it is now read first); a message to read once lost that mark
+when its metadata was written; a photo to see once could be sent before its hidden details were
+taken out (it now waits, like any file); the warning before clearing went away as the pointer
+moved to its button; and clearing left the page part-way down.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -371,9 +400,9 @@ caught.
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys |
-| Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks`. Again on Stage 37, all 9 pairings, the file that was cut off with one fingerprint on both devices |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36 and 37, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73 and 79 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
-| Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full). Again on Stage 37 (8 fast, 50 full) |
+| Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks`. Again on Stage 37, all 9 pairings, the file that was cut off with one fingerprint on both devices, and on Stage 38 |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37 and 38, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79 and 84 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full). Again on Stage 37 (8 fast, 50 full) and Stage 38 (8 fast, 55 full) |
 | Live check | `npm run verify:live -- <site>` | pass on Stage 35, in `npm test` (a repository made for the test: its newest commit, an older one, too few commits, a changed file, a missing file, a weaker header and bad usage), and against the app server serving this stage, committed in a scratch clone: all 48 files and the four security headers the same. On GitHub, the `Live check` workflow runs it against the public site every hour; it passed after the Stage 35 deploy (`1bdf984`), all 48 files the same. On Stage 36, against the test address and then the public site (`305955f`), all 49 files the same |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
 | Deployed-site smoke test, against the live site | `STAGING_BASE_URL='https://ephera.onrender.com' npm run e2e:staging-smoke` | pass after each of the six deploys on 2026-11-28, the last two of them Stages 28 and 29 (3 checks: create and join, small transfer, receiver cancel), and after the Stage 32 deploy (`ce904d5`) on 2026-12-16, when all 43 files the site serves were identical to the repository, and after the Stage 33 deploy (`f9fe99f`) the same day, when all 46 were, and after the Stage 34 deploy (`1ce4130`), when all 46 were again, and against the site on Cloudflare after the Stage 35 deploy (`1bdf984`), when all 48 were, and against `https://ephera.pages.dev` after the move (`2a8c47f`), once before the Worker was changed and once after, and after Stage 36 (`305955f`), against the test address and then the public site |

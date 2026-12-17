@@ -1192,6 +1192,10 @@ async function run() {
 
         if (Number.isFinite(idleMsBeforeSend) && idleMsBeforeSend > 0) {
           console.log(`--- E2E (${label}): idling for ${idleMsBeforeSend}ms ---`);
+          // What is tested here is the connection, not the page that clears itself (Stage 38).
+          for (const page of [sender, receiver]) {
+            await page.evaluate((ms) => { window.__e2eIdle = { idleMs: ms + 600_000, warnMs: 60_000 }; }, idleMsBeforeSend);
+          }
           await sleep(Math.floor(idleMsBeforeSend));
         }
 
@@ -4770,7 +4774,7 @@ async function run() {
     }
 
     // A host and a guest connected in one room with the same passphrase.
-    async function connectPair({ label, hostExtra = '', guestExtra = '', hostCtxOptions = null, guestCtxOptions = null, initScript = null }) {
+    async function connectPair({ label, hostExtra = '', guestExtra = '', hostHash = '', guestHash = '', hostCtxOptions = null, guestCtxOptions = null, initScript = null, verify = true }) {
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
       const roomJoinKey = generateRoomJoinKey(label);
       const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
@@ -4782,10 +4786,10 @@ async function run() {
       }
       const host = await hostCtx.newPage();
       const guest = await guestCtx.newPage();
-      await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${hostExtra}${secretHash}`, { waitUntil: 'domcontentloaded' });
+      await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${hostExtra}${secretHash}${hostHash}`, { waitUntil: 'domcontentloaded' });
       await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
-      await guest.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${guestExtra}${secretHash}`, { waitUntil: 'domcontentloaded' });
-      await waitLinkVerified(host, guest);
+      await guest.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${guestExtra}${secretHash}${guestHash}`, { waitUntil: 'domcontentloaded' });
+      if (verify) await waitLinkVerified(host, guest);
       return { host, guest, hostCtx, guestCtx, roomId, roomJoinKey };
     }
 
@@ -6694,6 +6698,16 @@ async function run() {
 
     // Stage 33: join codes. The host page makes its room and shows a code; a guest page
     // opened with no invite at all types it.
+    // Every message a page sends the signaling server, in window.__wsSent.
+    function recordSocketSends() {
+      const send = WebSocket.prototype.send;
+      window.__wsSent = [];
+      WebSocket.prototype.send = function recordedSend(data) {
+        window.__wsSent.push(String(data));
+        return send.call(this, data);
+      };
+    }
+
     async function openCodeHost(label, initScript = null) {
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
       const secretHash = `#roomJoinKey=${encodeURIComponent(generateRoomJoinKey(label))}&passphrase=e2e-passphrase`;
@@ -6727,16 +6741,8 @@ async function run() {
       const label = 'join-code';
       // The guest types the code shown on the host. Only the room number reaches the server;
       // the two devices check the rest between them, and the host's passphrase comes across.
-      const recordSocket = () => {
-        const send = WebSocket.prototype.send;
-        window.__wsSent = [];
-        WebSocket.prototype.send = function recordedSend(data) {
-          window.__wsSent.push(String(data));
-          return send.call(this, data);
-        };
-      };
-      const { host, hostCtx, code } = await openCodeHost(label, recordSocket);
-      const { guest, guestCtx } = await openCodeGuest('&autoReady=1', recordSocket);
+      const { host, hostCtx, code } = await openCodeHost(label, recordSocketSends);
+      const { guest, guestCtx } = await openCodeGuest('&autoReady=1', recordSocketSends);
       try {
         const shown = await host.textContent('#join-code-value');
         if (shown !== `${code.slice(0, 3)} ${code.slice(3, 6)} ${code.slice(6)}`) throw new Error(`Code shown as ${shown}`);
@@ -7175,6 +7181,375 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: nearby devices find each other and connect when one accepts ---`);
     }
 
+    // Stage 38: an invite link's own secret, the security codes compared by camera, photos and
+    // messages to see once, a page that clears itself, and files that are not what their
+    // names say.
+    const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
+    // The first bytes of a Windows program: "MZ", and the PE header it points to.
+    function windowsProgram(size = 4096) {
+      const bytes = crypto.randomBytes(size);
+      bytes.fill(0, 0, 0x84);
+      bytes.write('MZ', 0, 'latin1');
+      bytes.writeUInt32LE(0x80, 0x3c);
+      bytes.write('PE\0\0', 0x80, 'latin1');
+      return bytes;
+    }
+
+    function linkSecret() {
+      return crypto.randomBytes(16).toString('base64url');
+    }
+
+    async function closePair(pair) {
+      try { await pair.hostCtx.close(); } catch {}
+      try { await pair.guestCtx.close(); } catch {}
+    }
+
+    async function runInviteLinkCheckScenario() {
+      const label = 'invite-link';
+      // The secret rides after the #, which no browser sends a server. Both devices prove
+      // they hold it with CPace, bound to the connection, before anything else.
+      const key = linkSecret();
+      const pair = await connectPair({ label, guestExtra: '&autoReady=1', hostHash: `&linkKey=${key}`, guestHash: `&linkKey=${key}`, initScript: recordSocketSends });
+      try {
+        for (const [name, page] of [['host', pair.host], ['guest', pair.guest]]) {
+          await page.waitForFunction(() => window.__epheraE2E.linkKeyMatched === 1, null, { timeout: 20_000 });
+          const s = await page.evaluate(() => ({
+            url: location.href.includes('linkKey'),
+            checked: document.getElementById('security-checked').hidden ? '' : document.getElementById('security-checked').textContent,
+          }));
+          if (s.url || s.checked !== 'Nobody is in between: checked with the invite link.') throw new Error(`The ${name} after the link check: ${JSON.stringify(s)}`);
+          const leaked = await page.evaluate((k) => window.__wsSent.filter((m) => m.includes(k)), key);
+          if (leaked.length > 0) throw new Error(`The ${name} sent the link's secret to the server: ${leaked[0]}`);
+        }
+        const invite = new URL(await pair.host.inputValue('#join-link'));
+        if (new URLSearchParams(invite.hash.slice(1)).get('linkKey') !== key || invite.search.includes('linkKey')) {
+          throw new Error(`The host's invite does not carry its secret after the #: ${invite.href}`);
+        }
+        await pair.host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await selectAndSend(pair.host, [{ name: 'by-link.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(200 * 1024) }]);
+        await pair.host.waitForFunction(() => (window.__epheraE2E.deliveredCount || 0) === 1, null, { timeout: 20_000 });
+      } finally {
+        await closePair(pair);
+      }
+
+      console.log(`--- E2E (${label}): a link whose secret was changed on the way ---`);
+      const bad = await connectPair({ label: `${label}-changed`, hostHash: `&linkKey=${key}`, guestHash: `&linkKey=${linkSecret()}`, verify: false });
+      try {
+        await Promise.all([bad.host, bad.guest].map((p) => waitNotice(p, 'The invite link did not match', 25_000)));
+        for (const page of [bad.host, bad.guest]) {
+          const s = await page.evaluate(() => ({
+            failed: window.__epheraE2E.linkKeyFailed || 0,
+            matched: window.__epheraE2E.linkKeyMatched || 0,
+            verified: window.__epheraE2E.passphraseVerified === true,
+            delivered: window.__epheraE2E.deliveredCount || 0,
+          }));
+          if (s.failed !== 1 || s.matched !== 0 || s.verified || s.delivered !== 0) throw new Error(`After a changed link: ${JSON.stringify(s)}`);
+        }
+      } finally {
+        await closePair(bad);
+      }
+
+      console.log(`--- E2E (${label}): a device that cannot check the link is refused ---`);
+      const OLD = 'capabilities-v1,ready-v1,meaning-v1,receipt-v1,receipt-v2,secure-passphrase-v1,flow-v1,link-binding-v1,resume-v1,text-v1,offer-v1,alive-v1,code-v1,pq-v1,fingerprint-v1';
+      const old = await connectPair({ label: `${label}-old`, hostExtra: `&protoFeatures=${OLD}`, guestHash: `&linkKey=${key}`, verify: false });
+      try {
+        await old.guest.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 });
+        await old.guest.fill('#message-input', 'Only after the link is checked');
+        await old.guest.waitForFunction(
+          () => document.getElementById('message-hint').textContent === 'The other device cannot check this invite link: make a new invite there and open it again',
+          null,
+          { timeout: 10_000 }
+        );
+        const s = await old.guest.evaluate(() => ({
+          verified: window.__epheraE2E.passphraseVerified === true,
+          canSend: !document.getElementById('send-message').disabled,
+        }));
+        if (s.verified || s.canSend) throw new Error(`With a device that cannot check the link: ${JSON.stringify(s)}`);
+      } finally {
+        await closePair(old);
+      }
+      console.log(`--- E2E (${label}) PASS: checked by the link's own secret, which never reached the server; a changed link and an old device refused ---`);
+    }
+
+    async function runScanCheckScenario() {
+      const label = 'scan-check';
+      // One device shows its codes as a QR code, the other's camera reads it. The QR code
+      // carries the whole 256-bit digest, not just the eight characters on screen.
+      const pair = await connectPair({ label });
+      const state = (page) => page.evaluate(() => ({
+        text: window.__epheraE2E.checkState || '',
+        by: window.__epheraE2E.checkedBy || [],
+        mismatches: window.__epheraE2E.checkMismatches || 0,
+        notice: window.__epheraE2E.notice || '',
+        checked: document.getElementById('security-checked').hidden ? '' : document.getElementById('security-checked').textContent,
+      }));
+      const showOn = async (page) => {
+        await page.evaluate(() => document.getElementById('check-show').click());
+        const handle = await page.waitForFunction(() => window.__epheraE2E.checkQrPayload || false, null, { timeout: 10_000 });
+        return handle.jsonValue();
+      };
+      try {
+        for (const page of [pair.host, pair.guest]) {
+          await page.waitForFunction(() => !!window.__epheraE2E.securityCode && !document.getElementById('security-scan').hidden, null, { timeout: 10_000 });
+        }
+        const fromHost = await showOn(pair.host);
+        if (!/^ephera-check:[A-Za-z0-9_-]{43}$/.test(fromHost) || await pair.host.evaluate(() => document.getElementById('check-qr').hidden)) {
+          throw new Error(`The check QR code: ${fromHost}`);
+        }
+
+        console.log(`--- E2E (${label}): a QR code that is not a check code, then a code that differs ---`);
+        if (await pair.guest.evaluate(() => window.__epheraE2E.applyCheckRaw('https://example.com/'))) throw new Error('A web address was taken for a check code');
+        let s = await state(pair.guest);
+        if (!s.text.startsWith('That is not an Ephera security code') || s.mismatches !== 0) throw new Error(`Not a check code: ${JSON.stringify(s)}`);
+        const differs = `${fromHost.slice(0, -1)}${fromHost.endsWith('A') ? 'B' : 'A'}`;
+        await pair.guest.evaluate((raw) => window.__epheraE2E.applyCheckRaw(raw), differs);
+        s = await state(pair.guest);
+        if (s.mismatches !== 1 || s.notice !== 'The security codes are different' || s.by[0] !== '' || s.checked) throw new Error(`A different code: ${JSON.stringify(s)}`);
+
+        console.log(`--- E2E (${label}): the same code, scanned each way ---`);
+        await pair.guest.evaluate((raw) => window.__epheraE2E.applyCheckRaw(raw), fromHost);
+        s = await state(pair.guest);
+        if (s.text !== 'Same code on both devices: nobody is in between.' || s.by[0] !== 'scan' || s.checked !== 'Nobody is in between: the codes matched when scanned.') {
+          throw new Error(`The same code: ${JSON.stringify(s)}`);
+        }
+        const fromGuest = await showOn(pair.guest);
+        if (fromGuest !== fromHost) throw new Error(`The two devices show different digests: ${fromHost} and ${fromGuest}`);
+        await pair.host.evaluate((raw) => window.__epheraE2E.applyCheckRaw(raw), fromGuest);
+        s = await state(pair.host);
+        if (s.by[0] !== 'scan' || s.checked !== 'Nobody is in between: the codes matched when scanned.') throw new Error(`The host after scanning: ${JSON.stringify(s)}`);
+      } finally {
+        await closePair(pair);
+      }
+      console.log(`--- E2E (${label}) PASS: a different code is caught, the same one is confirmed both ways ---`);
+    }
+
+    async function runSeenOnceScenario() {
+      const label = 'seen-once';
+      // A photo or a message to see once arrives whatever the other device chose for files,
+      // is shown only when asked, once, and nothing of it stays: no download, no name, no text.
+      const pair = await connectPair({ label, guestCtxOptions: { acceptDownloads: true } });
+      const { host, guest } = pair;
+      const NOTE = 'Burn after reading: 4417 0012 3456 7890';
+      const once = (page) => page.evaluate(() => ({
+        waiting: window.__epheraE2E.seenOnceWaiting || 0,
+        opened: window.__epheraE2E.seenOnceOpened || 0,
+        closed: window.__epheraE2E.seenOnceClosed || 0,
+        downloads: (window.__epheraE2E.downloadsOffered || 0) + (window.__epheraE2E.downloadsHeld || 0),
+        messages: window.__epheraE2E.receivedMessages || [],
+        open: !document.getElementById('seen-once-view').hidden,
+        rows: Array.from(document.querySelectorAll('#transfers .transfer-in')).filter((r) => !r.hidden).map((r) => ({
+          title: r.querySelector('.transfer-title').textContent,
+          outcome: r.querySelector('.transfer-outcome').textContent,
+          actions: Array.from(r.querySelectorAll('.transfer-action')).map((b) => b.textContent),
+        })),
+        text: document.body.innerText,
+      }));
+      const press = (page, labelText) => page.evaluate((l) => {
+        const button = Array.from(document.querySelectorAll('#transfers .transfer-action')).find((b) => b.textContent === l);
+        button.click();
+      }, labelText);
+      try {
+        console.log(`--- E2E (${label}): offered only for photos ---`);
+        await host.setInputFiles('#file-input', [{ name: 'notes.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(2000) }]);
+        await host.waitForFunction(() => document.getElementById('send-selection-summary').textContent.includes('notes.bin'), null, { timeout: 10_000 });
+        if (!(await host.evaluate(() => document.getElementById('seen-once-row').hidden))) throw new Error('Show only was offered for a file that is not a photo');
+
+        console.log(`--- E2E (${label}): a photo, before the other device has chosen anything ---`);
+        await host.setInputFiles('#file-input', [{ name: 'beach.png', mimeType: 'image/png', buffer: PNG_1PX }]);
+        await host.waitForFunction(() => !document.getElementById('seen-once-row').hidden, null, { timeout: 10_000 });
+        await host.check('#seen-once');
+        await host.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await host.click('#send-file');
+        await guest.waitForFunction(() => window.__epheraE2E.seenOnceWaiting === 1, null, { timeout: 15_000 });
+        await waitRowText(host, 'out', 'The other device has it to see once.', 15_000);
+        let s = await once(guest);
+        const row = s.rows.find((r) => r.title === 'A photo to see once');
+        if (!row || row.actions.join() !== 'See' || s.downloads !== 0 || s.text.includes('beach')) throw new Error(`The photo waiting: ${JSON.stringify({ ...s, text: undefined })}`);
+
+        await press(guest, 'See');
+        await guest.waitForFunction(() => {
+          const img = document.getElementById('seen-once-photo');
+          return !document.getElementById('seen-once-view').hidden && img.complete && img.naturalWidth === 1;
+        }, null, { timeout: 10_000 });
+        // Drawn, and the bytes behind it already let go.
+        const stillThere = await guest.evaluate(async () => {
+          try {
+            await fetch(document.getElementById('seen-once-photo').src);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        if (stillThere) throw new Error('The photo could still be fetched while shown');
+        await guest.keyboard.press('Escape');
+        await guest.waitForFunction(() => document.getElementById('seen-once-view').hidden, null, { timeout: 5_000 });
+        s = await once(guest);
+        const seen = s.rows.find((r) => r.title === 'A photo, seen once');
+        if (!seen || seen.outcome !== 'Seen once. Nothing of it was kept.' || seen.actions.length !== 0 || s.opened !== 1 || s.closed !== 1 || s.downloads !== 0
+          || await guest.evaluate(() => document.getElementById('seen-once-photo').hasAttribute('src'))) {
+          throw new Error(`After seeing it: ${JSON.stringify({ ...s, text: undefined })}`);
+        }
+
+        console.log(`--- E2E (${label}): a message to read once ---`);
+        await host.fill('#message-input', NOTE);
+        await host.check('#message-once');
+        await host.waitForFunction(() => !document.getElementById('send-message').disabled, null, { timeout: 10_000 });
+        await host.click('#send-message');
+        await guest.waitForFunction(() => window.__epheraE2E.seenOnceWaiting === 1, null, { timeout: 15_000 });
+        await waitRowText(host, 'out', 'The other device has it to read once.', 15_000);
+        s = await once(guest);
+        if (s.text.includes(NOTE) || s.messages.includes(NOTE) || !s.rows.some((r) => r.title === 'A message to read once' && r.actions.join() === 'Read')) {
+          throw new Error(`The message waiting: ${JSON.stringify({ ...s, text: s.text.includes(NOTE) })}`);
+        }
+        if ((await host.evaluate(() => document.body.innerText)).includes(NOTE)) throw new Error('The sender still shows the message sent to be read once');
+        await press(guest, 'Read');
+        await guest.waitForFunction((t) => !document.getElementById('seen-once-view').hidden && document.getElementById('seen-once-text').textContent === t, NOTE, { timeout: 5_000 });
+        await guest.click('#seen-once-close');
+        await guest.waitForFunction(() => document.getElementById('seen-once-view').hidden, null, { timeout: 5_000 });
+        s = await once(guest);
+        if (s.text.includes(NOTE) || s.closed !== 2 || !s.rows.some((r) => r.title === 'A message, read once')) throw new Error(`After reading it: ${JSON.stringify({ ...s, text: s.text.includes(NOTE) })}`);
+
+        console.log(`--- E2E (${label}): something named a photo that is not one ---`);
+        await host.setInputFiles('#file-input', [{ name: 'fake.png', mimeType: 'image/png', buffer: crypto.randomBytes(3000) }]);
+        await host.waitForFunction(() => !document.getElementById('seen-once-row').hidden, null, { timeout: 10_000 });
+        await host.check('#seen-once');
+        await host.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await host.click('#send-file');
+        await host.waitForFunction(() => document.getElementById('status').textContent.startsWith('fake.png is not a photo Ephera can show once'), null, { timeout: 5_000 });
+        await guest.waitForTimeout(500);
+        if ((await once(guest)).waiting !== 0) throw new Error('Something that is not a photo went to be seen once');
+      } finally {
+        await closePair(pair);
+      }
+      console.log(`--- E2E (${label}) PASS: a photo and a message seen once, nothing of either kept ---`);
+    }
+
+    async function runForgetScenario() {
+      const label = 'forget';
+      // A page nobody uses warns, then leaves the session and clears all it showed. Never
+      // while a file is on its way.
+      const pair = await connectPair({ label, guestExtra: '&autoReady=1&recvDelayMs=60' });
+      const { host, guest } = pair;
+      const idleState = (page) => page.evaluate(() => ({
+        warning: window.__epheraE2E.idleWarning === true,
+        shown: !document.getElementById('idle-warning').hidden,
+        forgotten: window.__epheraE2E.forgotten || 0,
+      }));
+      try {
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await host.fill('#message-input', 'Before the page is left alone');
+        await host.click('#send-message');
+        await host.waitForFunction(() => (window.__epheraE2E.deliveredTextCount || 0) === 1, null, { timeout: 15_000 });
+
+        console.log(`--- E2E (${label}): not while a file is on its way ---`);
+        // One second unused warns and four clear: the file takes longer than that.
+        await host.evaluate(() => { window.__e2eIdle = { idleMs: 1000, warnMs: 3000 }; });
+        await host.setInputFiles('#file-input', [{ name: 'forget-me.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(6 * 1024 * 1024) }]);
+        await host.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        const deliveredBefore = await host.evaluate(() => window.__epheraE2E.deliveredCount || 0);
+        await host.click('#send-file');
+        const started = Date.now();
+        while ((await host.evaluate(() => window.__epheraE2E.deliveredCount || 0)) <= deliveredBefore) {
+          const s = await idleState(host);
+          if (s.warning || s.forgotten) throw new Error(`Warned or cleared while sending: ${JSON.stringify(s)}`);
+          if (Date.now() - started > 60_000) throw new Error('The file did not arrive');
+          await host.waitForTimeout(150);
+        }
+        if (Date.now() - started < 4_500) throw new Error(`The transfer took ${Date.now() - started} ms: too short to show anything`);
+        const before = await host.evaluate(() => document.querySelectorAll('#transfers > *').length);
+        if (before < 2 || (await readTransferLedgerSnapshot(host)).count < 1) throw new Error('Nothing on the page to clear');
+
+        console.log(`--- E2E (${label}): the warning, and Keep it open ---`);
+        await host.waitForFunction(() => window.__epheraE2E.idleWarning === true && !document.getElementById('idle-warning').hidden, null, { timeout: 5_000 });
+        const warning = await host.textContent('#idle-warning-text');
+        if (!/^Nobody has used this page for a while\. To leave nothing behind, Ephera clears it in \d+ seconds?\.$/.test(warning)) throw new Error(`Warning: ${warning}`);
+        await host.click('#idle-keep');
+        let s = await idleState(host);
+        if (s.warning || s.shown || s.forgotten) throw new Error(`After Keep it open: ${JSON.stringify(s)}`);
+
+        console.log(`--- E2E (${label}): left alone, it clears ---`);
+        await host.waitForFunction(() => (window.__epheraE2E.forgotten || 0) === 1, null, { timeout: 10_000 });
+        const after = await host.evaluate(() => ({
+          rows: document.querySelectorAll('#transfers > *').length,
+          notice: window.__epheraE2E.notice,
+          signaling: window.__epheraE2E.signalingConnected,
+          activity: document.getElementById('activity-timeline').textContent,
+        }));
+        const ledger = await readTransferLedgerSnapshot(host);
+        if (after.rows !== 0 || after.notice !== 'Cleared because nobody was using it' || after.signaling !== false
+          || after.activity.includes('forget-me') || ledger.count !== 0) {
+          throw new Error(`After clearing: ${JSON.stringify({ ...after, ledger })}`);
+        }
+        await guest.waitForFunction(() => window.__epheraE2E.transportOpen === false, null, { timeout: 15_000 });
+        // With nothing left, there is nothing to warn about.
+        await host.evaluate(() => { window.__e2eIdle = { idleMs: 200, warnMs: 200 }; });
+        await host.waitForTimeout(2_500);
+        s = await idleState(host);
+        if (s.forgotten !== 1 || s.warning) throw new Error(`A cleared page was warned or cleared again: ${JSON.stringify(s)}`);
+      } finally {
+        await closePair(pair);
+      }
+      console.log(`--- E2E (${label}) PASS: warned, kept on request, then cleared; never during a transfer ---`);
+    }
+
+    async function runDisguisedFilesScenario() {
+      const label = 'disguised';
+      // A program dressed as a document, a photo or anything else is called what it is
+      // before the batch is accepted, and in download mode it waits for Save anyway.
+      const pair = await connectPair({ label, guestExtra: '&askEachBatch=1', guestCtxOptions: { acceptDownloads: true } });
+      const { host, guest } = pair;
+      const TURNED = 'holiday\u202Egnp.exe';
+      try {
+        await guest.evaluate(() => document.getElementById('ready-download').click());
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await selectAndSend(host, [
+          { name: 'invoice.pdf.exe', mimeType: 'application/octet-stream', buffer: windowsProgram() },
+          { name: 'report.pdf', mimeType: 'application/pdf', buffer: windowsProgram(6000) },
+          { name: TURNED, mimeType: 'application/octet-stream', buffer: windowsProgram(5000) },
+          { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Nothing to see here.\n') },
+        ]);
+        // Names are all an offer has: the PDF that is a program shows itself by its first bytes.
+        const rows = await waitOfferRows(guest, 'in', (r) => r.length === 1, 'The offer', 15_000);
+        if (!rows[0].outcome.includes('Careful: 2 of these files are not what their names say.')) throw new Error(`The offer: ${JSON.stringify(rows)}`);
+        await clickOfferAction(guest, 0, 'Accept');
+        await guest.waitForFunction(() => (window.__epheraE2E.disguised || []).length === 3 && (window.__epheraE2E.downloadsOffered || 0) === 1, null, { timeout: 20_000 });
+        const s = await guest.evaluate(() => ({
+          held: window.__epheraE2E.downloadsHeld || 0,
+          offered: window.__epheraE2E.downloadsOffered || 0,
+          disguised: window.__epheraE2E.disguised,
+          rows: Array.from(document.querySelectorAll('#transfers .transfer-in')).filter((r) => !r.hidden && !r.querySelector('.offer')).map((r) => ({
+            title: r.querySelector('.transfer-title').textContent,
+            outcome: r.querySelector('.transfer-outcome').textContent,
+            actions: Array.from(r.querySelectorAll('.transfer-action')).map((b) => b.textContent),
+          })),
+        }));
+        const rowOf = (title) => s.rows.find((r) => r.title === title) || {};
+        const HELD = ' It has not been downloaded: press Save anyway to keep it, only if you trust the person who sent it.';
+        const want = [
+          ['invoice.pdf.exe', `Careful: It looks like a PDF but is a Windows program.${HELD}`],
+          ['report.pdf', `Careful: It looks like a PDF but is a Windows program.${HELD}`],
+          ['holidaygnp.exe', `Careful: Its name was made to read differently: it is really “holidaygnp.exe”, a Windows program.${HELD}`],
+        ];
+        for (const [title, outcome] of want) {
+          const row = rowOf(title);
+          if (row.outcome !== outcome || !(row.actions || []).includes('Save anyway')) throw new Error(`${title}: ${JSON.stringify(row)}`);
+        }
+        if (s.held !== 3 || s.offered !== 1 || (rowOf('notes.txt').outcome || '').startsWith('Careful')) throw new Error(`Downloads: ${JSON.stringify(s)}`);
+        const [download] = await Promise.all([
+          guest.waitForEvent('download', { timeout: 10_000 }),
+          guest.evaluate(() => {
+            const row = Array.from(document.querySelectorAll('#transfers .transfer-in')).find((r) => r.querySelector('.transfer-title').textContent === 'report.pdf');
+            Array.from(row.querySelectorAll('.transfer-action')).find((b) => b.textContent === 'Save anyway').click();
+          }),
+        ]);
+        if (download.suggestedFilename() !== 'report.pdf') throw new Error(`Saved anyway as ${download.suggestedFilename()}`);
+      } finally {
+        await closePair(pair);
+      }
+      console.log(`--- E2E (${label}) PASS: disguised names told before accepting, all three disguised files held until Save anyway ---`);
+    }
+
     async function runConnectDeadlineScenario() {
       const label = 'connect-deadline';
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
@@ -7377,6 +7752,11 @@ async function run() {
       await runCleanEveryFileScenario();
       await runHideAddressWithoutRelayScenario();
       await runAlertsScenario();
+      await runInviteLinkCheckScenario();
+      await runScanCheckScenario();
+      await runSeenOnceScenario();
+      await runForgetScenario();
+      await runDisguisedFilesScenario();
       return;
     }
 
@@ -7525,6 +7905,11 @@ async function run() {
       await runQuantumSafeScenario();
       await runCleanEveryFileScenario();
       await runAlertsScenario();
+      await runInviteLinkCheckScenario();
+      await runScanCheckScenario();
+      await runSeenOnceScenario();
+      await runForgetScenario();
+      await runDisguisedFilesScenario();
 
       if (PERF) {
         await runScenario({
@@ -7745,6 +8130,11 @@ async function run() {
     await runCleanEveryFileScenario();
     await runHideAddressWithoutRelayScenario();
     await runAlertsScenario();
+    await runInviteLinkCheckScenario();
+    await runScanCheckScenario();
+    await runSeenOnceScenario();
+    await runForgetScenario();
+    await runDisguisedFilesScenario();
 
     await runScenario({
       label: 'gc-sessions',

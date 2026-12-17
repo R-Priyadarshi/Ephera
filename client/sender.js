@@ -163,8 +163,10 @@ function sanitizeMeta(value) {
   }
 
   // Stage 32: a text to show, not a file to save. Stage 33: an offer of a batch of files,
-  // to be accepted or declined (client/offer.js).
-  if (value.kind === 'text' || value.kind === 'offer') out.kind = value.kind;
+  // to be accepted or declined (client/offer.js). Stage 38: a photo to see once, and a text
+  // to read once; neither is kept on the other device.
+  if (value.kind === 'text' || value.kind === 'offer' || value.kind === 'view') out.kind = value.kind;
+  if (value.kind === 'text' && value.once === true) out.once = true;
   // Stage 33: the accepted offer a file is sent under, or the offer itself.
   if (typeof value.offer === 'string' && /^[0-9a-f]{32}$/.test(value.offer)) out.offer = value.offer;
 
@@ -301,6 +303,7 @@ class EpheraSender {
         ...(m.fid ? { fid: m.fid } : null),
         ...(Number.isSafeInteger(m.off) ? { off: m.off, total: m.total } : null),
         ...(m.kind ? { kind: m.kind } : null),
+        ...(m.once ? { once: true } : null),
         ...(m.offer ? { offer: m.offer } : null),
       };
       // The run totals are the first thing to go when the metadata would not fit: the

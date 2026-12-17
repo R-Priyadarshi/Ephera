@@ -162,6 +162,18 @@
           <button class="btn btn-quiet" id="notice-dismiss" type="button">Dismiss</button>
         </div>
 
+        <div class="idle-warning" id="idle-warning" role="alert" hidden>
+          <p id="idle-warning-text"></p>
+          <button class="btn btn-primary" id="idle-keep" type="button">Keep it open</button>
+        </div>
+
+        <div class="seen-once" id="seen-once-view" role="dialog" aria-modal="true" aria-label="Seen once" hidden>
+          <img class="seen-once-photo" id="seen-once-photo" alt="The photo, shown once" draggable="false" hidden>
+          <p class="seen-once-text" id="seen-once-text" hidden></p>
+          <p class="seen-once-note">Shown once and never saved. It is gone when you close it.</p>
+          <button class="btn btn-primary" id="seen-once-close" type="button">Close</button>
+        </div>
+
         <section class="guide" id="guide" aria-label="What to do next">
           <ol class="stepper" id="stepper" aria-label="Progress">
             <li class="step" id="step-room"><span class="step-index" aria-hidden="true">1</span><span class="step-name">Room</span></li>
@@ -376,6 +388,17 @@
           </div>
           <p class="security-code" id="security-code" hidden>Security code <strong class="security-code-value" id="security-code-value"></strong>. The same code on the other screen means nobody is in between.</p>
           <p class="security-pq" id="security-pq" hidden>Quantum-safe: the keys were also agreed with ML-KEM-768, so not even a future quantum computer could open a recording of these files.</p>
+          <p class="security-checked" id="security-checked" hidden></p>
+          <div class="security-scan" id="security-scan" hidden>
+            <p class="fine">Or let the cameras check, which is stronger still: one device shows a QR code, the other scans it.</p>
+            <div class="actions">
+              <button class="btn" id="check-show" type="button">Show as QR code</button>
+              <button class="btn" id="check-scan" type="button">Scan theirs</button>
+            </div>
+            <canvas class="invite-qr-canvas" id="check-qr" hidden></canvas>
+            <video class="qr-camera-preview" id="check-camera" hidden playsinline muted></video>
+            <p class="hint" id="check-state" aria-live="polite"></p>
+          </div>
           <div class="security-body" id="security-body">
             <p class="card-copy" id="security-copy">Files are encrypted on this device with this passphrase before they leave it. Both devices need the same one.</p>
             <label class="field-label" for="passphrase">Passphrase</label>
@@ -477,12 +500,20 @@
                 <input type="checkbox" id="strip-details" checked>
                 <span>Remove other hidden details: device, names, times, edit history</span>
               </label>
+              <label class="check" id="seen-once-row" hidden>
+                <input type="checkbox" id="seen-once">
+                <span>Show only: they can see each photo once, and get no copy</span>
+              </label>
               <p class="hint" id="send-selection-summary">No files chosen yet.</p>
               <button class="btn btn-primary btn-lg btn-block" id="send-file" type="button" disabled>Send</button>
               <p class="hint" id="send-gate-reason"></p>
               <div class="message-composer">
                 <label class="field-label" for="message-input">Or send a message</label>
                 <textarea id="message-input" rows="2" maxlength="20000" placeholder="Text or a link. A pasted screenshot is sent as a file." spellcheck="true" autocomplete="off"></textarea>
+                <label class="check">
+                  <input type="checkbox" id="message-once">
+                  <span>Read once: gone from their screen when they close it</span>
+                </label>
                 <div class="message-actions">
                   <p class="hint" id="message-hint"></p>
                   <button class="btn" id="send-message" type="button" disabled>Send message</button>

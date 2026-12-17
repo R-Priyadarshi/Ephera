@@ -1,4 +1,4 @@
-import { parseInvitePackageText } from '../invite-package.js';
+import { parseInvitePackageText, sanitizeLinkKey } from '../invite-package.js';
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -51,6 +51,20 @@ export async function runInvitePackageParsingTest() {
     assert(out.roomJoinKey === key, 'FAIL: link roomJoinKey mismatch');
     assert(out.passphraseSeen === true, 'FAIL: link passphraseSeen should be true');
     assert(out.passphrase === 'pp-123', 'FAIL: link passphrase mismatch');
+  }
+
+  {
+    // Stage 38: an invite link's own secret is read from the part after #, never sent to
+    // a server, and only in its one shape.
+    const key = 'fedcba9876543210fedcba9876543210';
+    const secret = 'AbCdEfGhIjKlMnOpQrSt-_';
+    const out = parseInvitePackageText(`https://host.test/index.html?roomId=room-link#roomJoinKey=${key}&linkKey=${secret}`);
+    assert(out.ok === true && out.linkKey === secret, 'FAIL: the link secret should be read from the fragment');
+    const query = parseInvitePackageText(`https://host.test/index.html?roomId=room-link&linkKey=${secret}#roomJoinKey=${key}`);
+    assert(query.ok === true && !query.linkKey, 'FAIL: a link secret in the query must be ignored');
+    const bad = parseInvitePackageText(`https://host.test/index.html?roomId=room-link#roomJoinKey=${key}&linkKey=short`);
+    assert(bad.ok === true && !bad.linkKey, 'FAIL: a malformed link secret must be ignored');
+    assert(sanitizeLinkKey(secret) === secret && sanitizeLinkKey(`${secret}x`) === '' && sanitizeLinkKey('a+b/cdefghijklmnopqrst') === '', 'FAIL: sanitizeLinkKey shape');
   }
 
   {

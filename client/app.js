@@ -56,6 +56,8 @@ import {
   FEATURE_CODE,
   FEATURE_PQ,
   FEATURE_FINGERPRINT,
+  FEATURE_LINK_KEY,
+  FEATURE_VIEW,
 } from './capabilities.js';
 import { makePqOffer, answerPqOffer, finishPqOffer, PQ_OFFER_BYTES, PQ_ANSWER_BYTES } from './pq-link.js';
 import { digestBlob } from './sha256.js';
@@ -85,7 +87,8 @@ import {
 import { findSelectedCandidatePair, readConnectionRoute } from './route.js';
 import { cleanFiles } from './hidden-details.js';
 import { ArrivalAlerts } from './alerts.js';
-import { sanitizeRoomJoinKey, parseInvitePackageText } from './invite-package.js';
+import { sanitizeRoomJoinKey, sanitizeLinkKey, parseInvitePackageText } from './invite-package.js';
+import { checkReceivedFile, photoType, HEAD_BYTES } from './file-check.js';
 import { buildInviteQrPayload } from './invite-qr.js';
 import { CpaceRun, POINT_BYTES } from './cpace.js';
 import { makeJoinCode, formatJoinCode, readJoinCode, joinCodeRun, joinCodesSupported } from './join-code.js';
@@ -184,16 +187,17 @@ if (PARAMS.has('protoRequired')) localCapabilityOverrides.requiredFeatures = par
 const BASE_CAPABILITIES = buildLocalCapabilities(localCapabilityOverrides);
 let localCapabilitiesUsed = null;
 
-// Stage 37: quantum-safe keys need X25519 in WebCrypto, as join codes do. Decided once, when
-// there is first another device to tell, long after the browser has answered: a browser
-// without it does not offer them, so the two devices never disagree about using them.
+// Stage 37: quantum-safe keys need X25519 in WebCrypto, as join codes do, and so do the
+// invite link checks of Stage 38. Decided once, when there is first another device to
+// tell, long after the browser has answered: a browser without it does not offer them, so
+// the two devices never disagree about using them.
 function localCapabilities() {
   if (!localCapabilitiesUsed) {
     localCapabilitiesUsed = joinCodesUsable === true
       ? BASE_CAPABILITIES
       : buildLocalCapabilities({
         ...localCapabilityOverrides,
-        features: BASE_CAPABILITIES.features.filter((f) => f !== FEATURE_PQ),
+        features: BASE_CAPABILITIES.features.filter((f) => f !== FEATURE_PQ && f !== FEATURE_LINK_KEY),
       });
   }
   return localCapabilitiesUsed;
@@ -325,25 +329,29 @@ function stripRoomJoinKeyFromUrl() {
   // If a share link contained room auth key material, remove it from the
   // address bar and in-memory params to reduce accidental persistence.
   try {
-    if (
-      !PARAMS.has('roomJoinKey')
-      && !PARAMS.has('joinKey')
-      && !HASH_PARAMS.has('roomJoinKey')
-      && !HASH_PARAMS.has('joinKey')
-    ) return;
+    const names = ['roomJoinKey', 'joinKey', 'linkKey'];
+    if (!names.some((name) => PARAMS.has(name) || HASH_PARAMS.has(name))) return;
     const url = new URL(location.href);
-    url.searchParams.delete('roomJoinKey');
-    url.searchParams.delete('joinKey');
     const hash = new URLSearchParams(String(url.hash || '').replace(/^#/, ''));
-    hash.delete('roomJoinKey');
-    hash.delete('joinKey');
+    for (const name of names) {
+      url.searchParams.delete(name);
+      hash.delete(name);
+      PARAMS.delete(name);
+      HASH_PARAMS.delete(name);
+    }
     url.hash = hash.toString() ? `#${hash.toString()}` : '';
-    PARAMS.delete('roomJoinKey');
-    PARAMS.delete('joinKey');
-    HASH_PARAMS.delete('roomJoinKey');
-    HASH_PARAMS.delete('joinKey');
     history.replaceState(null, '', url.toString());
   } catch {}
+}
+
+// Stage 38: an invite link's own secret, read from the fragment only. A test page that makes
+// the room (role=create) makes its links with the one it was given; any other page checks
+// its connection with it.
+function readInviteLinkKey() {
+  const key = sanitizeLinkKey(HASH_PARAMS.get('linkKey') || '');
+  if (!key) return;
+  if (IS_E2E && E2E_ROLE === 'create') hostLinkKey = key;
+  else inviteLinkKey = key;
 }
 
 function getSecretParam(...names) {
@@ -693,6 +701,23 @@ const securityCopyEl = document.getElementById('security-copy');
 const securityCodeEl = document.getElementById('security-code');
 const securityPqEl = document.getElementById('security-pq');
 const securityCodeValueEl = document.getElementById('security-code-value');
+const securityCheckedEl = document.getElementById('security-checked');
+const securityScanEl = document.getElementById('security-scan');
+const checkShowBtn = document.getElementById('check-show');
+const checkScanBtn = document.getElementById('check-scan');
+const checkQrEl = document.getElementById('check-qr');
+const checkCameraEl = document.getElementById('check-camera');
+const checkStateEl = document.getElementById('check-state');
+const seenOnceRowEl = document.getElementById('seen-once-row');
+const seenOnceInput = document.getElementById('seen-once');
+const messageOnceInput = document.getElementById('message-once');
+const seenOnceEl = document.getElementById('seen-once-view');
+const seenOncePhotoEl = document.getElementById('seen-once-photo');
+const seenOnceTextEl = document.getElementById('seen-once-text');
+const seenOnceCloseBtn = document.getElementById('seen-once-close');
+const idleWarningEl = document.getElementById('idle-warning');
+const idleWarningTextEl = document.getElementById('idle-warning-text');
+const idleKeepBtn = document.getElementById('idle-keep');
 const joinCodeBoxEl = document.getElementById('join-code-box');
 const joinCodeValueEl = document.getElementById('join-code-value');
 const newJoinCodeBtn = document.getElementById('new-join-code');
@@ -787,6 +812,12 @@ const heldDownloads = new Set(); // { release(), url }
 let hostJoinCode = null;
 // The code typed on this device, until it is checked.
 let typedJoinCode = null;
+// Stage 38: the secret an invite link carries in its fragment, which never reaches the
+// server. On the device that made the room, the one its links carry; on a device that came
+// by a link, the one that link carried. The connection is checked with it, the way a join
+// code checks it, before anything else goes over it.
+let hostLinkKey = null;
+let inviteLinkKey = null;
 // Whether this browser can check codes at all (X25519 in WebCrypto); null until known.
 let joinCodesUsable = null;
 let sessionFinishedTransfers = 0;
@@ -1745,6 +1776,17 @@ function sanitizePeerId(value) {
   return s;
 }
 
+// Stage 38: what an invite link checks the connection with: 16 random bytes, base64url.
+function base64Url(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function generateLinkKey() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return base64Url(bytes);
+}
+
 function generateRoomJoinKey() {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);
@@ -1831,6 +1873,9 @@ function buildJoinLink({ includePassphrase = false, includeIce = false } = {}) {
   // Everything below goes into the fragment, which is never sent to a server.
   const secret = new URLSearchParams();
   secret.set('roomJoinKey', roomJoinKey);
+  // Stage 38: the secret the two devices check their connection with. Only where this
+  // browser can do the check.
+  if (hostLinkKey && joinCodesUsable === true) secret.set('linkKey', hostLinkKey);
 
   if (includeIce) {
     if (iceServersOverride) {
@@ -1937,6 +1982,7 @@ function applyInvitePackage(rawText, { join = false } = {}) {
   if (roomIdInput) roomIdInput.value = parsed.roomId;
   if (roomJoinKeyInput) roomJoinKeyInput.value = parsed.roomJoinKey;
   activeRoomJoinKey = parsed.roomJoinKey || null;
+  inviteLinkKey = parsed.linkKey || null;
 
   if (passphraseInput && parsed.passphraseSeen) {
     passphraseInput.value = parsed.passphrase;
@@ -2327,6 +2373,149 @@ const JOIN_SCAN = {
 };
 // The target of the camera while it is on.
 let qrScan = JOIN_SCAN;
+
+/* ---------- Checking a connection by scanning (Stage 38) ----------
+ *
+ * Each device works its security code out from the two certificates of its own connection,
+ * so a device in the middle, which has a connection to each, makes the two screens show
+ * different codes. Instead of reading them, one device shows its codes as a QR code and the
+ * other scans it. Nothing in it is secret: the code only has to be the same on both sides.
+ */
+const CHECK_QR_PREFIX = 'ephera-check:';
+
+const CHECKED_TEXT = Object.freeze({
+  code: 'Nobody is in between: checked with the join code.',
+  link: 'Nobody is in between: checked with the invite link.',
+  scan: 'Nobody is in between: the codes matched when scanned.',
+});
+
+const CHECK_SCAN = {
+  video: checkCameraEl,
+  apply: applyCheckScan,
+  say: setCheckState,
+  unavailable: QR_READER_UNAVAILABLE_TEXT,
+  report() {},
+  camera(on) {
+    if (checkScanBtn) checkScanBtn.textContent = on ? 'Stop scanning' : 'Scan theirs';
+  },
+};
+
+// What the QR code carries: the whole digest behind each open connection's code.
+function securityDigestsShown() {
+  return links.filter((l) => l.transportOpen && l.securityDigest).map((l) => l.securityDigest);
+}
+
+function setCheckState(text, ok = null) {
+  if (!checkStateEl) return;
+  checkStateEl.textContent = text || '';
+  checkStateEl.classList.toggle('is-ok', ok === true);
+  checkStateEl.classList.toggle('is-warn', ok === false);
+  if (E2E_STATE) E2E_STATE.checkState = text || '';
+}
+
+function hideCheckQr() {
+  if (checkQrEl) checkQrEl.hidden = true;
+  if (checkShowBtn) checkShowBtn.textContent = 'Show as QR code';
+}
+
+function paintCheckQr() {
+  const digests = securityDigestsShown();
+  if (!checkQrEl || digests.length === 0 || typeof window.qrcode !== 'function') return;
+  const payload = `${CHECK_QR_PREFIX}${digests.join(',')}`;
+  if (checkQrEl.hidden || checkQrEl.dataset.payload !== payload) {
+    try {
+      drawQr(checkQrEl, payload);
+    } catch {
+      setCheckState('The QR code could not be drawn.', false);
+      return;
+    }
+    checkQrEl.dataset.payload = payload;
+  }
+  checkQrEl.hidden = false;
+  if (checkShowBtn) checkShowBtn.textContent = 'Hide QR code';
+  setCheckState('On the other device, press Scan theirs and point its camera here.', null);
+  if (E2E_STATE) E2E_STATE.checkQrPayload = payload;
+}
+
+async function showCheckQr() {
+  if (qrScan === CHECK_SCAN && qrCameraStream) stopQrCamera({ silent: true });
+  if (typeof window.qrcode !== 'function' && !(await ensureQrGenerator())) {
+    setCheckState('Could not load the QR code generator. Check the connection and try again.', false);
+    return;
+  }
+  paintCheckQr();
+}
+
+// What the camera read on the other device's screen. True once there is an answer.
+function applyCheckScan(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text.toLowerCase().startsWith(CHECK_QR_PREFIX)) {
+    setCheckState('That is not an Ephera security code. Scan the one the other device shows under Show as QR code.', false);
+    return false;
+  }
+  const theirs = text.slice(CHECK_QR_PREFIX.length).split(',');
+  const matched = links.filter((l) => l.transportOpen && l.securityDigest && theirs.includes(l.securityDigest));
+  if (matched.length === 0) {
+    setCheckState('The codes are different: someone may be in between. Disconnect, and connect again.', false);
+    showNotice({
+      tone: 'error',
+      title: 'The security codes are different',
+      text: 'The other device shows a code that does not match this one, so someone may be in between. Send nothing: disconnect, and connect again.',
+    });
+    if (E2E_STATE) E2E_STATE.checkMismatches = (E2E_STATE.checkMismatches || 0) + 1;
+    return true;
+  }
+  for (const l of matched) l.markScanned();
+  setCheckState(multiDevice() && links.length > 1
+    ? `Same code as ${matched.map((l) => deviceLabel(l, 'that device')).join(', ')}: nobody is in between.`
+    : 'Same code on both devices: nobody is in between.', true);
+  addActivity('conn', 'The security codes matched when scanned');
+  renderDevices();
+  return true;
+}
+
+// The line saying how the connection was checked, and the QR code while it is up.
+function renderSecurityCheck() {
+  const codes = securityDigestsShown();
+  if (securityScanEl) securityScanEl.hidden = codes.length === 0;
+  const many = multiDevice() && links.length > 1;
+  const by = !many && link.transportOpen ? link.checkedBy : '';
+  if (securityCheckedEl) {
+    securityCheckedEl.textContent = by ? CHECKED_TEXT[by] : '';
+    securityCheckedEl.hidden = !by;
+  }
+  if (codes.length === 0) {
+    hideCheckQr();
+    if (qrScan === CHECK_SCAN && qrCameraStream) stopQrCamera({ silent: true });
+    setCheckState('');
+  } else if (checkQrEl && !checkQrEl.hidden) {
+    // A device that came or went changes what the code has to say.
+    paintCheckQr();
+  }
+  if (E2E_STATE) E2E_STATE.checkedBy = links.map((l) => l.checkedBy || '');
+}
+
+if (checkShowBtn) {
+  checkShowBtn.onclick = () => {
+    if (checkQrEl && !checkQrEl.hidden) {
+      hideCheckQr();
+      setCheckState('');
+      return;
+    }
+    showCheckQr();
+  };
+}
+if (checkScanBtn) {
+  checkScanBtn.onclick = () => {
+    if (qrScan === CHECK_SCAN && qrCameraStream) {
+      stopQrCamera({ silent: true });
+      setCheckState('');
+      return;
+    }
+    hideCheckQr();
+    startQrCameraScan(CHECK_SCAN);
+  };
+}
 
 async function scanQrFromImageFile(file, target = JOIN_SCAN) {
   if (!file) {
@@ -3334,10 +3523,12 @@ function readCertificateFingerprint(description) {
   return match ? `${match[1].toLowerCase()} ${match[2].toUpperCase()}` : '';
 }
 
+// `code` is what people compare by eye. `digest` is all 256 bits, for the QR code that a
+// camera compares (Stage 38): no certificate search gets anywhere near that.
 async function deriveSecurityCode(pc) {
   const local = readCertificateFingerprint(pc && pc.localDescription);
   const remote = readCertificateFingerprint(pc && pc.remoteDescription);
-  if (!local || !remote) return '';
+  if (!local || !remote) return { code: '', digest: '' };
   // Sorted, so that both devices hash the same text.
   const material = _enc.encode(`ephera-security-code-v1\n${[local, remote].sort().join('\n')}`);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', material));
@@ -3353,7 +3544,7 @@ async function deriveSecurityCode(pc) {
     }
     bits &= (1 << held) - 1;
   }
-  return `${code.slice(0, 4)} ${code.slice(4)}`;
+  return { code: `${code.slice(0, 4)} ${code.slice(4)}`, digest: base64Url(digest) };
 }
 
 function renderSecurityCode(code) {
@@ -3361,6 +3552,7 @@ function renderSecurityCode(code) {
   if (securityCodeEl) securityCodeEl.hidden = !code || (multiDevice() && links.length > 1);
   if (securityCodeValueEl) securityCodeValueEl.textContent = code;
   if (E2E_STATE) E2E_STATE.securityCode = code;
+  renderSecurityCheck();
 }
 
 function getGuide(g, security) {
@@ -3784,7 +3976,8 @@ function updateSendButton() {
       renderSecurityCode(link.securityCode);
     }
   }
-  const gate = getPageSendGate();
+  renderSeenOnceChoice();
+  const gate = seenOnceWanted() ? getPageSendGate({ text: true, view: true, photos: true }) : getPageSendGate();
   sendFileBtn.disabled = !gate.enabled;
   setSendGateReason(gate);
   renderMessageComposer();
@@ -4294,7 +4487,8 @@ function triggerBrowserDownload(url, fileName) {
  * Hand a finished in-memory file to the browser as a download, and keep it
  * available on the row until the person removes it or the session ends.
  */
-function offerHeldDownload(row, held, fileName) {
+// `hold`: a file that is not what its name says waits for "Save anyway" (Stage 38).
+function offerHeldDownload(row, held, fileName, { hold = false } = {}) {
   let url = null;
   try {
     url = URL.createObjectURL(held.blob);
@@ -4318,7 +4512,7 @@ function offerHeldDownload(row, held, fileName) {
 
   row.setActions([
     {
-      label: 'Save again',
+      label: hold ? 'Save anyway' : 'Save again',
       onClick: () => {
         if (!entry.released) triggerBrowserDownload(url, fileName);
       },
@@ -4335,6 +4529,10 @@ function offerHeldDownload(row, held, fileName) {
     },
   ]);
 
+  if (hold) {
+    if (E2E_STATE) E2E_STATE.downloadsHeld = (E2E_STATE.downloadsHeld || 0) + 1;
+    return entry;
+  }
   triggerBrowserDownload(url, fileName);
   if (E2E_STATE) E2E_STATE.downloadsOffered = (E2E_STATE.downloadsOffered || 0) + 1;
   return entry;
@@ -4420,6 +4618,8 @@ function sanitizeFileName(value) {
   // anywhere afterwards.
   s = s.replace(/[\\/]/g, '_');
   s = s.replace(/[\u0000-\u001f\u007f]/g, '_');
+  // Stage 38: nor the characters that turn text around, which make a name read as another.
+  s = s.replace(/[\u202A-\u202E\u2066-\u2069]/g, '');
   s = s.replace(/[<>:"|?*]/g, '_');
   s = s.replace(/[. ]+$/g, '');
 
@@ -5044,6 +5244,13 @@ function createPeerLink() {
   let peerHandshakeSeen = false;
   // This connection's check of the code.
   let codeExchange = null;
+  // Stage 38: on the device that made the room, whether this connection's device has shown
+  // it holds the room's invite link (by starting the check); whether that check passed on
+  // this connection; and how the connection was last shown to have no one in between:
+  // 'code', 'link' or 'scan' (client/app.js, "Checking a connection by scanning").
+  let linkKeyStarted = false;
+  let linkKeyChecked = false;
+  let checkedBy = '';
 
   // Guidance timers: purely presentational, RAM only, cleared on cleanup.
   let connectSlow = false;
@@ -5139,6 +5346,7 @@ function createPeerLink() {
   let deviceName = '';
   let joinCode = null;
   let securityCode = '';
+  let securityDigest = '';
   // Transfers running on this connection (liveTransferCount counts the page's).
   let ownLiveTransfers = 0;
 
@@ -5170,6 +5378,24 @@ function createPeerLink() {
     return isInitiator ? joinCode : typedJoinCode;
   }
 
+  // Stage 38: the invite link's secret this connection is still to be checked with. A device
+  // that came by a link holds the one it carried; the device that made the room holds its
+  // own once the other has started the check. Without X25519 neither can check, and a page
+  // that cannot puts no secret in its links.
+  function heldLinkKey() {
+    if (linkKeyChecked || joinCodesUsable !== true) return null;
+    if (!isInitiator) return inviteLinkKey;
+    return linkKeyStarted ? hostLinkKey : null;
+  }
+
+  // What this connection is still to be checked with, a join code first: { kind, secret }.
+  function heldSecret() {
+    const code = heldJoinCode();
+    if (code) return { kind: 'code', secret: code };
+    const key = heldLinkKey();
+    return key ? { kind: 'link', secret: key } : null;
+  }
+
   function evaluateCapabilitiesCompatibilityState() {
     const result = evaluateCapabilityCompatibility(localCapabilities(), peerCapabilities);
     capabilitiesCompatible = !!result.ok;
@@ -5188,7 +5414,9 @@ function createPeerLink() {
 
   // `ignoreFiles`: is the link ready for transfers at all, whether or not files are chosen
   // (used to continue interrupted transfers).
-  function getSendGateState({ ignoreFiles = false, text = false } = {}) {
+  // `view`: something to be seen once (Stage 38), which the other device has to know how to
+  // show. `photos`: the chosen photos are that something, so they are cleaned first, as files are.
+  function getSendGateState({ ignoreFiles = false, text = false, view = false, photos = false } = {}) {
     const localMode = getLocalCryptoMode();
     const modeOk = peerCryptoMode === localMode;
     const passOk = !linkKeying() || passphraseVerified;
@@ -5206,8 +5434,16 @@ function createPeerLink() {
     if (!capabilitiesCompatible) {
       return { enabled: false, reason: compatibilityReason || 'Protocol incompatible with peer', localMode, modeOk, passOk, fileCount };
     }
-    if (heldJoinCode()) {
+    const held = heldSecret();
+    if (held && held.kind === 'code') {
       return { enabled: false, reason: 'Checking the join code', localMode, modeOk, passOk, fileCount };
+    }
+    if (held) {
+      // A device holding a link's secret goes on only with a device that can check it.
+      const reason = peerSupportsFeature(peerCapabilities, FEATURE_LINK_KEY) || codeExchange
+        ? 'Checking the invite link'
+        : 'The other device cannot check this invite link: make a new invite there and open it again';
+      return { enabled: false, reason, localMode, modeOk, passOk, fileCount };
     }
     if (localMode === 'none' && peerUsesPassphrase()) {
       return { enabled: false, reason: 'Enter the passphrase used by the other device', localMode, modeOk, passOk, fileCount };
@@ -5228,6 +5464,12 @@ function createPeerLink() {
     if (text) {
       if (!peerSupportsText()) {
         return { enabled: false, reason: 'The other device runs an older Ephera: reload it there to send messages', localMode, modeOk, passOk, fileCount };
+      }
+      if (view && !peerSupportsFeature(peerCapabilities, FEATURE_VIEW)) {
+        return { enabled: false, reason: 'The other device runs an older Ephera: reload it there to send things to see once', localMode, modeOk, passOk, fileCount };
+      }
+      if (photos && detailsPending()) {
+        return { enabled: false, idle: true, reason: 'Checking the files for hidden details', localMode, modeOk, passOk, fileCount };
       }
       return { enabled: true, reason: 'Ready to send', localMode, modeOk, passOk, fileCount };
     }
@@ -5291,12 +5533,13 @@ function createPeerLink() {
       return;
     }
     deriveSecurityCode(t.pc)
-      .then((code) => { if (epoch === securityCodeEpoch) setSecurityCode(code); })
+      .then(({ code, digest }) => { if (epoch === securityCodeEpoch) setSecurityCode(code, digest); })
       .catch(() => {});
   }
 
-  function setSecurityCode(code) {
+  function setSecurityCode(code, digest = '') {
     securityCode = code;
+    securityDigest = digest;
     if (link === api) renderSecurityCode(code);
     renderDevices();
   }
@@ -5337,8 +5580,12 @@ function createPeerLink() {
    * Where the session stands on the passphrase, from this device's point of view.
    */
   function getSecurityState() {
-    // Stage 33: the code a device came in with is checked before anything else.
-    if (transportOpen && heldJoinCode()) return { key: 'code', label: 'Checking the join code…', tone: 'wait' };
+    // Stage 33: the code a device came in with is checked before anything else, and since
+    // Stage 38 the invite link it came by.
+    const held = transportOpen ? heldSecret() : null;
+    if (held) {
+      return { key: 'code', label: held.kind === 'code' ? 'Checking the join code…' : 'Checking the invite link…', tone: 'wait' };
+    }
 
     const localMode = getLocalCryptoMode();
 
@@ -5376,6 +5623,9 @@ function createPeerLink() {
     peerLinkNonce = null;
     linkSecretCache = null;
     codeExchange = null;
+    linkKeyStarted = false;
+    linkKeyChecked = false;
+    checkedBy = '';
     pq = null;
     earlyPqFrame = null;
     fingerprintKeys = null;
@@ -5632,19 +5882,31 @@ function createPeerLink() {
   }
 
   // Each device starts once the connection is up and both greetings are in, or as soon as
-  // the other one's share arrives.
+  // the other one's share arrives. On the device that made the room, a share from a device
+  // that came without a code is that device showing it holds the room's invite link.
   function startCodeExchange(peerStarted = false) {
     if (codeExchange || !transport || !transportOpen || !localLinkNonce || !peerLinkNonce) return;
-    const code = heldJoinCode();
-    if (!code || !(peerStarted || peerSupportsFeature(peerCapabilities, FEATURE_CODE))) return;
+    if (peerStarted && isInitiator && !heldJoinCode() && hostLinkKey) linkKeyStarted = true;
+    const held = heldSecret();
+    const feature = held && held.kind === 'link' ? FEATURE_LINK_KEY : FEATURE_CODE;
+    if (!held || !(peerStarted || peerSupportsFeature(peerCapabilities, feature))) return;
     const { pc } = transport;
     const localCert = readCertificateFingerprint(pc && pc.localDescription);
     const peerCert = readCertificateFingerprint(pc && pc.remoteDescription);
     if (!localCert || !peerCert) return;
 
+    const byLink = held.kind === 'link';
     const exchange = {
-      host: !typedJoinCode,
-      run: CpaceRun.start(joinCodeRun({ code, localNonce: localLinkNonce, peerNonce: peerLinkNonce, localCert, peerCert })),
+      kind: held.kind,
+      host: byLink ? isInitiator : !typedJoinCode,
+      run: CpaceRun.start(joinCodeRun({
+        code: held.secret,
+        localNonce: localLinkNonce,
+        peerNonce: peerLinkNonce,
+        localCert,
+        peerCert,
+        link: byLink,
+      })),
       key: null,
       sealed: null,
       opened: false,
@@ -5696,8 +5958,9 @@ function createPeerLink() {
 
   async function sendCodeSeal(exchange) {
     if (codeExchange !== exchange || !transport || !transportOpen) return;
-    // The host hands its passphrase over; the guest's seal only shows it holds the key.
-    const body = exchange.host ? { v: 1, passphrase: getLocalPassphrase() || '' } : { v: 1 };
+    // The host hands its passphrase over with a code; the guest's seal only shows it holds
+    // the key. An invite link carries the passphrase itself, when its maker put it in.
+    const body = exchange.host && exchange.kind === 'code' ? { v: 1, passphrase: getLocalPassphrase() || '' } : { v: 1 };
     const transferId = makeHandshakeTransferId();
     const flags = META_FLAG_CODE | META_FLAG_ENCRYPTED;
     try {
@@ -5711,6 +5974,19 @@ function createPeerLink() {
   }
 
   function joinCodeMatched(exchange, body) {
+    checkedBy = exchange.kind;
+    if (exchange.kind === 'link') {
+      linkKeyChecked = true;
+      addActivity('conn', 'The invite link matched on both devices');
+      if (E2E_STATE) E2E_STATE.linkKeyMatched = (E2E_STATE.linkKeyMatched || 0) + 1;
+      // Proofs of the passphrase waited for this.
+      maybeSendPassphraseHandshake('invite link matched', { force: true }).catch(() => {});
+      ensurePassphraseHandshakeLoop();
+      renderDevices();
+      renderPeerState();
+      updateSendButton();
+      return;
+    }
     joinCode = null;
     typedJoinCode = null;
     addActivity('conn', 'The join code matched on both devices');
@@ -5731,12 +6007,17 @@ function createPeerLink() {
       ensurePassphraseHandshakeLoop();
     }
     renderJoinCode();
+    renderDevices();
     renderPeerState();
     updateSendButton();
   }
 
   // A wrong code, on either side, ends the session: the code is spent and nothing was sent.
   function joinCodeFailed() {
+    if (codeExchange && codeExchange.kind === 'link') {
+      linkKeyFailed(codeExchange.host);
+      return;
+    }
     const host = codeExchange ? codeExchange.host : !typedJoinCode;
     addActivity('warn', 'The join code did not match');
     if (E2E_STATE) E2E_STATE.joinCodeFailed = (E2E_STATE.joinCodeFailed || 0) + 1;
@@ -5752,6 +6033,26 @@ function createPeerLink() {
       text: host
         ? 'The device that joined typed a different code, so nothing was sent and the room is closed. Create a room again for a new code.'
         : 'The code typed here is not the one shown on the other device, so nothing was sent. Each code works once: ask for a new one.',
+    });
+  }
+
+  // Stage 38: a connection that does not pass the invite link's check ends, as one with a
+  // wrong code does. Whoever is in between learns nothing it could try the secret against.
+  function linkKeyFailed(host) {
+    addActivity('warn', 'The invite link did not match');
+    if (E2E_STATE) E2E_STATE.linkKeyFailed = (E2E_STATE.linkKeyFailed || 0) + 1;
+    sendLeaving();
+    if (!endLink(api, {
+      tone: 'warn',
+      title: `${deviceLabel(api, 'A device')} did not have this room’s invite link`,
+      text: 'Nothing was sent to it, and it was disconnected. The other devices are still connected.',
+    })) return;
+    showNotice({
+      tone: 'error',
+      title: 'The invite link did not match',
+      text: host
+        ? 'The device that joined did not have this room’s invite link, so nothing was sent and the room is closed. Someone may have tried to get in between: create a room again.'
+        : 'The connection could not be checked with this invite link, so nothing was sent. Someone may be in between: ask for a new invite and open it again.',
     });
   }
 
@@ -5874,8 +6175,10 @@ function createPeerLink() {
     // Stage 37: whether the quantum-safe secret goes in is known once the capabilities are.
     if (!peerCapabilities) return;
     // A join code still being checked brings the passphrase: a proof made before it could
-    // not match, and would cost the other device a derivation ahead of the code's seal.
-    if (heldJoinCode()) return;
+    // not match, and would cost the other device a derivation ahead of the code's seal. A
+    // proof waits for an invite link's check too: until then, the other end of the
+    // connection could be anyone, and a proof is something to guess a passphrase against.
+    if (heldSecret()) return;
     const keying = linkKeying();
     if (!keying) return;
 
@@ -6263,7 +6566,7 @@ function createPeerLink() {
       try {
         if (entry.row) {
           entry.row.setStatus('Delivered');
-          entry.row.setOutcome(DELIVERED_TEXT[sink] || DELIVERED_TEXT.saved, { ok: sink !== 'discarded', warn: sink === 'discarded' });
+          entry.row.setOutcome(SEEN_ONCE_DELIVERED[entry.seenOnce] || DELIVERED_TEXT[sink] || DELIVERED_TEXT.saved, { ok: sink !== 'discarded', warn: sink === 'discarded' });
         }
       } catch {}
       if (entry.ledgerTransfer) {
@@ -6962,9 +7265,13 @@ function createPeerLink() {
     }
   }
 
-  async function startOutboundTransfer(entry, { weight, keying, markE2E = false, ledgerTransfer = null, resume = null, text = null } = {}) {
+  async function startOutboundTransfer(entry, { weight, keying, markE2E = false, ledgerTransfer = null, resume = null, text = null, view = false, once = false } = {}) {
     const file = entry && entry.file ? entry.file : entry;
     if (!file || !transport) return false;
+    // A message, or since Stage 38 a photo to see once: shown on the other device, never
+    // kept there, and never continued after a drop.
+    const inline = text !== null || view;
+    const seenOnce = view ? 'photo' : (text !== null && once ? 'message' : '');
 
     const relativePath = sanitizeRelativeTransferPath(entry && entry.relativePath);
     const displayName = getOutboundEntryDisplayName(entry && entry.file ? entry : { file });
@@ -7010,12 +7317,13 @@ function createPeerLink() {
 
     const row = resume && resume.row ? resume.row : addTransferRow({
       direction: 'out',
-      title: displayName,
+      title: seenOnce === 'message' ? 'Message to read once' : displayName,
       device: api,
     });
-    if (text !== null) row.setMessage(text);
-    else if (!resume && canPreview(file.type, totalBytes)) row.setThumbnail(file);
-    if (text === null) watchFingerprint(fileId, row);
+    // What is sent to be seen once is not shown here either.
+    if (text !== null && !once) row.setMessage(text);
+    else if (!inline && !resume && canPreview(file.type, totalBytes)) row.setThumbnail(file);
+    if (!inline) watchFingerprint(fileId, row);
 
     const srcReader = (resumeFrom > 0 ? file.slice(resumeFrom) : file).stream().getReader();
     const stream = new ReadableStream({
@@ -7094,14 +7402,16 @@ function createPeerLink() {
       // Only apply a window if the peer will actually acknowledge chunks.
       flowWindowChunks: peerSupportsFlowControl() ? FLOW_WINDOW_CHUNKS : 0,
       meta: {
-        name: file.name || null,
+        // A photo to see once goes without its name: there is nothing to save it under.
+        name: view ? null : (file.name || null),
         type: file.type || null,
         // Always stated, zero included: the receiver checks what it got against it. For a
         // resumed transfer it is what this transfer carries; `total` is the whole file.
         size: totalBytes - resumeFrom,
         path: relativePath || null,
         fid: fileId,
-        ...(text !== null ? { kind: 'text' } : null),
+        ...(text !== null ? { kind: 'text', ...(once ? { once: true } : null) } : null),
+        ...(view ? { kind: 'view' } : null),
         // Stage 33: the offer the other device accepted this file under.
         ...(entry && entry.offerId ? { offer: entry.offerId } : null),
         ...(resume ? { off: resumeFrom, total: totalBytes } : null),
@@ -7152,7 +7462,8 @@ function createPeerLink() {
         getSentBytes: () => sentBytes,
         // Stage 26: enough to continue this file if the link drops before the receipt.
         // A message is not continued after a drop; it is short enough to send again.
-        resumeInfo: text === null ? { fileId, entry, totalBytes, weight, resumeFrom, peerToken } : null,
+        resumeInfo: !inline ? { fileId, entry, totalBytes, weight, resumeFrom, peerToken } : null,
+        seenOnce,
         ackedBytesAtFinish: 0,
         ackTail: null,
       });
@@ -7239,7 +7550,7 @@ function createPeerLink() {
         : `Outbound sent: ${displayName}`);
       if (IS_E2E && E2E_STATE) E2E_STATE.sentDoneCount = (E2E_STATE.sentDoneCount || 0) + 1;
       if (markE2E && E2E_STATE) E2E_STATE.sentDone = true;
-      if (text === null) fingerprintOwn(fileId, file);
+      if (!inline) fingerprintOwn(fileId, file);
       return true;
     } catch (err) {
       const cancellationReason = String(localSender.cancelReason || '').trim();
@@ -7247,7 +7558,7 @@ function createPeerLink() {
 
       // Stage 26: cut off by the link, not stopped by anybody. Keep what is needed to
       // continue from the point the receiver confirmed, while this session lasts.
-      if (!cancelled && !cancellationReason && localSender.linkLost && text === null
+      if (!cancelled && !cancellationReason && localSender.linkLost && !inline
         && sessionEpoch === startSessionEpoch && activeRoomId) {
         clearOutboundTracking();
         paused = true;
@@ -7910,6 +8221,8 @@ function createPeerLink() {
     const files = offer.files.map((f) => ({ label: inboundFileName(f.name, f.path) || 'Unnamed file', size: f.size }));
     const row = addTransferRow({ direction: 'in', title: describeOfferTitle(offer.count, files[0] && files[0].label), device: api });
     rec.row = row;
+    // Stage 38: a name made to look like something it is not is told before anything comes.
+    rec.careful = describeDisguisedOffer(offer.files.map((f) => checkReceivedFile(f.name)).filter(Boolean));
     row.setBytes(offer.totalBytes);
     row.setBody(buildOfferBody({
       files,
@@ -7942,7 +8255,7 @@ function createPeerLink() {
       if (state.mode === 'saved') where = `Accepting saves them into “${state.folderName || 'the chosen folder'}”.`;
       else if (state.mode === 'download') where = 'Accepting downloads each one when it is complete.';
       row.setActions([{ label: 'Accept', primary: true, onClick: () => acceptInboundOffer(rec) }, decline]);
-      row.setOutcome(`${where}${tooLarge}`, { warn: state.mode === 'discard' || !!tooLarge });
+      row.setOutcome(`${where}${tooLarge}${rec.careful}`, { warn: state.mode === 'discard' || !!tooLarge || !!rec.careful });
       return;
     }
     const actions = [];
@@ -7965,7 +8278,7 @@ function createPeerLink() {
     });
     actions.push(decline);
     row.setActions(actions);
-    row.setOutcome(`Choose where these files go, or decline them.${tooLarge}`, { warn: !!tooLarge });
+    row.setOutcome(`Choose where these files go, or decline them.${tooLarge}${rec.careful}`, { warn: !!tooLarge || !!rec.careful });
   }
 
   function refreshInboundOfferChoices() {
@@ -8363,15 +8676,18 @@ function createPeerLink() {
       return;
     }
 
-    // Stage 33: nothing comes in from a device whose join code is not checked yet.
-    if (heldJoinCode()) {
+    // Stage 33: nothing comes in from a device whose join code is not checked yet, nor,
+    // since Stage 38, from one whose invite link is not.
+    const unchecked = heldSecret();
+    if (unchecked) {
+      const what = unchecked.kind === 'code' ? 'join code' : 'invite link';
       row.destroy();
       updateTransferLedgerTransfer(ledgerTransfer, {
         state: 'blocked',
-        detail: `Blocked ${id.slice(0, 8)}: the join code is not checked yet`,
-        outcome: 'join code not checked',
+        detail: `Blocked ${id.slice(0, 8)}: the ${what} is not checked yet`,
+        outcome: `${what} not checked`,
       });
-      addActivity('warn', `Inbound blocked for ${id.slice(0, 8)}: the join code is not checked yet`);
+      addActivity('warn', `Inbound blocked for ${id.slice(0, 8)}: the ${what} is not checked yet`);
       sendPeerAbort(session.transferId);
       return;
     }
@@ -8436,6 +8752,14 @@ function createPeerLink() {
     let isText = false;
     let offerKind = false;
     let offerId = '';
+    // Stage 38: a message to read once, or a photo to see once, and the bytes held for it.
+    let textOnce = false;
+    let isSeenOnce = false;
+    let seenOnceReserved = 0;
+    let seenOnceKept = false;
+    // Stage 38: what the file really is, from its name and first bytes (client/file-check.js).
+    let disguise = null;
+    let disguiseChecked = false;
     let inlineParts = null;
     let inlineLimit = 0;
     let inlineError = '';
@@ -8553,6 +8877,15 @@ function createPeerLink() {
       if (obj.kind === 'text') {
         if (expectedBytes === null || expectedBytes > TEXT_MAX_BYTES) throw new Error('Message too long');
         isText = true;
+        textOnce = obj.once === true;
+        resumeFields = null;
+        metaRun = null;
+      } else if (obj.kind === 'view') {
+        // Stage 38: a photo to see once, held in this tab until it is seen, and only so much.
+        if (expectedBytes === null || expectedBytes > VIEW_MAX_BYTES) throw new Error('Photo too large to see once');
+        if (!reserveSeenOnce(expectedBytes)) throw new Error('Too many photos waiting to be seen');
+        seenOnceReserved = expectedBytes;
+        isSeenOnce = true;
         resumeFields = null;
         metaRun = null;
       } else if (obj.kind === 'offer') {
@@ -8627,7 +8960,8 @@ function createPeerLink() {
         row.reveal();
         // Stage 33: a file is taken only as part of a batch this device accepted.
         const wholeSize = resumeFields && Number.isSafeInteger(resumeFields.total) ? resumeFields.total : expectedBytes;
-        if (!isText && !admitInboundFile({
+        if (isSeenOnce) row.setTitle('A photo to see once');
+        if (!isText && !isSeenOnce && !admitInboundFile({
           offerId: fileOfferId,
           name: fileName,
           path: filePath,
@@ -8718,16 +9052,17 @@ function createPeerLink() {
         outputName = saveName || DEFAULT_NAME;
         outputRelativePath = saveRelativePath || outputName;
 
-        if (isText || offerKind) {
+        if (isText || offerKind || isSeenOnce) {
           // Shown whatever this device chose for files: nothing is saved.
           inlineParts = [];
-          inlineLimit = isText ? TEXT_MAX_BYTES : OFFER_MAX_BYTES;
-          inlineError = isText ? 'Message too long' : 'Offer unreadable';
-          sinkMode = isText ? 'text' : 'offer';
+          // A photo to see once holds no more than it said it would: that is what was set aside.
+          inlineLimit = isText ? TEXT_MAX_BYTES : (isSeenOnce ? seenOnceReserved : OFFER_MAX_BYTES);
+          inlineError = isText ? 'Message too long' : (isSeenOnce ? 'Photo too large to see once' : 'Offer unreadable');
+          sinkMode = isText ? 'text' : (isSeenOnce ? 'view' : 'offer');
           row.setStatus('Receiving');
           updateTransferLedgerTransfer(ledgerTransfer, {
             state: 'receiving',
-            detail: 'Receiving a message',
+            detail: isSeenOnce ? 'Receiving a photo to see once' : 'Receiving a message',
           });
         } else if (receiveDirHandle && typeof receiveDirHandle.getFileHandle === 'function') {
           const target = await resolveReceiveWriteTargetExclusive(receiveDirHandle, id, {
@@ -8808,6 +9143,12 @@ function createPeerLink() {
           speedMeter.sample(now, bytes);
           const bps = speedMeter.rate();
           if (bps > 0) row.setSpeed(`${formatBytes(bps)}/s`);
+        }
+
+        // Stage 38: from its first bytes on, what the file really is.
+        if (!disguiseChecked && !inlineParts && baseOffset === 0) {
+          disguiseChecked = true;
+          disguise = checkReceivedFile(fileName, out.subarray(0, HEAD_BYTES));
         }
 
         if (inlineParts) {
@@ -8894,26 +9235,52 @@ function createPeerLink() {
         return;
       }
 
-      if (isText) {
-        const text = await new Blob(inlineParts).text();
+      if (isSeenOnce) {
+        const blob = new Blob(inlineParts);
         inlineParts = null;
-        showReceivedMessage(row, text);
+        // Only a photo this page can show is shown, whatever it was called: the bytes decide.
+        const type = photoType(new Uint8Array(await blob.slice(0, HEAD_BYTES).arrayBuffer()));
+        if (!type) throw new Error('Not a photo that can be shown');
+        seenOnceKept = true;
+        offerSeenOnce(row, { kind: 'photo', blob: new Blob([blob], { type }), bytes: seenOnceReserved });
         row.setProgress(100);
         row.setSpeed('');
         updateTransferLedgerTransfer(ledgerTransfer, {
           bytes,
           state: 'received-text',
           sink: 'shown',
-          detail: 'Message shown',
-          outcome: 'Message shown',
+          detail: 'Photo to see once',
+          outcome: 'Photo to see once',
+        });
+        addActivity('transfer', `Inbound photo to see once (${formatBytes(bytes)})`);
+        sessionFinishedTransfers += 1;
+        sendReceiptOnce({ status: 'ok', sink: 'shown', bytes }).catch(() => {});
+        return;
+      }
+
+      if (isText) {
+        const text = await new Blob(inlineParts).text();
+        inlineParts = null;
+        if (textOnce) offerSeenOnce(row, { kind: 'message', text, bytes: 0 });
+        else showReceivedMessage(row, text);
+        row.setProgress(100);
+        row.setSpeed('');
+        updateTransferLedgerTransfer(ledgerTransfer, {
+          bytes,
+          state: 'received-text',
+          sink: 'shown',
+          detail: textOnce ? 'Message to read once' : 'Message shown',
+          outcome: textOnce ? 'Message to read once' : 'Message shown',
         });
         addActivity('transfer', `Inbound message (${formatBytes(bytes)})`);
         sessionFinishedTransfers += 1;
         sendReceiptOnce({ status: 'ok', sink: 'shown', bytes }).catch(() => {});
-        if (E2E_STATE) E2E_STATE.receivedMessages = [...(E2E_STATE.receivedMessages || []), text];
+        if (E2E_STATE && !textOnce) E2E_STATE.receivedMessages = [...(E2E_STATE.receivedMessages || []), text];
         return;
       }
 
+      // An empty file, or one that continued after a drop: its name says what it can.
+      if (!disguiseChecked) disguise = checkReceivedFile(fileName);
       const finalLabel = outputRelativePath || outputName;
       const receiptSink = sinkMode === 'download' ? 'download' : (discard ? 'discarded' : 'saved');
       let outcomeText = discard
@@ -8924,11 +9291,11 @@ function createPeerLink() {
         const held = memorySink.finish(metaType);
         memorySink = null;
         const downloadName = sanitizeFileName(getTransferPathBasename(finalLabel) || finalLabel) || DEFAULT_NAME;
-        const offered = offerHeldDownload(row, held, downloadName);
+        const offered = offerHeldDownload(row, held, downloadName, { hold: !!disguise });
         if (!offered) throw new Error('Could not hand the file to the browser');
         if (resumeFields) fingerprintOwn(resumeFields.fileId, held.blob);
         if (canPreview(metaType, bytes)) row.setThumbnail(offered.url);
-        outcomeText = `downloaded -> ${downloadName}`;
+        outcomeText = `${disguise ? 'held' : 'downloaded'} -> ${downloadName}`;
         // Received in full; whether the browser has saved it is for the line below to say.
         row.setStatus('Received');
         row.setOutcome(
@@ -8960,6 +9327,7 @@ function createPeerLink() {
           { ok: !discard, warn: discard }
         );
       }
+      if (disguise) warnDisguised(row, disguise, sinkMode === 'download' ? 'held' : (discard ? 'discarded' : 'saved'));
       addActivity('transfer', `Inbound complete: ${finalLabel} (${formatBytes(baseOffset + bytes)}) [${outcomeText}]`);
       if (totalExpected && totalExpected > 0) row.setProgress(100);
       row.setSpeed('');
@@ -9124,6 +9492,7 @@ function createPeerLink() {
     } finally {
       // Whatever this attempt leaves behind is in place by now: a continuation may decide.
       releaseInboundAttempt(inboundAttempt);
+      if (seenOnceReserved && !seenOnceKept) releaseSeenOnce(seenOnceReserved);
       try { reader.releaseLock(); } catch {}
       // A paused file keeps the Discard button keepInboundPartial() gave its row.
       if (!keptAsPartial) row.setCancel(null);
@@ -9196,12 +9565,18 @@ function createPeerLink() {
     get peerPresent() { return peerPresent; },
     get deviceName() { return deviceName; },
     get securityCode() { return securityCode; },
+    get securityDigest() { return securityDigest; },
     bindPeer(id) {
       peerId = id;
       peerPresent = true;
     },
     markPeerGone() { peerPresent = false; },
     useJoinCode(code) { joinCode = code; },
+    get checkedBy() { return checkedBy; },
+    // The other device's code, read by the camera, is this connection's own.
+    markScanned() {
+      if (transportOpen && securityCode) checkedBy = 'scan';
+    },
     sendLeaving,
     describeOffer,
     describeAnswer,
@@ -9534,6 +9909,8 @@ function renderDevices() {
     row.state.textContent = status.text;
     row.code.lastChild.textContent = many ? l.securityCode : '';
     row.code.hidden = !many || !l.securityCode;
+    // Stage 38: checked with a code, an invite link or by scanning.
+    row.code.toggleAttribute('data-checked', !!(l.transportOpen && l.checkedBy));
     row.remove.hidden = !many;
     row.remove.setAttribute('aria-label', `Remove ${label}`);
     items.push(row.item);
@@ -10364,6 +10741,12 @@ const DELIVERED_TEXT = {
   shown: 'The other device received the message and shows it.',
 };
 
+// Stage 38: what was sent to be seen once.
+const SEEN_ONCE_DELIVERED = Object.freeze({
+  photo: 'The other device has it to see once. It keeps no copy, and the photo is gone once seen.',
+  message: 'The other device has it to read once. It keeps no copy, and the message is gone once read.',
+});
+
 function describeReceiverRefusal(reason) {
   if (reason === 'too_large') {
     return {
@@ -10428,17 +10811,24 @@ async function sendSelectedFile() {
 
   if (!Array.isArray(pendingOutboundEntries) || pendingOutboundEntries.length === 0) return;
 
-  const gate = getPageSendGate();
+  const seenOnce = seenOnceWanted();
+  const gate = seenOnce ? getPageSendGate({ text: true, view: true, photos: true }) : getPageSendGate();
   if (!gate.enabled) {
     setStatus(gate.reason || 'Send blocked');
     return;
   }
+  if (seenOnce && !(await allPhotos(pendingOutboundEntries))) return;
 
   const all = entriesToSend(pendingOutboundEntries.slice());
   const weight = Number(sendWeightInput?.value || 1) || 1;
   setPendingOutboundEntries([], 'none');
   clearOutboundPickerValues();
   updateSendButton();
+
+  if (seenOnce) {
+    sendSeenOnce(all, targets, weight);
+    return;
+  }
 
   // Stage 33: a device that can accept or decline a batch is asked first. Test-only: a
   // scenario can send without asking, or under an offer that was never made, to check
@@ -10451,6 +10841,218 @@ async function sendSelectedFile() {
     if (l.peerSupportsOffers() && !skipOffer) return l.offerBatch(entries, { weight });
     return l.launchOutboundBatch(entries, { weight, peerToken: l.peerSessionToken });
   }));
+}
+
+/* ---------- Seen once (Stage 38) ----------
+ *
+ * A photo or a message can be sent to be seen once. It travels like a message: whatever the
+ * other device chose for files, it is held in that tab's memory, never written anywhere,
+ * and shown once, when the person there asks. Closing it, or leaving the tab, lets it go.
+ * Nothing stops a screenshot or a second camera: what goes is the copy.
+ */
+const VIEW_MAX_BYTES = 25 * 1024 * 1024;
+// What a page holds of them, unseen, at most; and how many photos one press sends.
+const VIEW_HELD_MAX_BYTES = 100 * 1024 * 1024;
+const VIEW_MAX_FILES = 10;
+const VIEW_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+
+const seenOnceHeld = new Set();
+let seenOnceBytes = 0;
+let seenOnceOpen = null;
+
+function reserveSeenOnce(bytes) {
+  if (seenOnceBytes + bytes > VIEW_HELD_MAX_BYTES) return false;
+  seenOnceBytes += bytes;
+  return true;
+}
+
+function releaseSeenOnce(bytes) {
+  seenOnceBytes = Math.max(0, seenOnceBytes - bytes);
+}
+
+// The photos chosen can go to be seen once: few enough, small enough, and photos by type.
+function seenOnceEligible(entries) {
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > VIEW_MAX_FILES) return false;
+  let total = 0;
+  for (const entry of entries) {
+    const file = entry && entry.file;
+    const size = file ? Number(file.size) || 0 : 0;
+    if (!file || size < 1 || size > VIEW_MAX_BYTES || !VIEW_TYPES.has(String(file.type || '').toLowerCase())) return false;
+    total += size;
+  }
+  return total <= VIEW_HELD_MAX_BYTES;
+}
+
+function seenOnceWanted() {
+  return !!(seenOnceInput && seenOnceInput.checked && seenOnceEligible(pendingOutboundEntries));
+}
+
+function renderSeenOnceChoice() {
+  if (!seenOnceRowEl) return;
+  const eligible = seenOnceEligible(pendingOutboundEntries);
+  seenOnceRowEl.hidden = !eligible;
+  if (!eligible && seenOnceInput) seenOnceInput.checked = false;
+}
+
+// Each is checked by its own first bytes, as the other device checks it.
+async function allPhotos(entries) {
+  for (const entry of entries) {
+    let head = null;
+    try {
+      head = new Uint8Array(await entry.file.slice(0, HEAD_BYTES).arrayBuffer());
+    } catch {}
+    if (!photoType(head)) {
+      setStatus(`${entry.file.name || 'A file'} is not a photo Ephera can show once: untick Show only to send it as a file`);
+      return false;
+    }
+  }
+  return true;
+}
+
+// One after another on each connection, so the other device holds as little as it can.
+function sendSeenOnce(entries, targets, weight) {
+  const ledgerEntry = createTransferLedgerEntry({
+    direction: 'out',
+    source: 'files',
+    count: entries.length * targets.length,
+    totalBytes: entries.reduce((sum, entry) => sum + (Number(entry.file.size) || 0), 0) * targets.length,
+    title: entries.length === 1 ? 'Photo to see once' : `${entries.length} photos to see once`,
+    detail: 'Sending photos to see once',
+  });
+  addActivity('transfer', `Sending ${entries.length === 1 ? 'a photo' : `${entries.length} photos`} to be seen once`);
+  for (const l of targets) {
+    (async () => {
+      for (const entry of entries) {
+        const ledgerTransfer = createTransferLedgerTransfer(ledgerEntry, {
+          title: 'Photo to see once',
+          totalBytes: Number(entry.file.size) || 0,
+          state: 'queued',
+        });
+        await l.startOutboundTransfer({ file: entry.file }, { weight, keying: l.linkKeying(), ledgerTransfer, view: true }).catch(() => false);
+      }
+    })();
+  }
+}
+
+// Something to see once has arrived: its row offers it, once.
+function offerSeenOnce(row, item) {
+  tellArrival(item.kind === 'message' ? 'message' : 'file');
+  item.row = row;
+  seenOnceHeld.add(item);
+  row.setTitle(item.kind === 'message' ? 'A message to read once' : 'A photo to see once');
+  row.setStatus('Received');
+  row.setOutcome('Shown here once and never saved: it is gone as soon as you close it.', { ok: true });
+  row.setActions([{
+    label: item.kind === 'message' ? 'Read' : 'See',
+    title: item.kind === 'message' ? 'Read the message once' : 'See the photo once',
+    primary: true,
+    onClick: () => { openSeenOnce(item); },
+  }]);
+  if (E2E_STATE) E2E_STATE.seenOnceWaiting = seenOnceHeld.size;
+}
+
+async function openSeenOnce(item) {
+  if (!seenOnceHeld.has(item) || !seenOnceEl) return;
+  closeSeenOnce();
+  seenOnceHeld.delete(item);
+  seenOnceOpen = item;
+  item.row.setActions([]);
+  if (item.kind === 'message') {
+    seenOnceTextEl.textContent = item.text;
+    seenOnceTextEl.hidden = false;
+  } else {
+    const url = URL.createObjectURL(item.blob);
+    seenOncePhotoEl.src = url;
+    seenOncePhotoEl.hidden = false;
+    // Once it is drawn, nothing on the page leads back to the bytes.
+    try { await seenOncePhotoEl.decode(); } catch {}
+    URL.revokeObjectURL(url);
+  }
+  item.blob = null;
+  item.text = null;
+  if (seenOnceOpen !== item) return;
+  seenOnceEl.hidden = false;
+  if (seenOnceCloseBtn) seenOnceCloseBtn.focus();
+  if (E2E_STATE) {
+    E2E_STATE.seenOnceOpened = (E2E_STATE.seenOnceOpened || 0) + 1;
+    E2E_STATE.seenOnceWaiting = seenOnceHeld.size;
+  }
+}
+
+function closeSeenOnce() {
+  const item = seenOnceOpen;
+  if (!item) return;
+  seenOnceOpen = null;
+  if (seenOnceEl) seenOnceEl.hidden = true;
+  if (seenOncePhotoEl) {
+    seenOncePhotoEl.removeAttribute('src');
+    seenOncePhotoEl.hidden = true;
+  }
+  if (seenOnceTextEl) {
+    seenOnceTextEl.textContent = '';
+    seenOnceTextEl.hidden = true;
+  }
+  releaseSeenOnce(item.bytes);
+  item.row.setTitle(item.kind === 'message' ? 'A message, read once' : 'A photo, seen once');
+  item.row.setOutcome(item.kind === 'message' ? 'Read once. Nothing of it was kept.' : 'Seen once. Nothing of it was kept.', { ok: true });
+  if (E2E_STATE) E2E_STATE.seenOnceClosed = (E2E_STATE.seenOnceClosed || 0) + 1;
+}
+
+// The session is over: what was not seen goes unseen.
+function dropSeenOnce() {
+  closeSeenOnce();
+  for (const item of seenOnceHeld) {
+    item.blob = null;
+    item.text = null;
+  }
+  seenOnceHeld.clear();
+  seenOnceBytes = 0;
+  if (E2E_STATE) E2E_STATE.seenOnceWaiting = 0;
+}
+
+if (seenOnceInput) seenOnceInput.onchange = () => { updateSendButton(); };
+if (seenOnceCloseBtn) seenOnceCloseBtn.onclick = closeSeenOnce;
+if (seenOnceEl) {
+  // No "save image" from a menu, and nothing to drag out.
+  seenOnceEl.addEventListener('contextmenu', (event) => event.preventDefault());
+  seenOnceEl.addEventListener('dragstart', (event) => event.preventDefault());
+}
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && seenOnceOpen) closeSeenOnce();
+});
+// Turning to another tab or app is leaving it.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && seenOnceOpen) closeSeenOnce();
+});
+
+/* ---------- What a received file really is (Stage 38, client/file-check.js) ---------- */
+
+function describeDisguise(d) {
+  if (d.looks) return `it looks like ${d.looks} but is ${d.real}`;
+  const real = d.real ? `, ${d.real}` : '';
+  return `its name was made to read differently: it is really “${d.name}”${real}`;
+}
+
+// A line for a batch still to be accepted, '' when nothing in it is disguised.
+function describeDisguisedOffer(found) {
+  if (found.length === 0) return '';
+  if (found.length > 1) {
+    return ` Careful: ${found.length} of these files are not what their names say. Accept only if you trust the person sending them.`;
+  }
+  return ` Careful: “${found[0].name}”: ${describeDisguise(found[0])}. Accept only if you trust the person sending it.`;
+}
+
+// `kept`: 'saved', 'held' (download mode, waiting for Save anyway) or 'discarded'.
+function warnDisguised(row, d, kept) {
+  const after = {
+    saved: ' Open it only if you trust the person who sent it.',
+    held: ' It has not been downloaded: press Save anyway to keep it, only if you trust the person who sent it.',
+    discarded: ' Nothing of it was kept.',
+  }[kept] || '';
+  const text = describeDisguise(d);
+  row.setOutcome(`Careful: ${text[0].toUpperCase()}${text.slice(1)}.${after}`, { warn: true });
+  addActivity('warn', `A received file is not what its name says${d.real ? `: it is ${d.real}` : ''}`);
+  if (E2E_STATE) E2E_STATE.disguised = [...(E2E_STATE.disguised || []), { ...d, kept }];
 }
 
 /* ---------- Offers: each batch is accepted first (Stage 33, client/offer.js) ---------- */
@@ -11118,11 +11720,14 @@ function cleanup() {
   receiveSinkMode = 'discard';
   hostJoinCode = null;
   typedJoinCode = null;
+  hostLinkKey = null;
+  inviteLinkKey = null;
   renderJoinCode();
   securityPromptShown = false;
   sessionFinishedTransfers = 0;
   liveTransferCount = 0;
   releaseHeldDownloads();
+  dropSeenOnce();
   for (const l of links) l.destroy();
   link = createPeerLink();
   links = [link];
@@ -11453,7 +12058,7 @@ async function handleSendDrop(event) {
 // device, whatever it chose for files. It does not wait for a free file slot.
 function getMessageGateState(text) {
   const bytes = _enc.encode(text).byteLength;
-  const gate = getPageSendGate({ text: true });
+  const gate = getPageSendGate({ text: true, view: !!(messageOnceInput && messageOnceInput.checked) });
   if (!gate.enabled) return { enabled: false, reason: gate.reason, bytes };
   if (!text.trim()) return { enabled: false, idle: true, reason: 'Type a message or paste a link', bytes };
   if (bytes > TEXT_MAX_BYTES) {
@@ -11478,6 +12083,8 @@ async function sendMessage() {
     if (gate.reason) setStatus(gate.reason);
     return;
   }
+  // Stage 38: to be read once, and then gone.
+  const once = !!(messageOnceInput && messageOnceInput.checked);
   messageInputEl.value = '';
   renderMessageComposer();
   const targets = sendTargets();
@@ -11486,7 +12093,7 @@ async function sendMessage() {
     source: 'text',
     count: targets.length,
     totalBytes: gate.bytes * targets.length,
-    title: 'Message',
+    title: once ? 'Message to read once' : 'Message',
     detail: 'Sending a message',
   });
   const file = new File([text], 'Message', { type: 'text/plain' });
@@ -11495,11 +12102,12 @@ async function sendMessage() {
     weight: 8,
     keying: l.linkKeying(),
     ledgerTransfer: createTransferLedgerTransfer(ledgerEntry, {
-      title: 'Message',
+      title: once ? 'Message to read once' : 'Message',
       totalBytes: gate.bytes,
       state: 'queued',
     }),
     text,
+    once,
   })));
 }
 
@@ -11576,6 +12184,7 @@ if (messageInputEl) {
   });
 }
 if (sendMessageBtn) sendMessageBtn.onclick = () => { sendMessage(); };
+if (messageOnceInput) messageOnceInput.onchange = renderMessageComposer;
 document.addEventListener('paste', handlePaste);
 
 // Stage 32: devices on the same network, while the first screen is open (client/nearby.js).
@@ -11671,7 +12280,7 @@ async function startNearbyRoom() {
   if (roomIdInput) roomIdInput.value = '';
   if (roomJoinKeyInput) roomJoinKeyInput.value = '';
   clearPassphraseForNearby();
-  const room = await createRoom({ generatePassphrase: false, joinCode: false });
+  const room = await createRoom({ generatePassphrase: false, joinCode: false, linkKey: false });
   if (room) nearby.handOver(room.roomId, room.roomJoinKey);
   else nearby.withdraw();
   syncNearby();
@@ -11680,6 +12289,7 @@ async function startNearbyRoom() {
 async function joinNearbyRoom({ roomId, roomJoinKey }) {
   if (roomIdInput) roomIdInput.value = roomId;
   if (roomJoinKeyInput) roomJoinKeyInput.value = roomJoinKey;
+  inviteLinkKey = null;
   clearPassphraseForNearby();
   await joinRoom();
 }
@@ -11821,7 +12431,7 @@ function beginRoomEntry() {
 // Returns the room, or null. Nearby devices make one without a passphrase: neither side
 // could have typed it, and the security code shows that nobody is in between. Nor do they
 // need a join code.
-async function createRoom({ generatePassphrase = true, joinCode = true } = {}) {
+async function createRoom({ generatePassphrase = true, joinCode = true, linkKey = true } = {}) {
   if (!beginRoomEntry()) return null;
   clearNotice();
   try { await RUNTIME_CONFIG_READY; } catch {}
@@ -11842,6 +12452,8 @@ async function createRoom({ generatePassphrase = true, joinCode = true } = {}) {
     roomJoinKeyInput.value = roomJoinKey;
   }
   activeRoomJoinKey = roomJoinKey || null;
+  // Stage 38: the room's links carry a secret of their own (buildJoinLink).
+  if (linkKey && !hostLinkKey) hostLinkKey = generateLinkKey();
   updateJoinLink();
 
   let autoGenerated = false;
@@ -11953,6 +12565,8 @@ async function joinWithCode(text, hint = setJoinCodeState) {
     hint('', true);
     try { await RUNTIME_CONFIG_READY; } catch {}
     if (hidingNeedsRelay()) return;
+    // A code is all this connection is checked with.
+    inviteLinkKey = null;
     typedJoinCode = read.code;
     await connectSignaling(null, false, null, read.nameplate);
     enteredRoomAsGuest();
@@ -12025,6 +12639,111 @@ window.addEventListener('pagehide', () => {
   announceLeaving();
   cleanup();
 });
+
+/* ---------- Forgets on its own (Stage 38) ----------
+ *
+ * A page left open is a page anybody can read. After IDLE_FORGET_MS without a touch, a
+ * click or a key, Ephera warns; IDLE_WARN_MS later it leaves the session and clears all it
+ * showed: transfers, messages, the activity log and the transfer list. Never while anything
+ * is being sent or received. A page the phone put to sleep is judged when it wakes, so coming
+ * back to it after long enough finds it already clear.
+ */
+const IDLE_FORGET_MS = 10 * 60 * 1000;
+const IDLE_WARN_MS = 60 * 1000;
+let lastUse = Date.now();
+let idleTouched = false;
+let idleWarned = false;
+let forgetting = false;
+
+function idleTimes() {
+  const t = IS_E2E ? window.__e2eIdle : null;
+  return t && Number.isFinite(t.idleMs) && Number.isFinite(t.warnMs) ? t : { idleMs: IDLE_FORGET_MS, warnMs: IDLE_WARN_MS };
+}
+
+// Anything on its way, or waiting to continue, counts as use.
+function idleBusy() {
+  return hasLiveTransfers() || anyLinkRecovering() || links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0);
+}
+
+// A page that never had a session or a file has nothing to forget.
+function somethingToForget() {
+  if (activeRoomId || offline || messageInputEl.value
+    || (Array.isArray(pendingOutboundEntries) && pendingOutboundEntries.length > 0)) idleTouched = true;
+  return idleTouched;
+}
+
+// Once the warning shows, moving the pointer towards it is not enough: it takes a click, a
+// key, a touch or a scroll, so that the warning cannot vanish on the way to its button.
+function markUse(event) {
+  if (idleWarned && event && event.type === 'pointermove') return;
+  lastUse = Date.now();
+  if (idleWarned) hideIdleWarning();
+}
+
+function hideIdleWarning() {
+  idleWarned = false;
+  if (idleWarningEl) idleWarningEl.hidden = true;
+  if (E2E_STATE) E2E_STATE.idleWarning = false;
+}
+
+function showIdleWarning(seconds) {
+  if (idleWarningTextEl) {
+    idleWarningTextEl.textContent = `Nobody has used this page for a while. To leave nothing behind, Ephera clears it in ${seconds} second${seconds === 1 ? '' : 's'}.`;
+  }
+  if (!idleWarned && idleWarningEl) idleWarningEl.hidden = false;
+  idleWarned = true;
+  if (E2E_STATE) E2E_STATE.idleWarning = true;
+}
+
+function idleTick() {
+  if (forgetting) return;
+  const now = Date.now();
+  if (!somethingToForget() || idleBusy()) {
+    lastUse = now;
+    if (idleWarned) hideIdleWarning();
+    return;
+  }
+  const { idleMs, warnMs } = idleTimes();
+  const idle = now - lastUse;
+  if (idle >= idleMs + warnMs) forgetEverything();
+  else if (idle >= idleMs) showIdleWarning(Math.max(1, Math.ceil((idleMs + warnMs - idle) / 1000)));
+}
+
+async function forgetEverything() {
+  forgetting = true;
+  hideIdleWarning();
+  try {
+    announceLeaving();
+    if (offline) await link.letGoodbyeLeave();
+    cleanup();
+    messageInputEl.value = '';
+    renderMessageComposer();
+    clearTransferLedger();
+    clearActivityTimeline();
+    showNotice({
+      tone: 'info',
+      title: 'Cleared because nobody was using it',
+      text: 'Ephera left the session and cleared this page: transfers, messages and the activity log. Nothing of it is kept anywhere.',
+    });
+    // Whoever comes back finds that said first.
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    if (E2E_STATE) E2E_STATE.forgotten = (E2E_STATE.forgotten || 0) + 1;
+  } finally {
+    idleTouched = false;
+    lastUse = Date.now();
+    forgetting = false;
+  }
+}
+
+for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) {
+  document.addEventListener(type, markUse, { capture: true, passive: true });
+}
+// Coming back to the page is not using it: what was left too long is cleared at once.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) idleTick();
+});
+if (idleKeepBtn) idleKeepBtn.onclick = markUse;
+setInterval(idleTick, 1000);
 
 if (sendWeightInput && sendWeightValue) {
   sendWeightInput.oninput = () => {
@@ -12606,6 +13325,8 @@ syncOutboundSelectionSummary();
 joinCodesSupported().then((ok) => {
   joinCodesUsable = ok;
   renderJoinCode();
+  // Links made before the answer came gain their secret (Stage 38).
+  updateJoinLink();
   renderPeerState();
   // A room opened before the answer came still gets its code.
   if (ok && !hostJoinCode) requestJoinCode();
@@ -12622,12 +13343,14 @@ if (IS_E2E) {
   const roomId = PARAMS.get('roomId');
   if (roomId) roomIdInput.value = roomId;
 
+  readInviteLinkKey();
   const roomJoinKey = sanitizeRoomJoinKey(getSecretParam('roomJoinKey', 'joinKey'));
   if (roomJoinKey && roomJoinKeyInput) {
     roomJoinKeyInput.value = roomJoinKey;
     activeRoomJoinKey = roomJoinKey;
-    stripRoomJoinKeyFromUrl();
   }
+  // Read, and gone from the address bar.
+  stripRoomJoinKeyFromUrl();
 
   const passphrase = getSecretParam('passphrase');
   if (passphrase && passphraseInput) {
@@ -12701,6 +13424,8 @@ if (IS_E2E) {
         return false;
       }
     };
+    // Stage 38: what the camera would read off the other device's check QR code.
+    E2E_STATE.applyCheckRaw = (raw) => applyCheckScan(String(raw || ''));
   }
 
   if (E2E_ROLE === 'create') {
@@ -12715,12 +13440,14 @@ if (!IS_E2E) {
   const roomId = PARAMS.get('roomId');
   if (roomId && roomIdInput) roomIdInput.value = roomId;
 
+  readInviteLinkKey();
   const roomJoinKey = sanitizeRoomJoinKey(getSecretParam('roomJoinKey', 'joinKey'));
   if (roomJoinKey && roomJoinKeyInput) {
     roomJoinKeyInput.value = roomJoinKey;
     activeRoomJoinKey = roomJoinKey;
-    stripRoomJoinKeyFromUrl();
   }
+  // Read, and gone from the address bar.
+  stripRoomJoinKeyFromUrl();
 
   const passphrase = getSecretParam('passphrase');
   if (passphrase && passphraseInput) {
