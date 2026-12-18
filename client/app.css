@@ -22,6 +22,9 @@
 
   --line: rgba(160, 205, 235, 0.15);
   --line-strong: rgba(160, 205, 235, 0.3);
+  --line-bright: rgba(160, 205, 235, 0.46);
+  /* What a faint wash lightens towards; a light page darkens towards ink instead. */
+  --wash: #ffffff;
 
   --text: #eef6fc;
   --text-soft: #b9cad9;
@@ -32,6 +35,7 @@
   --accent-ink: #03202e;
   --mint: #5eead4;
   --ok: #6ee7b7;
+  --ok-ink: #03251a;
   --warn: #fbbf77;
   --danger: #ff9b9b;
 
@@ -55,6 +59,72 @@
 
   /* Consumed by preloader.css. */
   --premium-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+/* Stage 40: the app follows the device. Light when it is set to light, and stronger lines
+   and quieter text made louder when it asks for more contrast. Every text colour here is at
+   least 4.5:1 on every surface. The landing page keeps its own colours (landing-react.css). */
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f2f6fa;
+    --bg-glow-a: rgba(47, 139, 255, 0.1);
+    --bg-glow-b: rgba(20, 184, 166, 0.08);
+
+    --surface: #ffffff;
+    --surface-top: #f8fbfe;
+    --inset: #e9f0f6;
+    --hover: rgba(11, 34, 54, 0.05);
+
+    --line: rgba(15, 45, 75, 0.13);
+    --line-strong: rgba(15, 45, 75, 0.26);
+    --line-bright: rgba(15, 45, 75, 0.4);
+    --wash: #0b2236;
+
+    --text: #0b1b2b;
+    --text-soft: #334a5f;
+    --text-dim: #566b7f;
+
+    --accent: #00739e;
+    --accent-bright: #005f84;
+    --accent-ink: #ffffff;
+    --mint: #0f766e;
+    --ok: #047857;
+    --ok-ink: #ffffff;
+    --warn: #a85200;
+    --danger: #c0262d;
+
+    --ok-wash: rgba(4, 120, 87, 0.1);
+    --warn-wash: rgba(168, 82, 0, 0.1);
+    --danger-wash: rgba(192, 38, 45, 0.09);
+    --accent-wash: rgba(0, 115, 158, 0.1);
+
+    --shadow-card: 0 12px 32px rgba(15, 45, 75, 0.1);
+  }
+
+  /* landing-react.css comes later and sets the body's colours for the landing page. */
+  body:not(.body-shell-landing) {
+    color-scheme: light;
+    color: var(--text);
+    background: var(--bg);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line: rgba(160, 205, 235, 0.45);
+    --line-strong: rgba(160, 205, 235, 0.7);
+    --text-soft: #dce8f2;
+    --text-dim: #c4d3e0;
+  }
+}
+
+@media (prefers-color-scheme: light) and (prefers-contrast: more) {
+  :root {
+    --line: rgba(15, 45, 75, 0.42);
+    --line-strong: rgba(15, 45, 75, 0.68);
+    --text-soft: #1d3044;
+    --text-dim: #2f4458;
+  }
 }
 
 /* ---------- Base ---------- */
@@ -204,7 +274,7 @@ body.body-shell-dashboard {
   gap: 16px;
   padding: 10px 20px;
   border-bottom: 1px solid var(--line);
-  background: rgba(5, 11, 20, 0.9);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
 }
@@ -267,7 +337,7 @@ body.body-shell-dashboard {
 .conn-pill[data-state="secure"] .conn-dot,
 .conn-pill[data-state="open"] .conn-dot {
   background: var(--ok);
-  box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.16);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 16%, transparent);
 }
 
 .conn-pill[data-state="trouble"] .conn-dot {
@@ -318,6 +388,17 @@ body.body-shell-dashboard {
   letter-spacing: 0.08em;
   color: var(--text);
   white-space: nowrap;
+}
+
+.security-words {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--text-soft);
+}
+
+.security-words-value {
+  color: var(--text);
+  word-spacing: 0.3em;
 }
 
 .security-pq {
@@ -388,6 +469,180 @@ body.body-shell-dashboard {
   text-align: center;
 }
 
+/* ---------- Camera and voice, black out and crop (Stage 40) ---------- */
+
+.sheet {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  border: 0;
+  color: var(--text);
+  background: var(--bg);
+}
+
+/* A modal dialog: the page behind it cannot be reached, by Tab or by a screen reader. */
+.sheet[open] {
+  display: grid;
+  place-items: center;
+}
+
+.sheet-panel {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 880px);
+  min-width: 0;
+}
+
+.sheet-head,
+.sheet-tools,
+.sheet-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.sheet-head {
+  justify-content: space-between;
+}
+
+.sheet-head .card-title,
+.sheet-meta {
+  margin: 0;
+}
+
+.sheet-meta {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.sheet-foot {
+  justify-content: flex-end;
+}
+
+.sheet-stage {
+  display: grid;
+  place-items: center;
+  min-height: min(48vh, 420px);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--inset);
+}
+
+.capture-preview,
+.capture-made,
+.editor-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 62vh;
+}
+
+.capture-preview {
+  width: 100%;
+  background: #000;
+}
+
+.capture-mirrored {
+  transform: scaleX(-1);
+}
+
+.capture-status {
+  margin: 0;
+  padding: 10px 14px;
+  color: var(--text-soft);
+  text-align: center;
+}
+
+.capture-status:empty {
+  display: none;
+}
+
+.capture-recording .capture-status::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  animation: recording-dot 1.2s ease-in-out infinite;
+}
+
+@keyframes recording-dot {
+  50% { opacity: 0.25; }
+}
+
+.editor-canvas {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-self: start;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--inset);
+}
+
+.segmented label {
+  position: relative;
+}
+
+.segmented input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.segmented span {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 18px;
+  border-radius: 999px;
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.segmented input:checked + span {
+  color: var(--text);
+  background: var(--accent-wash);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.segmented input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.segmented input:disabled + span {
+  opacity: 0.5;
+}
+
+@media (forced-colors: active) {
+  .segmented input:checked + span {
+    outline: 2px solid Highlight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .capture-recording .capture-status::before {
+    animation: none;
+  }
+}
+
 .idle-warning {
   position: fixed;
   left: 50%;
@@ -399,7 +654,7 @@ body.body-shell-dashboard {
   gap: 14px;
   width: min(640px, calc(100vw - 32px));
   padding: 14px 16px;
-  border: 1px solid rgba(251, 191, 119, 0.45);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
   border-radius: var(--radius-md);
   background: var(--surface-top);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
@@ -454,7 +709,7 @@ body.body-shell-dashboard {
   padding: 0 16px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.045);
+  background: color-mix(in srgb, var(--wash) 4.5%, transparent);
   color: var(--text);
   font: inherit;
   font-size: 0.95rem;
@@ -469,7 +724,7 @@ body.body-shell-dashboard {
 
 .btn:hover:not(:disabled) {
   background: var(--hover);
-  border-color: rgba(160, 205, 235, 0.46);
+  border-color: var(--line-bright);
 }
 
 .btn:active:not(:disabled) {
@@ -494,8 +749,8 @@ body.body-shell-dashboard {
 
 .btn-primary:disabled {
   opacity: 1;
-  background: rgba(98, 217, 255, 0.16);
-  color: rgba(238, 246, 252, 0.5);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: color-mix(in srgb, var(--text) 50%, transparent);
 }
 
 .btn-quiet {
@@ -505,13 +760,13 @@ body.body-shell-dashboard {
 }
 
 .btn-danger {
-  border-color: rgba(255, 155, 155, 0.4);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
   background: transparent;
   color: var(--danger);
 }
 
 .btn-danger:hover:not(:disabled) {
-  border-color: rgba(255, 155, 155, 0.7);
+  border-color: color-mix(in srgb, var(--danger) 70%, transparent);
   background: var(--danger-wash);
 }
 
@@ -694,18 +949,18 @@ body.body-shell-dashboard {
   justify-content: space-between;
   gap: 14px;
   padding: 14px 16px;
-  border: 1px solid rgba(251, 191, 119, 0.45);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
   border-radius: var(--radius-md);
   background: var(--warn-wash);
 }
 
 .notice[data-tone="error"] {
-  border-color: rgba(255, 155, 155, 0.5);
+  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
   background: var(--danger-wash);
 }
 
 .notice[data-tone="info"] {
-  border-color: rgba(98, 217, 255, 0.4);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   background: var(--accent-wash);
 }
 
@@ -765,7 +1020,7 @@ body.body-shell-dashboard {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.07);
+  background: color-mix(in srgb, var(--wash) 7%, transparent);
   font-size: 0.72rem;
 }
 
@@ -777,7 +1032,7 @@ body.body-shell-dashboard {
 }
 
 .step.is-active {
-  border-color: rgba(98, 217, 255, 0.55);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   background: var(--accent-wash);
   color: var(--text);
 }
@@ -788,13 +1043,13 @@ body.body-shell-dashboard {
 }
 
 .step.is-done {
-  border-color: rgba(110, 231, 183, 0.35);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
   color: var(--ok);
 }
 
 .step.is-done .step-index {
   background: var(--ok);
-  color: #03251a;
+  color: var(--ok-ink);
 }
 
 .guide-title {
@@ -889,7 +1144,7 @@ body.body-shell-dashboard {
   padding: 3px 12px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.04);
+  background: color-mix(in srgb, var(--wash) 4%, transparent);
   color: var(--text-soft);
   font-size: 0.8rem;
   font-weight: 650;
@@ -897,20 +1152,20 @@ body.body-shell-dashboard {
 }
 
 .chip[data-tone="ok"] {
-  border-color: rgba(110, 231, 183, 0.45);
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
   background: var(--ok-wash);
   color: var(--ok);
 }
 
 .chip[data-tone="wait"],
 .chip-wait {
-  border-color: rgba(251, 191, 119, 0.45);
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
   background: var(--warn-wash);
   color: var(--warn);
 }
 
 .chip[data-tone="bad"] {
-  border-color: rgba(255, 155, 155, 0.5);
+  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
   background: var(--danger-wash);
   color: var(--danger);
 }
@@ -1116,7 +1371,7 @@ body.body-shell-dashboard {
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.025);
+  background: color-mix(in srgb, var(--wash) 2.5%, transparent);
 }
 
 .invite-qr-canvas {
@@ -1140,8 +1395,8 @@ body.body-shell-dashboard {
 /* ---------- Encryption ---------- */
 
 #security-card[data-attention="true"] {
-  border-color: rgba(251, 191, 119, 0.6);
-  box-shadow: 0 0 0 3px rgba(251, 191, 119, 0.14), var(--shadow-card);
+  border-color: color-mix(in srgb, var(--warn) 60%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 14%, transparent), var(--shadow-card);
 }
 
 .disclosure {
@@ -1213,7 +1468,7 @@ details[open] > summary::before {
   position: relative;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.035);
+  background: color-mix(in srgb, var(--wash) 3.5%, transparent);
   color: var(--text);
   font: inherit;
   text-align: left;
@@ -1252,7 +1507,7 @@ details[open] > summary::before {
 }
 
 .choice[aria-pressed="true"] {
-  border-color: rgba(110, 231, 183, 0.6);
+  border-color: color-mix(in srgb, var(--ok) 60%, transparent);
   background: var(--ok-wash);
 }
 
@@ -1278,7 +1533,7 @@ details[open] > summary::before {
   padding: 20px;
   border: 2px dashed var(--line-strong);
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.02);
+  background: color-mix(in srgb, var(--wash) 2%, transparent);
   text-align: center;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease;
@@ -1300,13 +1555,13 @@ details[open] > summary::before {
 
 .dropzone.send-dropzone-staged {
   border-style: solid;
-  border-color: rgba(98, 217, 255, 0.5);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
   background: var(--accent-wash);
 }
 
 .dropzone.send-dropzone-drag {
   border-color: var(--accent);
-  background: rgba(98, 217, 255, 0.2);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 /* Files dragged over a page that takes them: the whole window is where they can go. */
@@ -1322,8 +1577,8 @@ body[data-drop]::before {
   inset: 12px;
   border: 2px dashed var(--accent);
   border-radius: var(--radius-lg);
-  background: rgba(5, 11, 20, 0.88);
-  box-shadow: 0 0 0 100vmax rgba(5, 11, 20, 0.88);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--bg) 88%, transparent);
 }
 
 body[data-drop]::after {
@@ -1356,7 +1611,7 @@ body[data-drop]::after {
   gap: 12px;
   margin: 4px 0;
   padding: 14px 16px;
-  border: 1px solid rgba(98, 217, 255, 0.35);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-radius: var(--radius-md);
   background: var(--surface-top);
 }
@@ -1417,7 +1672,7 @@ body[data-drop]::after {
 .overall-bar {
   height: 10px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--wash) 8%, transparent);
   overflow: hidden;
 }
 
@@ -1647,7 +1902,7 @@ body[data-drop]::after {
 .transfer-progress {
   height: 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--wash) 8%, transparent);
   overflow: hidden;
 }
 
@@ -1698,7 +1953,7 @@ body[data-drop]::after {
 .advanced {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: rgba(11, 24, 38, 0.6);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
 }
 
 .advanced-summary {
@@ -1765,12 +2020,12 @@ body[data-drop]::after {
 }
 
 .state-chip-ok {
-  border-color: rgba(110, 231, 183, 0.4);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
   color: var(--ok);
 }
 
 .state-chip-warn {
-  border-color: rgba(251, 191, 119, 0.35);
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
   color: var(--warn);
 }
 
@@ -1806,12 +2061,12 @@ body[data-drop]::after {
 }
 
 .preflight-pill-ok {
-  border-color: rgba(110, 231, 183, 0.4);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
   color: var(--ok);
 }
 
 .preflight-pill-warn {
-  border-color: rgba(251, 191, 119, 0.4);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
   color: var(--warn);
 }
 
@@ -1858,7 +2113,7 @@ body[data-drop]::after {
 
 .ledger-entry-attention,
 .ledger-entry-partial {
-  border-color: rgba(251, 191, 119, 0.4);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
 }
 
 .ledger-entry-head,
@@ -1881,13 +2136,13 @@ body[data-drop]::after {
 }
 
 .ledger-status-complete {
-  border-color: rgba(110, 231, 183, 0.4);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
   color: var(--ok);
 }
 
 .ledger-status-attention,
 .ledger-status-partial {
-  border-color: rgba(251, 191, 119, 0.4);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
   color: var(--warn);
 }
 
@@ -1908,7 +2163,7 @@ body[data-drop]::after {
 .ledger-progress {
   height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--wash) 8%, transparent);
   overflow: hidden;
 }
 
@@ -2012,6 +2267,19 @@ body[data-drop]::after {
   /* Phones install from the browser's own prompt and menu: the bar has no room for it. */
   #install-app {
     display: none;
+  }
+
+  /* Two buttons share the brand's row: About Ephera or Leave room, and Quick exit. On a
+     narrow phone the mark stands for the name, About is enough, and the buttons tighten. */
+  @media (max-width: 429px) {
+    .topbar:has(#disconnect:not([disabled]), #return-landing:not([hidden])) .topbar-name,
+    .topbar-wide {
+      display: none;
+    }
+
+    .topbar-actions .btn {
+      padding-inline: 12px;
+    }
   }
 
   .conn-pill {

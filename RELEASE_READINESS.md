@@ -79,7 +79,18 @@ nothing can be sent (`661ccd3`, five runs in a row here), and every job of `CI` 
 Stage 39 (the landing page brought up to date with the app and compared with the real
 alternatives, a calmer look for it with cards, motion and the four steps of a file's journey,
 and a tidier first screen on the dashboard) follows on 2026-12-18. Nothing about how files travel changes;
-its gates are under "Gates", and it is deployed after this commit.
+its gates are under "Gates". It went live on 2026-12-19 (`f8fcad4`): the live check passed
+(all 58 files and the headers the same) and so did the smoke test. In `CI`, `fast-checks`
+failed at one check of the layout gate: at 390 px, on the runner's wider fonts, the example
+of two screens sat mostly below the first screen, so it rightly stayed still while the test
+waited for it to move. The test now brings it into view first (`d47b031`), and every job of
+`CI` passed.
+
+Stage 40 (a photo, a video or a voice note made in the page, black out and crop before
+sending, a quick exit, the security code as four words to say on a call, hidden file names, a
+file's fingerprint checked on its own, and a light look that follows the device) follows on
+2026-12-19. No message between devices changes; its gates are under "Gates", and it is
+deployed after this commit.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -417,6 +428,23 @@ now cannot. The cards' stagger, first written as style attributes, was refused b
 security policy; it is in the style sheet. And the Play button of a file's journey took the
 full width under 560 px, as the page's buttons do there, and squeezed its heading at 320 px;
 the layout gate caught it.
+
+Then, on Stage 40 (camera and voice, black out and crop, a quick exit, the security code as
+four words, hidden file names, a file's fingerprint checked on its own, and a light look that
+follows the device), these were run again and passed, on Node 22: the zero-memory scan; `npm
+test`, with the word list's own test; the layout gate, with its new checks (the camera
+window, the black-out window and the fingerprint panel at every width, and three promises
+more), and again with DejaVu Sans; the fast E2E (57 scenario checks) and the full E2E (83
+scenario checks and the GC check), each with the new `capture-and-tools`; the cross-browser
+gate; the offline gate, all 9 pairings; the Cloudflare copy's tests; and the landing page's
+HTML check. Found on the way: in the light look the headings kept the near-white the
+landing page's style sheet gives the page, and were white on white; the dashboard now sets
+its own. The camera window waited for the camera's first picture before its shutter worked,
+so a camera that never sends one would have held it; it no longer waits. At 320 px in DejaVu
+Sans the top bar took three rows with Quick exit in it and pushed the start screen past its
+limit; below 430 px the mark now stands for the name. The fingerprint check first showed the
+worker's answer as if it were text; the new scenario caught it. And the two new windows were
+first overlays that Tab could leave; they are modal dialogs.
 
 | Gate | Command | Result |
 |---|---|---|

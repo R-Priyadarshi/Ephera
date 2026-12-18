@@ -111,6 +111,7 @@ const manualChapters = [
       ['Create a room', 'Always makes a brand-new room with a fresh ID and join key.'],
       ['While you wait', 'The room stays open for as long as the tab is. If the other device drops out before connecting, or the link to the server blips, the room comes back and the invite you already sent keeps working.'],
       ['Leave room', 'Ends the session on this device and clears its temporary state. It does not delete a file the receiver already saved.'],
+      ['Quick exit', 'At the top of the screen, or Esc twice. Leaves the room and puts a blank page in this one\'s place at once, so Back does not return to it. Nothing is asked first, so a transfer under way stops. The browser\'s own list of sites visited still has Ephera in it: use a private window to leave none.'],
       ['Room controls', 'Under Advanced. Shows the room ID and join key, and lets you create or join a room with values you type yourself.'],
       ['Change the join key', 'Owner only. Older invites stop letting anyone in, so share a new one afterwards.'],
       ['Close room for everyone', 'Owner only. Removes the room for both devices at once.'],
@@ -155,6 +156,9 @@ const manualChapters = [
       ['Waiting for the other device to accept', 'Shown on a batch until the other device answers. Cancel takes the offer back, and Declined means the other device refused it; either way nothing was sent. A dropped connection does not lose an offer: it is answered once the two devices are connected again.'],
       ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say Delivered.'],
       ['Messages', 'Type or paste text or a link under Send and press Send message, or Ctrl+Enter. It goes as soon as the devices are connected, even before the other one has chosen how to receive files, and is shown there with Copy, and Open link when it is a web address. A message is never saved. Tick Read once and it is gone from their screen when they close it.'],
+      ['Camera or voice', 'Take a photo, record a video or a voice note in the page, and it joins the files to send. It is never saved to the gallery, and a photo made here has no location or device details. A photo never turns the microphone on.'],
+      ['Black out or crop', 'Shown when photos are chosen. Drag over anything to cover it with solid black, or crop, one photo after another; Done puts the edited copies in their place. Tick Send smaller copies for photos at most 2,048 pixels across. It all happens on your device.'],
+      ['Hide file names', 'Files go as photo-1.jpg, video-1.mp4, file-1.pdf and so on, keeping only the ending a device needs to open them. A folder keeps its names, which are its layout.'],
       ['Paste', 'Pasting a screenshot, or files copied elsewhere, chooses them for sending as if they had been dropped.'],
       ['Speed and time left', 'While files move, the line at the top also says how fast they are going and about how long is left. Pictures show a small thumbnail on both devices.']
     ]
@@ -173,7 +177,7 @@ const manualChapters = [
       ['Clipboard and chat history', 'Copying puts the passphrase on the clipboard, and sending it puts it in a chat. Treat both as places where a secret can linger.'],
       ['Quantum-safe keys', 'On current browsers the two devices also agree their keys with ML\u2011KEM\u2011768, which is built to withstand quantum computers, and the security card says Quantum-safe. With an older browser on either side, the passphrase protects the files alone.'],
       ['The invite link\'s own check', 'A device that opens an invite link checks the connection with the link\'s secret before anything is sent. If it does not match, both screens say so and the connection ends. The secret never reaches the server.'],
-      ['Security code', 'Once connected, both screens show the same eight characters, worked out from the connection itself. If the codes match, nobody is in between. Show as QR code and Scan theirs let the cameras compare the whole code, which is stronger still. It matters most for nearby devices, which have no passphrase.']
+      ['Security code', 'Once connected, both screens show the same eight characters, worked out from the connection itself. If the codes match, nobody is in between. Show as QR code and Scan theirs let the cameras compare the whole code, which is stronger still. It matters most for nearby devices, which have no passphrase. On a call, read the same code as four words; they are not a secret and are safe to say aloud.']
     ]
   },
   {
@@ -197,6 +201,7 @@ const manualChapters = [
     title: 'What the extra panels are for',
     intro: 'Everything under Advanced describes the session in this tab. None of it is an account or a server-side history.',
     items: [
+      ['Check a file\'s fingerprint', 'Choose any file to see its fingerprint, with no room and nothing sent, and paste another to compare: all 64 characters, or the first 16 as the transfers show them. For a file that came another way, or a download published with its SHA-256.'],
       ['The status pill', 'At the top of the screen: not connected, waiting, connecting, or connected, whether the connection is direct or goes through a relay, and whether a passphrase is protecting the session.'],
       ['Browser check', 'Reports whether this browser has a secure page, folder saving, direct connections and clipboard access. Only direct connections are essential; everything else has a fallback.'],
       ['Connection details', 'The raw state of signaling, the direct channel, readiness, encryption and room role. Show live connection statistics adds numbers from the browser, with addresses and ports left out on purpose.'],

@@ -9,6 +9,7 @@ included in this repository, and remain under their own licenses.
 | jsQR | `client/vendor/jsQR.js` | Cosmo Wolfe and contributors, https://github.com/cozmo/jsQR | Apache License 2.0 |
 | React, React DOM and Scheduler | built into `client/landing-react/landing-react.js` | Copyright (c) Facebook, Inc. and its affiliates | MIT |
 | Sora, the font of the headings | `client/fonts/sora-latin-wght-normal.woff2` | Copyright 2019 The Sora Project Authors (https://github.com/sora-xor/sora-font) | SIL Open Font License 1.1 |
+| EFF short word list 1, the four words of the security code | `client/spoken-code.js` ("yo-yo" replaced by "yacht", as it sounds like "yoyo") | Electronic Frontier Foundation, https://www.eff.org/dice | Creative Commons Attribution 3.0 United States |
 | IBM Plex Mono, the font of small labels and codes | `client/fonts/ibm-plex-mono-latin-400-normal.woff2`, `client/fonts/ibm-plex-mono-latin-600-normal.woff2` | Copyright 2017 IBM Corp. All rights reserved. | SIL Open Font License 1.1 |
 
 The three font files are the Latin files of the packages `@fontsource-variable/sora` 5.3.0 and

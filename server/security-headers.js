@@ -15,6 +15,8 @@ const CONTENT_SECURITY_POLICY = [
   "script-src 'self'",
   "style-src 'self'",
   "img-src 'self' data: blob:",
+  // A video or a voice note made in the page (client/capture.js), played back from memory.
+  "media-src 'self' blob:",
   "connect-src 'self' ws: wss:",
 ].join('; ');
 

@@ -13,10 +13,14 @@ The old address, https://ephera.onrender.com, sends every visitor on to it.
 - No accounts, no server-side storage, no transfer history, no payload logs
 - Optional passphrase adds AES-256-GCM encryption on top of WebRTC's own, verified on both devices before anything is sent
 - Quantum-safe: every key also takes a secret the two devices agree with ML-KEM-768 and X25519, so a recording made today stays sealed even against a future quantum computer, with or without a passphrase
-- Proof a file is untouched: both devices show the same fingerprint (SHA-256) for every file, and each row says when they match
+- Proof a file is untouched: both devices show the same fingerprint (SHA-256) for every file, and each row says when they match; any file can also be checked under Advanced, with no room and nothing sent
 - Hide my address: one tick sends everything through Ephera's relay, so the other device never sees this device's address
 - Works in every current browser: files are saved straight into a folder where the browser allows it, and delivered as a normal download everywhere else
 - Files go without their hidden details, unless you untick it: where a photo or video was taken, and the camera, names, times and edit history in photos, videos, PDFs and Word, Excel and PowerPoint files
+- Made here, hidden first: **Camera or voice** makes a photo, a video or a voice note in the page that is never saved to the gallery; **Black out or crop** covers a face, a name or a number with solid black on the device before the photo leaves; **Hide file names** sends photo-1.jpg, file-1.pdf and so on
+- **Quick exit**: one press, or Esc twice, leaves the room and blanks the tab, and Back does not bring it back
+- The security code also reads as four words, to compare on a call
+- Light or dark as the device is set, with more contrast when it asks for it
 - No internet needed: two devices on the same Wi-Fi, or one on the other's hotspot, connect by showing each other a QR code, and no server takes part
 - Hosted on Cloudflare's free plan, where it answers at once at any hour; rooms live in memory only and Cloudflare's storage is never used
 

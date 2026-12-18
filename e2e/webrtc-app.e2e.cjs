@@ -7548,6 +7548,246 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: disguised names told before accepting, all three disguised files held until Save anyway ---`);
     }
 
+    // Stage 40: the code as four words, camera and voice, black out and crop, plain names,
+    // a file's fingerprint checked on its own, and the quick exit.
+    async function installFakeMedia(page) {
+      await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 480;
+        const ctx = canvas.getContext('2d');
+        let frame = 0;
+        setInterval(() => {
+          ctx.fillStyle = `hsl(${(frame += 7) % 360} 70% 50%)`;
+          ctx.fillRect(0, 0, 640, 480);
+        }, 40);
+        window.__fakeTracks = [];
+        navigator.mediaDevices.getUserMedia = async (want) => {
+          const tracks = [];
+          if (want.video) tracks.push(...canvas.captureStream(25).getVideoTracks());
+          if (want.audio) {
+            const audio = new AudioContext();
+            const tone = audio.createOscillator();
+            const out = audio.createMediaStreamDestination();
+            tone.connect(out);
+            tone.start();
+            tracks.push(...out.stream.getAudioTracks());
+          }
+          window.__fakeTracks.push(...tracks);
+          return new MediaStream(tracks);
+        };
+      });
+    }
+
+    // A PNG drawn in the page: white, with a blue square at (300, 200) to (380, 280) when asked.
+    async function makePng(page, width, height, square) {
+      const b64 = await page.evaluate(async ([w, h, sq]) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, w, h);
+        if (sq) {
+          ctx.fillStyle = '#00f';
+          ctx.fillRect(300, 200, 80, 80);
+        }
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let text = '';
+        for (const byte of bytes) text += String.fromCharCode(byte);
+        return btoa(text);
+      }, [width, height, square]);
+      return Buffer.from(b64, 'base64');
+    }
+
+    // A picture's size and its colours at the points asked, as the receiving page sees them.
+    function readPixels(page, buffer, points) {
+      return page.evaluate(async ([b64, pts]) => {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes]));
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(bitmap, 0, 0);
+        return {
+          width: bitmap.width,
+          height: bitmap.height,
+          colours: pts.map(([x, y]) => Array.from(ctx.getImageData(x, y, 1, 1).data.slice(0, 3))),
+        };
+      }, [buffer.toString('base64'), points]);
+    }
+
+    async function dragOn(page, selector, from, to) {
+      const box = await page.locator(selector).boundingBox();
+      const at = ([fx, fy]) => [box.x + fx * box.width, box.y + fy * box.height];
+      const [x0, y0] = at(from);
+      const [x1, y1] = at(to);
+      await page.mouse.move(x0, y0);
+      await page.mouse.down();
+      await page.mouse.move(x1, y1, { steps: 6 });
+      await page.mouse.up();
+    }
+
+    async function runCaptureAndPrivacyToolsScenario() {
+      const label = 'capture-and-tools';
+      const pair = await connectPair({ label, guestCtxOptions: { acceptDownloads: true } });
+      const { host: sender, guest: receiver } = pair;
+      const downloads = [];
+      receiver.on('download', (download) => downloads.push(download));
+      const received = async (n) => {
+        const deadline = Date.now() + 30_000;
+        while (downloads.length < n) {
+          if (Date.now() > deadline) throw new Error(`${downloads.length} of ${n} files arrived`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const got = downloads.splice(0, n);
+        return Promise.all(got.map(async (d) => ({ name: d.suggestedFilename(), bytes: fs.readFileSync(await d.path()) })));
+      };
+      const sendNow = async () => {
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+      };
+      const capture = (state) => sender.waitForFunction((s) => window.__epheraE2E.capture === s, state, { timeout: 15_000 });
+      try {
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): the security code reads as the same four words on both devices ---`);
+        const words = [];
+        for (const page of [sender, receiver]) {
+          const handle = await page.waitForFunction(() => window.__epheraE2E.securityWords || false, null, { timeout: 10_000 });
+          const shown = await page.evaluate(() => !document.getElementById('security-words').hidden && document.getElementById('security-words-value').textContent);
+          words.push([await handle.jsonValue(), shown]);
+        }
+        if (words[0][0] !== words[1][0] || words[0][0] !== words[0][1] || !/^[a-z]{3,5}( [a-z]{3,5}){3}$/.test(words[0][0])) {
+          throw new Error(`Words: ${JSON.stringify(words)}`);
+        }
+
+        console.log(`--- E2E (${label}): a photo and a voice note made in the page, sent with nothing else in them ---`);
+        await installFakeMedia(sender);
+        await sender.click('#open-capture');
+        await capture('live');
+        await sender.click('#capture-shoot');
+        await capture('review');
+        await sender.click('#capture-use');
+        await capture('used');
+        await sender.click('#capture-view .segmented label:nth-child(3)');
+        await capture('live');
+        await sender.click('#capture-shoot');
+        await capture('recording');
+        await sender.waitForTimeout(1500);
+        await sender.click('#capture-shoot');
+        await capture('review');
+        await sender.click('#capture-use');
+        await capture('used');
+        // An Esc that closes the camera is not half of a quick exit.
+        await sender.keyboard.press('Escape');
+        await sender.keyboard.press('Escape');
+        await capture('closed');
+        await sender.waitForTimeout(300);
+        const afterClose = await sender.evaluate(() => ({
+          url: location.href,
+          live: window.__fakeTracks.filter((t) => t.readyState === 'live').length,
+          summary: document.getElementById('send-selection-summary').textContent,
+        }));
+        if (!afterClose.url.startsWith('http') || afterClose.live !== 0 || !afterClose.summary.startsWith('2 files ready to send')) {
+          throw new Error(`After the camera: ${JSON.stringify(afterClose)}`);
+        }
+        await sendNow();
+        const [photo, voice] = (await received(2)).sort((x, y) => x.name.localeCompare(y.name));
+        const jpeg = photo.bytes;
+        if (photo.name !== 'photo-1.jpg' || jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg.includes(Buffer.from('Exif'))) {
+          throw new Error(`The photo: ${photo.name}, ${jpeg.length} bytes`);
+        }
+        const head = voice.bytes.subarray(0, 12);
+        const recording = head.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) || head.includes(Buffer.from('ftyp')) || head.subarray(0, 4).toString('latin1') === 'OggS';
+        if (!/^voice-1\.(webm|m4a|ogg)$/.test(voice.name) || !recording || voice.bytes.length < 500) {
+          throw new Error(`The voice note: ${voice.name}, ${voice.bytes.length} bytes`);
+        }
+
+        console.log(`--- E2E (${label}): blacked out and cropped on the sending device, and a smaller copy ---`);
+        const chart = await makePng(sender, 400, 300, true);
+        const wide = await makePng(sender, 3000, 2000, false);
+        await sender.setInputFiles('#file-input', [
+          { name: 'chart.png', mimeType: 'image/png', buffer: chart },
+          { name: 'wide.png', mimeType: 'image/png', buffer: wide },
+        ]);
+        await sender.waitForFunction(() => !document.getElementById('edit-photos').hidden, null, { timeout: 10_000 });
+        await sender.click('#edit-photos');
+        await sender.waitForFunction(() => window.__epheraE2E.editor === 'shown', null, { timeout: 10_000 });
+        await dragOn(sender, '#editor-canvas', [0.1, 0.1], [0.5, 0.5]);
+        await sender.waitForFunction(() => window.__epheraE2E.editorDrawn === 1, null, { timeout: 5_000 });
+        await sender.click('#editor-view .segmented label:nth-child(2)');
+        await dragOn(sender, '#editor-canvas', [0.05, 0.05], [0.95, 0.95]);
+        await sender.waitForFunction(() => window.__epheraE2E.editorDrawn === 2, null, { timeout: 5_000 });
+        await sender.click('#editor-next');
+        await sender.waitForFunction(() => window.__epheraE2E.editor === 'shown', null, { timeout: 10_000 });
+        await sender.check('#editor-smaller');
+        await sender.click('#editor-done');
+        await sender.waitForFunction(() => window.__epheraE2E.editor === 'closed', null, { timeout: 20_000 });
+        await sendNow();
+        const edited = (await received(2)).sort((x, y) => x.name.localeCompare(y.name));
+        // Cropped to (20, 15)-(380, 285): the box (40, 30)-(200, 150) sits at (20, 15)-(180, 135).
+        const one = await readPixels(receiver, edited[0].bytes, [[100, 75], [330, 240], [250, 40]]);
+        const two = await readPixels(receiver, edited[1].bytes, [[1000, 600]]);
+        const near = (n, want) => Math.abs(n - want) <= 3;
+        const is = (c, rgb) => c.every((v, i) => Math.abs(v - rgb[i]) <= 8);
+        if (edited[0].name !== 'chart.png' || !near(one.width, 360) || !near(one.height, 270)
+          || !is(one.colours[0], [0, 0, 0]) || !is(one.colours[1], [0, 0, 255]) || !is(one.colours[2], [255, 255, 255])) {
+          throw new Error(`The edited photo: ${edited[0].name} ${JSON.stringify(one)}`);
+        }
+        if (edited[1].name !== 'wide.png' || two.width !== 2048 || two.height !== 1365 || !is(two.colours[0], [255, 255, 255])) {
+          throw new Error(`The smaller photo: ${edited[1].name} ${JSON.stringify(two)}`);
+        }
+
+        console.log(`--- E2E (${label}): plain names hide what files are called ---`);
+        await sender.check('#plain-names');
+        await sender.setInputFiles('#file-input', [
+          { name: 'Letter to Sam.txt', mimeType: 'text/plain', buffer: Buffer.from('Dear Sam\n') },
+          { name: 'holiday.png', mimeType: 'image/png', buffer: PNG_1PX },
+        ]);
+        await sendNow();
+        const plain = (await received(2)).map((f) => f.name).sort();
+        if (plain.join() !== 'file-1.txt,photo-1.png') throw new Error(`Plain names: ${plain}`);
+        await sender.uncheck('#plain-names');
+
+        console.log(`--- E2E (${label}): a file's fingerprint, checked with no transfer ---`);
+        const loose = crypto.randomBytes(200_000);
+        const hex = crypto.createHash('sha256').update(loose).digest('hex');
+        await receiver.setInputFiles('#fingerprint-file', { name: 'from-a-usb-stick.bin', mimeType: 'application/octet-stream', buffer: loose });
+        await receiver.waitForFunction((h) => window.__epheraE2E.checkedFingerprint === h, hex, { timeout: 15_000 });
+        await receiver.click('#advanced-panel > summary');
+        await receiver.click('#fingerprint-panel > summary');
+        const changed = `${hex.slice(0, 63)}${hex.endsWith('0') ? '1' : '0'}`;
+        const verdicts = [];
+        for (const typed of [hex.slice(0, 16).toUpperCase().match(/.{4}/g).join(' '), hex, changed, 'not a fingerprint']) {
+          await receiver.fill('#fingerprint-compare', typed);
+          verdicts.push(await receiver.evaluate(() => window.__epheraE2E.fingerprintVerdict));
+        }
+        if (verdicts.join() !== 'ok,ok,warn,invalid') throw new Error(`Fingerprint verdicts: ${verdicts}`);
+
+        console.log(`--- E2E (${label}): Esc once does nothing, Esc twice leaves at once ---`);
+        await receiver.locator('body').click({ position: { x: 5, y: 5 } });
+        const before = await receiver.evaluate(() => history.length);
+        await receiver.keyboard.press('Escape');
+        await receiver.waitForTimeout(900);
+        await receiver.keyboard.press('Escape');
+        await receiver.waitForTimeout(300);
+        if (receiver.url() === 'about:blank') throw new Error('Two Esc presses far apart left the page');
+        await receiver.keyboard.press('Escape');
+        await receiver.keyboard.press('Escape');
+        await receiver.waitForURL('about:blank', { timeout: 10_000 });
+        const after = await receiver.evaluate(() => history.length);
+        if (after !== before) throw new Error(`History: ${before} entries before, ${after} after`);
+        await sender.waitForFunction(() => document.getElementById('activity-panel').textContent.includes('The other device left the room'), null, { timeout: 10_000 });
+      } finally {
+        await closePair(pair);
+      }
+      console.log(`--- E2E (${label}) PASS: four words alike, photo and voice made in the page, blacked out and cropped, plain names, fingerprint checked, quick exit ---`);
+    }
+
     async function runConnectDeadlineScenario() {
       const label = 'connect-deadline';
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
@@ -7755,6 +7995,7 @@ async function run() {
       await runSeenOnceScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
+      await runCaptureAndPrivacyToolsScenario();
       return;
     }
 
@@ -7908,6 +8149,7 @@ async function run() {
       await runSeenOnceScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
+      await runCaptureAndPrivacyToolsScenario();
 
       if (PERF) {
         await runScenario({
@@ -8133,6 +8375,7 @@ async function run() {
     await runSeenOnceScenario();
     await runForgetScenario();
     await runDisguisedFilesScenario();
+    await runCaptureAndPrivacyToolsScenario();
 
     await runScenario({
       label: 'gc-sessions',

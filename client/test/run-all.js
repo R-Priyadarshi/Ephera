@@ -36,6 +36,7 @@ import { runFingerprintTest } from './fingerprint.test.js';
 import { runPdfDetailsTest } from './pdf-details.test.js';
 import { runOfficeDetailsTest } from './office-details.test.js';
 import { runFileCheckTest } from './file-check.test.js';
+import { runSpokenCodeTest } from './spoken-code.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -78,6 +79,7 @@ async function main() {
   await runPdfDetailsTest();
   await runOfficeDetailsTest();
   await runFileCheckTest();
+  await runSpokenCodeTest();
 }
 
 main().catch((err) => {

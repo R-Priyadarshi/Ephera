@@ -11,7 +11,8 @@ const groups = [
       ['Encrypted end to end', 'Files travel encrypted from one browser to the other, with Ephera\'s own encryption on top of the browser\'s. A relay that carries them cannot read them.'],
       ['Quantum-safe', 'On current browsers the keys are also agreed with ML\u2011KEM\u2011768, so a recording made today stays closed even to a future quantum computer.'],
       ['Checked, not assumed', 'Each invite link carries a secret of its own that never reaches the server, and the two devices use it to prove nobody is in between. Both screens also show a security code the cameras can compare.'],
-      ['Honest about the route', 'The page says whether the two devices are connected directly or through a relay.']
+      ['Honest about the route', 'The page says whether the two devices are connected directly or through a relay.'],
+      ['Four words for a call', 'The security code also reads as four short words, to compare out loud. They are not a secret; the passphrase is.']
     ]
   },
   {
@@ -21,7 +22,8 @@ const groups = [
       ['Nothing stored', 'No upload, no account, no history, and no copy on a server. Nothing is kept in the browser either.'],
       ['The server only introduces', 'It helps the two browsers find each other and steps aside. It never receives a file, a file name or the passphrase.'],
       ['Seen once', 'Send a photo or a message to be seen once: it is shown, never saved, and gone when it is closed.'],
-      ['Clears itself', 'A page left unused for ten minutes warns you, then leaves the room and clears everything. Never during a transfer.']
+      ['Clears itself', 'A page left unused for ten minutes warns you, then leaves the room and clears everything. Never during a transfer.'],
+      ['Quick exit', 'One press, or Esc twice, leaves the room and blanks the tab at once, and Back does not bring it back.']
     ]
   },
   {
@@ -31,7 +33,8 @@ const groups = [
       ['Hidden details removed', 'Before photos, videos, PDFs and Office files leave, Ephera takes out the location and the camera, names, dates and edit history inside them, unless you keep them.'],
       ['Your address, hidden', 'Tick Hide my address and the other device sees the relay\'s address in place of yours.'],
       ['A fingerprint for every file', 'Both screens show the same fingerprint when what arrived is exactly what was sent.'],
-      ['Disguised files caught', 'A program dressed up as a photo or a document is pointed out before you accept it.']
+      ['Disguised files caught', 'A program dressed up as a photo or a document is pointed out before you accept it.'],
+      ['Black out before sending', 'Cover a face, a name or a number with solid black, or crop, on your own device. Unlike a blur, nothing under it can be brought back.']
     ]
   }
 ];

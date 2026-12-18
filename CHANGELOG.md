@@ -1,5 +1,45 @@
 # Changelog
 
+## 2026-12-19
+
+### Make it here, hide it first, leave at once (Stage 40)
+
+- **Camera or voice.** Under the send buttons: take a photo, record a video or a voice note
+  in the page, look at it, and add it to the files to send. Nothing is saved to the gallery
+  or anywhere else; a photo is a frame drawn on a canvas, with no location and no device
+  details, and a recording is what the browser writes, which has none either. Only the device
+  the mode needs is turned on, so a photo never asks for the microphone, and both are off the
+  moment the window closes. A camera that faces you is shown mirrored, as a mirror would.
+- **Black out or crop.** Shown when photos are chosen. Drag over a face, a name or a number to
+  cover it with solid black, or drag to crop, one photo after another, with Undo; Done puts
+  the edited copies in place of the originals. The new picture is drawn from scratch, so
+  nothing under a box can be brought back, as it could from a blur, and none of the
+  original's hidden details go with it. Send smaller copies makes them at most 2,048 pixels
+  across. PNG stays PNG; other photos become JPEG.
+- **Quick exit.** A button at the top, or Esc twice: the page goes blank at once, the other
+  device is told, and a blank page takes this one's place in the tab's history, so Back does
+  not return to it. Nothing is asked first. An Esc that closes a window is not counted.
+- **The security code as four words.** The same 40 bits as the eight characters, read as four
+  words of three to five letters (`client/spoken-code.js`), for comparing on a call. Words:
+  the EFF's short word list 1, by the Electronic Frontier Foundation, under the Creative
+  Commons Attribution 3.0 US licence, with "yo-yo" changed to "yacht" because it sounds like
+  "yoyo", also on the list.
+- **Hide file names.** A tick box under Send: files go as photo-1.jpg, video-1.mp4, audio-1.m4a
+  or file-1.pdf, by their type, keeping only the ending. The offer and both rows show that
+  name. Not offered for a folder, whose names are its layout.
+- **Check a file's fingerprint.** Under Advanced: any file, with no room and nothing sent,
+  shows the fingerprint a transfer shows; paste another, all 64 characters or the first 16, to
+  compare. For a file that came another way, or a download published with its SHA-256.
+- **Light, and more contrast.** The app follows the device: light when it is set to light,
+  stronger lines and louder quiet text when it asks for more contrast. Every text colour is
+  at least 4.5:1 on every surface. The dark look is unchanged to the pixel: its fixed colours
+  are now written from the colour names they already matched. The landing page keeps its own
+  colours.
+- **The landing page says so.** A promise in each of its three groups (four words for a call,
+  quick exit, black out before sending) and the new parts in its guide.
+- The page's security policy lets audio and video play from the page's own memory
+  (`media-src 'self' blob:`), for the recording just made; nothing else changes.
+
 ## 2026-12-18
 
 ### The landing page catches up with the app, and a calmer look (Stage 39)

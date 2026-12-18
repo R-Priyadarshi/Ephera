@@ -89,6 +89,9 @@ import { cleanFiles } from './hidden-details.js';
 import { ArrivalAlerts } from './alerts.js';
 import { sanitizeRoomJoinKey, sanitizeLinkKey, parseInvitePackageText } from './invite-package.js';
 import { checkReceivedFile, photoType, HEAD_BYTES } from './file-check.js';
+import { spokenCode } from './spoken-code.js';
+import { Capture, captureSupported } from './capture.js';
+import { PhotoEditor, editable } from './photo-edit.js';
 import { buildInviteQrPayload } from './invite-qr.js';
 import { CpaceRun, POINT_BYTES } from './cpace.js';
 import { makeJoinCode, formatJoinCode, readJoinCode, joinCodeRun, joinCodesSupported } from './join-code.js';
@@ -701,6 +704,8 @@ const securityCopyEl = document.getElementById('security-copy');
 const securityCodeEl = document.getElementById('security-code');
 const securityPqEl = document.getElementById('security-pq');
 const securityCodeValueEl = document.getElementById('security-code-value');
+const securityWordsEl = document.getElementById('security-words');
+const securityWordsValueEl = document.getElementById('security-words-value');
 const securityCheckedEl = document.getElementById('security-checked');
 const securityScanEl = document.getElementById('security-scan');
 const checkShowBtn = document.getElementById('check-show');
@@ -735,6 +740,12 @@ const receiveCopyEl = document.getElementById('receive-copy');
 const sendChipEl = document.getElementById('send-chip');
 const stripLocationInput = document.getElementById('strip-location');
 const stripDetailsInput = document.getElementById('strip-details');
+const plainNamesRowEl = document.getElementById('plain-names-row');
+const plainNamesInput = document.getElementById('plain-names');
+const openCaptureBtn = document.getElementById('open-capture');
+const editPhotosBtn = document.getElementById('edit-photos');
+const captureViewEl = document.getElementById('capture-view');
+const editorViewEl = document.getElementById('editor-view');
 const askEachBatchInput = document.getElementById('ask-each-batch');
 const alertSoundInput = document.getElementById('alert-sound');
 const alertPopupsRow = document.getElementById('alert-popups-row');
@@ -3551,7 +3562,14 @@ function renderSecurityCode(code) {
   // With several devices, each line of the device list shows its own code instead.
   if (securityCodeEl) securityCodeEl.hidden = !code || (multiDevice() && links.length > 1);
   if (securityCodeValueEl) securityCodeValueEl.textContent = code;
-  if (E2E_STATE) E2E_STATE.securityCode = code;
+  // The same 40 bits as four words, for a call (client/spoken-code.js).
+  const words = spokenCode(code, SECURITY_CODE_ALPHABET).join(' ');
+  if (securityWordsEl) securityWordsEl.hidden = !words || !securityCodeEl || securityCodeEl.hidden;
+  if (securityWordsValueEl) securityWordsValueEl.textContent = words;
+  if (E2E_STATE) {
+    E2E_STATE.securityCode = code;
+    E2E_STATE.securityWords = words;
+  }
   renderSecurityCheck();
 }
 
@@ -4798,6 +4816,9 @@ function syncOutboundSelectionSummary() {
     text = `${count} files ready to send${sizeText}.`;
   }
   sendSelectionSummaryEl.textContent = count > 0 ? `${text}${detailsNote()}` : text;
+  // A folder's names are its shape: it goes as it is.
+  if (plainNamesRowEl) plainNamesRowEl.hidden = pendingOutboundSource === 'folder';
+  if (editPhotosBtn) editPhotosBtn.hidden = !editorViewEl || !pendingOutboundEntries.some((entry) => editable(entry.file));
 }
 
 function setPendingOutboundEntries(entries, source = 'none') {
@@ -4925,9 +4946,83 @@ function entriesToSend(entries) {
     E2E_STATE.locationsRemoved = (E2E_STATE.locationsRemoved || 0) + located.n;
     E2E_STATE.detailsRemoved = (E2E_STATE.detailsRemoved || 0) + detailed.n;
   }
-  return entries.map((entry) => {
+  const cleaned = entries.map((entry) => {
     const result = byFile.get(entry.file);
     return result && result.file !== entry.file ? { ...entry, file: result.file } : entry;
+  });
+  if (!plainNamesInput || !plainNamesInput.checked || pendingOutboundSource === 'folder') return cleaned;
+  addActivity('transfer', `${countOf(cleaned.length, 'file')} sent under plain names`);
+  return withPlainNames(cleaned);
+}
+
+/* ---------- Camera and voice, black out and crop (Stage 40) ----------
+ *
+ * What is made in the page joins what is already chosen, as a pasted file does; a chosen
+ * folder goes as a folder, so a photo starts a new list. An edited photo takes its
+ * original's place in the list, under the same name.
+ */
+function addOutboundFiles(files) {
+  const keep = pendingOutboundSource === 'folder' ? [] : pendingOutboundEntries;
+  setPendingOutboundEntries([...keep, ...buildOutboundEntriesFromInput(files)], 'files');
+  updateSendButton();
+}
+
+const capture = captureViewEl && captureSupported()
+  ? new Capture(captureViewEl, {
+    onFile: (file) => addOutboundFiles([file]),
+    onState: (state) => { if (E2E_STATE) E2E_STATE.capture = state; },
+  })
+  : null;
+if (openCaptureBtn && capture) {
+  openCaptureBtn.hidden = false;
+  openCaptureBtn.onclick = () => capture.open(openCaptureBtn);
+}
+
+const photoEditor = editorViewEl
+  ? new PhotoEditor(editorViewEl, {
+    onState: (state) => {
+      if (!E2E_STATE) return;
+      E2E_STATE.editor = state;
+      if (state === 'drawn') E2E_STATE.editorDrawn = (E2E_STATE.editorDrawn || 0) + 1;
+    },
+  })
+  : null;
+if (editPhotosBtn && photoEditor) {
+  editPhotosBtn.onclick = async () => {
+    const photos = pendingOutboundEntries.filter((entry) => editable(entry.file)).map((entry) => entry.file);
+    if (!photos.length) return;
+    const changed = await photoEditor.edit(photos, editPhotosBtn);
+    if (!changed.size) return;
+    setPendingOutboundEntries(pendingOutboundEntries.map((entry) => {
+      const file = changed.get(entry.file);
+      if (!file) return entry;
+      const relativePath = entry.relativePath ? entry.relativePath.replace(/[^/]*$/, file.name) : entry.relativePath;
+      return { ...entry, file, name: sanitizeFileName(file.name) || entry.name, relativePath };
+    }), pendingOutboundSource);
+    addActivity('transfer', `${countOf(changed.size, 'photo')} edited before sending`);
+    updateSendButton();
+  };
+}
+
+/* ---------- Plain names (Stage 40) ----------
+ *
+ * A name can say more than the file: whose it is, where, what it is about. Ticked, each file
+ * goes as photo-1.jpg, video-1.mp4, audio-1.m4a or file-1.pdf, by its type, keeping only the
+ * ending a device needs to open it. The offer, the transfer and both rows show that name, so
+ * the two people talk about the same file. Wrapping a file copies none of its bytes.
+ */
+const PLAIN_STEMS = [['image/', 'photo'], ['video/', 'video'], ['audio/', 'audio']];
+
+function withPlainNames(entries) {
+  const counts = new Map();
+  return entries.map((entry) => {
+    const { file } = entry;
+    const type = String(file.type || '');
+    const stem = (PLAIN_STEMS.find(([prefix]) => type.startsWith(prefix)) || [null, 'file'])[1];
+    counts.set(stem, (counts.get(stem) || 0) + 1);
+    const ending = /\.([a-z0-9]{1,8})$/i.exec(file.name || '');
+    const name = `${stem}-${counts.get(stem)}${ending ? `.${ending[1].toLowerCase()}` : ''}`;
+    return { ...entry, file: new File([file], name, { type: file.type }), name };
   });
 }
 
@@ -5197,6 +5292,80 @@ function digestAway(blob) {
 // Sixteen of the sixty-four characters, in fours: enough to compare by eye.
 function shortFingerprint(hex) {
   return hex.slice(0, 16).toUpperCase().match(/.{4}/g).join(' ');
+}
+
+/* ---------- Check a file's fingerprint (Stage 40) ----------
+ *
+ * Any file, with or without a room, read here and sent nowhere. It shows what a transfer
+ * shows, so a file that came another way can be held against one that came through Ephera,
+ * or against the SHA-256 a download publishes. Pasted, the first 16 characters will do.
+ */
+const fingerprintFileInput = document.getElementById('fingerprint-file');
+const fingerprintResultEl = document.getElementById('fingerprint-result');
+const fingerprintNameEl = document.getElementById('fingerprint-name');
+const fingerprintCodeEl = document.getElementById('fingerprint-code');
+const fingerprintCopyBtn = document.getElementById('fingerprint-copy');
+const fingerprintCompareInput = document.getElementById('fingerprint-compare');
+const fingerprintVerdictEl = document.getElementById('fingerprint-verdict');
+let checkedFingerprint = '';
+let fingerprintChecks = 0;
+
+function renderFingerprintVerdict() {
+  const wanted = fingerprintCompareInput.value.replace(/[\s:-]/g, '').toLowerCase();
+  let text = '';
+  let tone = '';
+  if (wanted && checkedFingerprint) {
+    if (!/^(?:[0-9a-f]{16}|[0-9a-f]{64})$/.test(wanted)) {
+      text = 'A fingerprint is 64 characters of 0-9 and A-F, or the first 16 of them.';
+    } else if (checkedFingerprint.startsWith(wanted)) {
+      tone = 'ok';
+      text = `The same: ${wanted.length === 64 ? 'all 64' : 'the first 16'} characters match.`;
+    } else {
+      tone = 'warn';
+      text = 'Not the same: this is a different file, or a changed one.';
+    }
+  } else if (wanted) {
+    text = 'Choose the file to compare.';
+  }
+  fingerprintVerdictEl.textContent = text;
+  fingerprintVerdictEl.className = `hint${tone ? ` transfer-outcome-${tone}` : ''}`;
+  if (E2E_STATE) E2E_STATE.fingerprintVerdict = tone || (text ? 'invalid' : '');
+}
+
+if (fingerprintFileInput && fingerprintResultEl && fingerprintCompareInput && fingerprintVerdictEl) {
+  fingerprintFileInput.onchange = async () => {
+    const file = fingerprintFileInput.files && fingerprintFileInput.files[0];
+    fingerprintFileInput.value = '';
+    if (!file) return;
+    const turn = ++fingerprintChecks;
+    checkedFingerprint = '';
+    fingerprintResultEl.hidden = false;
+    fingerprintNameEl.textContent = sanitizeFileName(file.name) || 'The file';
+    fingerprintCodeEl.textContent = 'Reading…';
+    fingerprintCodeEl.removeAttribute('title');
+    fingerprintCopyBtn.hidden = true;
+    renderFingerprintVerdict();
+    let hex = '';
+    try {
+      hex = hexId(await fingerprintFile(file));
+    } catch {}
+    // A newer choice has its own reading.
+    if (turn !== fingerprintChecks) return;
+    checkedFingerprint = hex;
+    fingerprintCodeEl.textContent = hex ? shortFingerprint(hex) : 'Could not be read';
+    if (hex) fingerprintCodeEl.title = hex;
+    fingerprintCopyBtn.hidden = !hex;
+    renderFingerprintVerdict();
+    if (E2E_STATE) E2E_STATE.checkedFingerprint = hex;
+  };
+  fingerprintCompareInput.oninput = renderFingerprintVerdict;
+  fingerprintCopyBtn.onclick = () => {
+    copyText(checkedFingerprint).then((ok) => {
+      if (!ok) return;
+      fingerprintCopyBtn.textContent = 'Copied';
+      setTimeout(() => { fingerprintCopyBtn.textContent = 'Copy'; }, 2000);
+    }).catch(() => {});
+  };
 }
 
 const META_FLAG_ENCRYPTED = 0x01;
@@ -11018,7 +11187,10 @@ if (seenOnceEl) {
   seenOnceEl.addEventListener('dragstart', (event) => event.preventDefault());
 }
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && seenOnceOpen) closeSeenOnce();
+  if (event.key !== 'Escape' || !seenOnceOpen) return;
+  // This Esc was for the photo, not for a quick exit.
+  event.preventDefault();
+  closeSeenOnce();
 });
 // Turning to another tab or app is leaving it.
 document.addEventListener('visibilitychange', () => {
@@ -12624,9 +12796,47 @@ disconnectBtn.onclick = async () => {
 };
 sendFileBtn.onclick = sendSelectedFile;
 
+/* ---------- Quick exit (Stage 40) ----------
+ *
+ * For when someone else comes to the screen. One press, or Esc twice, blanks the page at
+ * once, says goodbye to the room and puts an empty page in this one's place in the tab's
+ * history, so Back does not return to it. Nothing is asked first: a transfer under way is
+ * dropped. Ephera keeps nothing, so nothing is left behind to clear; the browser's own list
+ * of sites visited is the browser's.
+ */
+const quickExitBtn = document.getElementById('quick-exit');
+const QUICK_EXIT_ESC_MS = 700;
+let quickExiting = false;
+let lastEscape = -Infinity;
+
+async function quickExit() {
+  if (quickExiting) return;
+  quickExiting = true;
+  document.body.hidden = true;
+  try {
+    announceLeaving();
+    if (offline) await link.letGoodbyeLeave();
+    cleanup();
+  } catch {}
+  location.replace('about:blank');
+}
+
+if (quickExitBtn) quickExitBtn.onclick = quickExit;
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || event.repeat || event.isComposing) return;
+  // An Esc that closed something was for that.
+  if (event.defaultPrevented) {
+    lastEscape = -Infinity;
+    return;
+  }
+  if (event.timeStamp - lastEscape < QUICK_EXIT_ESC_MS) quickExit();
+  else lastEscape = event.timeStamp;
+});
+
 // Closing or reloading mid-transfer loses the transfer for good, so ask first.
 // The teardown itself runs on pagehide, i.e. only once the page really goes.
 window.addEventListener('beforeunload', (event) => {
+  if (quickExiting) return;
   if (!hasLiveTransfers() && !links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0)) return;
   event.preventDefault();
   // Legacy browsers need a return value to show their own generic prompt.

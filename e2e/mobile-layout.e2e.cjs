@@ -103,7 +103,9 @@ async function readLayout(page, mode) {
     const checkSiblingOverlaps = (selector) => {
       const parent = document.querySelector(selector);
       if (!parent || !visible(parent)) return;
-      const children = [...parent.children].filter(visible);
+      // A modal dialog (Stage 40) sits in the top layer, over the page by design, not beside
+      // its siblings; what is inside it is checked like the rest.
+      const children = [...parent.children].filter((child) => visible(child) && !child.matches(':modal'));
       for (let first = 0; first < children.length; first += 1) {
         for (let second = first + 1; second < children.length; second += 1) {
           const a = children[first].getBoundingClientRect();
@@ -129,6 +131,10 @@ async function readLayout(page, mode) {
         '.transfer-grid',
         '#transfers',
         '.advanced-body',
+        '.sheet[open] .sheet-head',
+        '.sheet[open] .sheet-tools',
+        '.sheet[open] .segmented',
+        '.sheet[open] .sheet-foot',
       ]) {
         checkSiblingOverlaps(selector);
       }
@@ -814,6 +820,34 @@ async function runViewport(browser, baseUrl, width) {
         await peer.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-received-${width}.png`), fullPage: true });
       }
 
+      // 4b. Stage 40: the camera window and the black-out window fit this width.
+      await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 480;
+        canvas.getContext('2d').fillRect(0, 0, 640, 480);
+        navigator.mediaDevices.getUserMedia = async () => canvas.captureStream(5);
+      });
+      await page.locator('#open-capture').click();
+      await page.waitForFunction(() => !document.querySelector('#capture-shoot').disabled, null, { timeout: 10_000 });
+      await assertVisible(page, ['#capture-view .segmented', '#capture-preview', '#capture-shoot', '#capture-close'], `camera ${width}px`);
+      assertLayout(await readLayout(page, 'dashboard'), `camera ${width}px`);
+      await page.locator('#capture-close').click();
+      const picture = await page.evaluate(async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1200;
+        canvas.height = 800;
+        canvas.getContext('2d').fillRect(0, 0, 1200, 800);
+        const bytes = new Uint8Array(await (await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))).arrayBuffer());
+        return btoa(String.fromCharCode(...bytes));
+      });
+      await page.locator('#file-input').setInputFiles([{ name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from(picture, 'base64') }]);
+      await page.locator('#edit-photos').click();
+      await page.waitForFunction(() => !document.querySelector('#editor-canvas').hidden, null, { timeout: 10_000 });
+      await assertVisible(page, ['#editor-view .segmented', '#editor-canvas', '#editor-undo', '#editor-smaller', '#editor-done'], `black out ${width}px`);
+      assertLayout(await readLayout(page, 'dashboard'), `black out ${width}px`);
+      await page.locator('#editor-cancel').click();
+
       // 5. Everything under "Advanced" must hold up at this width too.
       await page.evaluate(() => {
         document.querySelector('#advanced-panel').open = true;
@@ -821,6 +855,8 @@ async function runViewport(browser, baseUrl, width) {
         document.querySelector('#security-more').open = true;
       });
       await assertVisible(page, [
+        '#fingerprint-panel',
+        '#fingerprint-compare',
         '#operator-console',
         '#room-id',
         '#transfer-advanced',
