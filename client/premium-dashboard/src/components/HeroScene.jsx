@@ -1,9 +1,10 @@
 import DeviceScene from './DeviceScene';
 
 const proofPoints = [
-  'Nothing stored on a server',
-  'Encrypted with a passphrase',
-  'Survives a dropped connection'
+  'Nothing stored, on a server or in the browser',
+  'Encrypted end to end, with quantum-safe keys',
+  'Checked on both screens: nobody in between',
+  'Picks up again after a dropped connection'
 ];
 
 export default function HeroScene({ onLaunchDashboard, scrollToSection }) {
@@ -16,13 +17,13 @@ export default function HeroScene({ onLaunchDashboard, scrollToSection }) {
       <div className="landing-container">
         <div className="grid items-center gap-10 lg:grid-cols-12 lg:gap-12 xl:gap-16">
           <div className="lg:col-span-6">
-            <p className="landing-kicker">Private file transfer between two devices</p>
-            <h1 className="landing-display landing-enter mt-5 max-w-[14ch]">
+            <p className="landing-kicker landing-enter">Private file transfer, browser to browser</p>
+            <h1 className="landing-display landing-enter mt-4 max-w-[14ch]">
               Send files straight from one device to another.
             </h1>
 
             <p className="landing-body landing-enter landing-enter-1 mt-6 max-w-[34rem]">
-              No account and no upload. The file goes from your browser to the other one, encrypted on the way, and nothing is kept on a server.
+              No account and no upload. Files go from your browser straight to the other one, encrypted all the way, and Ephera keeps nothing once you leave.
             </p>
 
             <div className="landing-enter landing-enter-2 mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
@@ -34,10 +35,10 @@ export default function HeroScene({ onLaunchDashboard, scrollToSection }) {
               </button>
             </div>
 
-            <ul className="landing-proof landing-enter landing-enter-3 mt-8">
+            <ul className="landing-proof landing-enter landing-enter-3 mt-9">
               {proofPoints.map((point) => (
                 <li key={point}>
-                  <span className="landing-chip-dot" aria-hidden="true" />
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
                   {point}
                 </li>
               ))}

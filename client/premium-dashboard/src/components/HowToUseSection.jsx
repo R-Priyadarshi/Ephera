@@ -1,3 +1,5 @@
+import Icon from './Icon';
+
 const quickSteps = [
   {
     title: 'Open Ephera on both devices',
@@ -24,6 +26,7 @@ const quickSteps = [
       'Read the join code out to the other person, or send it in a message. It works once, and once Device B has typed it, the passphrase comes across by itself.',
       'Or press Copy link and send it, or press Show QR code and let them scan it.',
       'The link does not contain the passphrase unless you tick the box under it. Without that box, send the passphrase separately (Copy, in the Passphrase card), ideally through a different app.',
+      'Every link also carries a secret of its own, after the #, which never reaches the server. The device that opens it uses it to check that nobody is in between.',
       'Copy link and passphrase together puts everything into one message. It is the quickest option; use it when you trust the channel you send it through.'
     ]
   },
@@ -50,7 +53,7 @@ const quickSteps = [
     title: 'Device A chooses files and sends',
     short: 'Files move only once everything above is in place.',
     details: [
-      'Drop files into the Send box, or press Choose files or Choose a folder.',
+      'Drop files anywhere on the page, or press Choose files or Choose a folder.',
       'If Send is still grey, the line directly under it says exactly what is missing.',
       'Press Send. Device B sees the names, sizes and pictures first, and presses Accept or Decline. A line at the top of the page then shows how far everything has got, and each file has its own row under Transfers, with progress, speed and a Cancel button.'
     ]
@@ -61,22 +64,23 @@ const quickSteps = [
     details: [
       'Wait until every row on Device A says Delivered. Sent means the bytes left; Delivered means Device B confirmed it has the whole file.',
       'Press Leave room when you are done. The other device is told that the session ended.',
-      'Ephera keeps no copy and no history. If the connection drops, keep both tabs open: the two devices reconnect and the file continues from where it stopped. Once a tab is closed, an unfinished file has to be sent again.'
+      'Ephera keeps no copy and no history. If the connection drops, keep both tabs open: the two devices reconnect and the file continues from where it stopped. Once a tab is closed, an unfinished file has to be sent again.',
+      'A page nobody uses for ten minutes warns you, then leaves the room and clears itself. It never does so while a file is on its way.'
     ]
   }
 ];
 
 const threeSteps = [
-  ['Create a room', 'On the first device, press Start a transfer and then Create a room. Nothing is sent yet.'],
-  ['Open the invite on the other device', 'On the other device, type the join code the first one shows, open the link or scan the QR code; or on the same Wi-Fi, tap it under Nearby devices. The two browsers connect by themselves.'],
-  ['Choose files and press Send', 'The other device sees them first, accepts them and chooses where they go. A bar at the top shows how far everything has got.']
+  ['Create a room', 'On the first device, press Start a transfer, then Create a room. Nothing is sent yet.'],
+  ['Bring in the other device', 'Type the join code it shows, open the invite link or scan its QR code. On the same Wi-Fi, tap it under Nearby devices; without internet, the two swap QR codes.'],
+  ['Choose files and press Send', 'The other device sees what is coming and accepts it first. At the end, both screens show the same fingerprint for each file.']
 ];
 
 const goodToKnow = [
-  ['Keep both tabs open', 'A transfer lives in the two open pages. Leave them open until every file says Delivered.'],
-  ['A dropped connection is not the end', 'The two devices reconnect and the file continues from where it stopped.'],
-  ['Phones and computers', 'It works in any current browser. Chrome and Edge on a computer can also save very large files straight to a folder.'],
-  ['No account, no install needed', 'Nothing to sign up for and nothing you have to download. The room disappears when you leave. If you use Ephera often, you can install it as an app.']
+  ['tabs', 'Keep both tabs open', 'A transfer lives in the two open pages. Leave them open until every file says Delivered.'],
+  ['reconnect', 'A dropped connection is not the end', 'The two devices reconnect and the file continues from where it stopped.'],
+  ['devices', 'Any phone or computer', 'Any current browser works. Chrome and Edge on a computer can also save very large files straight to a folder.'],
+  ['noaccount', 'Nothing to sign up for', 'No account and nothing to install. An unused page clears itself after ten minutes, and you can install Ephera as an app if you use it often.']
 ];
 
 const manualChapters = [
@@ -87,13 +91,14 @@ const manualChapters = [
     intro: 'An invite is a temporary ticket. It names the room and proves that the joining device was invited.',
     items: [
       ['Join code', 'A short row of digits at the top of the invite, such as 427 913 802, to read out or send. Type it under Join a room on the other device. Only the first three digits reach the server; the two devices check the rest between them, so a wrong code shows on both screens and nothing is sent. A code works once, and only while its room waits. New code replaces it.'],
-      ['Invite link', 'Copy link copies it, and Share opens the device share sheet where the browser has one. Opening the link joins immediately. The secret parts sit after the # in the address, which browsers never send to a server, and Ephera removes them from the address bar as soon as it has read them.'],
+      ['Invite link', 'Copy link copies it, and Share opens the device share sheet where the browser has one. Opening the link joins immediately. The secret parts sit after the # in the address, which browsers never send to a server, and Ephera removes them from the address bar as soon as it has read them. One of them is the link\'s own secret: the device that opens the link checks the connection with it, so a server that tried to get in between is caught on both screens.'],
       ['Passphrase in the link', 'Off by default. Tick the box under the link to include it, so that opening the link is all the other device has to do. Anyone who gets that link can then join and decrypt, so only do this over a channel you trust.'],
       ['Copy link and passphrase together', 'One block of text holding the room ID, the join key, the link and the passphrase. Paste it into Join a room on the other device.'],
       ['Show QR code', 'Draws the invite on this screen only; Hide QR code removes it again. The code includes the passphrase, so show it only to the person you are sending to.'],
       ['Join a room', 'Accepts a join code, a pasted invite, a pasted link, or Ephera\'s JSON invite format. Paste reads the clipboard when the browser allows it. A wrong or out-of-date invite is refused with an explanation, and you can simply try again.'],
       ['Scan QR code', 'Uses the camera to read the code on the other screen and joins as soon as it is recognised. Stop camera switches the camera off. QR from a picture reads a screenshot or a photo instead.'],
       ['Nearby devices', 'On the same network, devices with Ephera\'s first screen open see each other, under names made up for this visit. Tap one to ask it to connect; nothing happens until it accepts. Untick Visible to stay out of sight. Nearby devices connect without a passphrase, so check that the security code is the same on both screens.'],
+      ['Connect without internet', 'On the first screen. On the same Wi-Fi, or with one device on the other\'s hotspot, one device shows a QR code and the other scans it, then the other way round, and the two connect directly with no server at all. Open Ephera on both while there is still internet, and keep the tabs open.'],
       ['Several devices at once', 'Once one device is connected, press Add a device above Send: the invite and a new join code are for one more, up to eight. Files and messages go to every device ticked in the list, and each one accepts or declines its own batch and can send back. Remove takes a device out of the room. The devices you add connect only to yours, never to each other, and each connection has its own security code.']
     ]
   },
@@ -101,7 +106,7 @@ const manualChapters = [
     number: '02',
     eyebrow: 'Rooms',
     title: 'What a room is and who controls it',
-    intro: 'A room lives only in the server\'s memory and holds exactly two devices. The device that created it is its owner.',
+    intro: 'A room lives only in the server\'s memory. It holds the devices invited into it, and the device that created it is its owner.',
     items: [
       ['Create a room', 'Always makes a brand-new room with a fresh ID and join key.'],
       ['While you wait', 'The room stays open for as long as the tab is. If the other device drops out before connecting, or the link to the server blips, the room comes back and the invite you already sent keeps working.'],
@@ -125,6 +130,9 @@ const manualChapters = [
       ['Ask me before each batch of files', 'Ticked at first. Each batch the other device sends shows its names, sizes and pictures here before anything of it is sent: Accept lets in exactly those files, Decline refuses them, and the sender is told. Untick it to take every batch once you have chosen how to receive.'],
       ['Sound and vibration when something arrives', 'Ticked at first. While Ephera is in the background, a short chime plays and the tab counts what arrived, as in (2) Ephera, until you come back; a phone with Ephera open on screen vibrates. A device connecting, a batch waiting for an answer, a message, and files received or delivered all count.'],
       ['Pop-ups while Ephera is in the background', 'On computers, once the browser allows them. A pop-up says only what kind of thing arrived, never a file name, a message or who sent it, as the system may keep it; it closes when you come back. Phones show pop-ups only for sites that install a part of themselves on the device, which Ephera never does.'],
+      ['Fingerprints', 'Each file gets a fingerprint, worked out on both devices. Same on both devices means what arrived is exactly what was sent; a copy that differs is shown as different on both screens.'],
+      ['Seen once', 'A photo sent with Show only, or a message sent to read once, arrives with no name and nothing to download. See or Read shows it once, and closing it lets it go for good. A screenshot cannot be prevented.'],
+      ['Files that are not what they say', 'A program named like a document, photo or video, a double ending such as .pdf.exe, or a name turned around with hidden characters is pointed out on the offer, before you accept, and on its row. In download mode it waits until you press Save anyway.'],
       ['Stop', 'Every incoming row can be stopped. The sender is told and stops sending; a partial file is never reported as received.'],
       ['A slow device is fine', 'The receiver tells the sender how quickly it can take data, so a slow disk or a slow phone slows the transfer down instead of breaking it.']
     ]
@@ -137,14 +145,16 @@ const manualChapters = [
     items: [
       ['Choose files', 'Selects one or many files. Each one is its own transfer, so one failing never pretends the rest failed too.'],
       ['Choose a folder', 'Selects every file inside a folder and keeps the folder layout. Browsers that cannot report the layout send the files flat instead.'],
-      ['Drop zone', 'Drop files or folders onto it, or tap it to open the file picker. A new selection replaces the previous one.'],
+      ['Dropping files', 'Drop files or folders anywhere on the page, or tap the Send box to open the file picker. A new selection replaces the previous one.'],
       ['Location in photos and videos', 'Phones and cameras record where a photo or video was taken inside the file. With Remove location ticked, as it is each time the page opens, Ephera blanks those few bytes before sending; the picture, its size and everything else in it stay exactly as they were. The line under the buttons says how many of the chosen files had a location. Untick it to send them as they are.'],
+      ['Other hidden details', 'With Remove other hidden details ticked, the camera, names, dates and edit history go too: from photos and videos, and from PDF, Word, Excel, PowerPoint and OpenDocument files. Untick it to send them as they are.'],
+      ['Show only', 'For photos (JPEG, PNG, GIF and WebP): the other device can see each one once and gets no copy. Up to ten photos at a time, up to 25 MB each.'],
       ['When Send unlocks', 'Both devices are connected and run compatible versions, the passphrases match, and at least one file is chosen. The receiver can choose how to receive before or after you press Send. The line under Send names whatever is still missing.'],
       ['Sending priority', 'Under Advanced, from 1 to 10. When several files move at once, a higher value gets more turns. It does not make the connection itself faster.'],
       ['Cancel', 'Stops that file for good and tells the other device. A cancelled file does not continue; choose it again to send it from the first byte.'],
       ['Waiting for the other device to accept', 'Shown on a batch until the other device answers. Cancel takes the offer back, and Declined means the other device refused it; either way nothing was sent. A dropped connection does not lose an offer: it is answered once the two devices are connected again.'],
       ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say Delivered.'],
-      ['Messages', 'Type or paste text or a link under Send and press Send message, or Ctrl+Enter. It goes as soon as the devices are connected, even before the other one has chosen how to receive files, and is shown there with Copy, and Open link when it is a web address. A message is never saved.'],
+      ['Messages', 'Type or paste text or a link under Send and press Send message, or Ctrl+Enter. It goes as soon as the devices are connected, even before the other one has chosen how to receive files, and is shown there with Copy, and Open link when it is a web address. A message is never saved. Tick Read once and it is gone from their screen when they close it.'],
       ['Paste', 'Pasting a screenshot, or files copied elsewhere, chooses them for sending as if they had been dropped.'],
       ['Speed and time left', 'While files move, the line at the top also says how fast they are going and about how long is left. Pictures show a small thumbnail on both devices.']
     ]
@@ -153,7 +163,7 @@ const manualChapters = [
     number: '05',
     eyebrow: 'Security',
     title: 'The passphrase and what it protects',
-    intro: 'WebRTC already encrypts the connection. The passphrase adds Ephera\'s own AES-256-GCM encryption to every chunk, and that protection does not depend on the server being honest.',
+    intro: 'WebRTC already encrypts the connection. Ephera adds its own AES-256-GCM encryption to every chunk, with keys from the passphrase and, on current browsers, a quantum-safe exchange. That protection does not depend on the server being honest.',
     items: [
       ['Automatic passphrase', 'Creating a room generates a random passphrase. It is shown in the Passphrase card: Show reveals it, Copy copies it, Share opens the share sheet.'],
       ['Both sides must match', 'The two devices prove to each other that they hold the same passphrase without sending it. Until they do, the Verify step stays open and Send stays locked.'],
@@ -161,7 +171,9 @@ const manualChapters = [
       ['No silent downgrade', 'If one device has a passphrase and the other does not, nothing is sent. Ephera never falls back to unencrypted on its own.'],
       ['Memory only', 'Ephera never stores the passphrase. Leaving the room or closing the tab clears it, so keep your own way of reaching the other person until the transfer is done.'],
       ['Clipboard and chat history', 'Copying puts the passphrase on the clipboard, and sending it puts it in a chat. Treat both as places where a secret can linger.'],
-      ['Security code', 'Once connected, both screens show the same eight characters, worked out from the connection itself. If the codes match, nobody is in between. It matters most for nearby devices, which have no passphrase.']
+      ['Quantum-safe keys', 'On current browsers the two devices also agree their keys with ML\u2011KEM\u2011768, which is built to withstand quantum computers, and the security card says Quantum-safe. With an older browser on either side, the passphrase protects the files alone.'],
+      ['The invite link\'s own check', 'A device that opens an invite link checks the connection with the link\'s secret before anything is sent. If it does not match, both screens say so and the connection ends. The secret never reaches the server.'],
+      ['Security code', 'Once connected, both screens show the same eight characters, worked out from the connection itself. If the codes match, nobody is in between. Show as QR code and Scan theirs let the cameras compare the whole code, which is stronger still. It matters most for nearby devices, which have no passphrase.']
     ]
   },
   {
@@ -175,6 +187,7 @@ const manualChapters = [
       ['ICE servers (JSON)', 'Accepts an RTCIceServer JSON array. Invalid JSON is rejected. A change applies to the next connection, not to one that is already open.'],
       ['Only connect through a TURN relay', 'Forces every connection through a relay, for networks where nothing else works. It needs a relay to be configured; without one it cannot connect. The public Ephera site has a small one with a monthly allowance.'],
       ['Include this network setup in the invite link', 'Copies your network settings into the invite. Leave it off unless the other device really needs them, because those values travel in the part of the address that servers can log.'],
+      ['Hide my address', 'On the first screen. Everything then goes through Ephera\'s relay, so the other device sees the relay\'s address in place of yours. It uses the relay\'s monthly allowance, and the relay\'s operator still sees both addresses.'],
       ['If the server link drops', 'Once the two devices are connected, losing the server does not interrupt a transfer. Ephera reconnects in the background.']
     ]
   },
@@ -189,7 +202,7 @@ const manualChapters = [
       ['Connection details', 'The raw state of signaling, the direct channel, readiness, encryption and room role. Show live connection statistics adds numbers from the browser, with addresses and ports left out on purpose.'],
       ['Transfer log for this session', 'Groups what was sent and received into active, complete and needs-attention. Clear finished entries removes the settled ones and keeps anything still moving.'],
       ['Activity', 'A running list of what this tab did. Search it, filter it by kind, copy it, or save it as text or JSON.'],
-      ['Where it lives', 'All of this is held in the tab\'s memory and is gone when the tab closes. Ephera has no account, no transfer history and no server-side copy.']
+      ['Where it lives', 'All of this is held in the tab\'s memory and is gone when the tab closes, or when an unused page clears itself after ten minutes. Ephera has no account, no transfer history and no server-side copy.']
     ]
   },
   {
@@ -204,6 +217,7 @@ const manualChapters = [
       ['Declined', 'The other device declined the batch. Nothing was sent.'],
       ['Stopped or disconnected', 'A file that is stopped ends as a failure, with a message saying what happened. A dropped connection pauses its files instead, and they continue once the two devices are connected again. Nothing is left pretending to run.'],
       ['Retry', 'Connect again if needed, let the receiver choose how to receive, choose the file again, and send. Only a file cut off by a dropped connection continues by itself, while both tabs stay open; anything else starts again from the first byte.'],
+      ['Cleared because nobody was using it', 'The page was left unused for ten minutes, so it left the room and cleared everything. Create or join a room again.'],
       ['Closing the page', 'Ends the session and frees everything it held. If a transfer is still running, the browser asks you to confirm first.']
     ]
   },
@@ -233,11 +247,13 @@ const fixes = [
   ['The camera does not start', 'Allow camera access when the browser asks, keep the whole code in view, or use QR from a picture or paste the invite instead.'],
   ['It never connects', 'Turn off any VPN and try a different network on one of the devices. The public site has a small relay for networks that block direct connections; when its monthly allowance is used up, such networks cannot connect until it renews.'],
   ['Too large for download mode', 'Download mode holds the file in memory and has a limit. Remove finished downloads to free space, or switch to Save to a folder.'],
+  ['The invite link did not match', 'The link was changed on the way, or someone tried to get in between. Nothing was sent. Ask for a new invite and open it again.'],
+  ['A file is marked Careful', 'It is named like a document, photo or video but is a program. Save it only if you trust the person who sent it.'],
   ['Sent but not delivered', 'The bytes left, but the other device has not confirmed it kept them. Check with them before you close the tab or delete the original.']
 ];
 
 const glossary = [
-  ['Room', 'A temporary meeting place for two browsers.'],
+  ['Room', 'A temporary meeting place for browsers.'],
   ['Room ID', 'The name of that temporary room.'],
   ['Join key', 'The secret ticket needed to enter the room.'],
   ['Join code', 'A short row of digits that lets the other device in, once. The server sees only its first three.'],
@@ -247,6 +263,8 @@ const glossary = [
   ['TURN', 'An optional relay for networks that block direct routes.'],
   ['Passphrase', 'The shared secret that encrypts files on top of the connection.'],
   ['Security code', 'Eight characters both screens show. The same on both means nobody is in between.'],
+  ['Fingerprint', 'A short code worked out from a file\'s bytes. The same on both devices means the file arrived intact.'],
+  ['Quantum-safe', 'Keys made in a way that even a future quantum computer could not break.'],
   ['Nearby devices', 'Devices on the same network with Ephera open, shown under names made up for the visit.'],
   ['Delivered', 'The receiver confirmed it has the complete file.'],
   ['Download mode', 'Collect the file in memory, then save it as a normal download.'],
@@ -311,12 +329,12 @@ export default function HowToUseSection({ onLaunchDashboard }) {
   return (
     <section id="how-to-use" className="landing-section landing-scroll-anchor how-to-section">
       <div className="landing-container">
-        <div className="how-hero landing-panel-strong">
-          <div className="how-hero-copy">
+        <div className="how-intro">
+          <div data-reveal>
             <p className="landing-kicker">How it works</p>
-            <h2 className="landing-title mt-4 max-w-[13ch]">Two devices, three steps.</h2>
-            <p className="landing-body mt-6 max-w-[43rem]">
-              Think of Ephera like passing a sealed box directly to a friend. A room lets the two devices meet, the receiver chooses where the box goes, and it moves only when both are ready.
+            <h2 className="landing-title mt-4 max-w-[13ch]">Three steps, no sign-up.</h2>
+            <p className="landing-body mt-6 max-w-[34rem]">
+              Open Ephera on both devices: two phones, two computers or one of each. One makes a room, the other joins it, and files go straight across once both are ready. One device can send to up to eight others at once.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-primary">
@@ -328,48 +346,30 @@ export default function HowToUseSection({ onLaunchDashboard }) {
             </div>
           </div>
 
-          <div className="how-route" aria-label="Simple Ephera route">
-            <div className="how-route-device">
-              <span>A</span>
-              <strong>First device</strong>
-              <small>creates the room</small>
-            </div>
-            <div className="how-route-lane" aria-hidden="true">
-              <span>invite</span>
-              <div><i /><i /><i /></div>
-              <span>direct stream</span>
-            </div>
-            <div className="how-route-device how-route-device-receiver">
-              <span>B</span>
-              <strong>Second device</strong>
-              <small>opens the invite</small>
-            </div>
-            <p>Nothing moves until both devices agree on the room, the passphrase, and where the files should go.</p>
-          </div>
-        </div>
-
-        <div className="how-steps how-steps-three">
-          {threeSteps.map(([title, text], index) => (
-            <article key={title} className="how-step-card">
-              <div className="how-step-number" aria-hidden="true">{index + 1}</div>
-              <div className="how-step-content">
-                <h3>{title}</h3>
-                <p className="how-step-plain">{text}</p>
-              </div>
-            </article>
-          ))}
+          <ol className="how-steps how-steps-three">
+            {threeSteps.map(([title, text], index) => (
+              <li key={title} className="how-step-card" data-reveal>
+                <span className="how-step-number" aria-hidden="true">{index + 1}</span>
+                <div className="how-step-content">
+                  <h3>{title}</h3>
+                  <p className="how-step-plain">{text}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
         </div>
 
         <div className="how-know-grid">
-          {goodToKnow.map(([title, text]) => (
-            <article key={title}>
+          {goodToKnow.map(([icon, title, text]) => (
+            <article key={title} className="landing-card" data-reveal>
+              <Icon name={icon} />
               <h4>{title}</h4>
               <p>{text}</p>
             </article>
           ))}
         </div>
 
-        <details id="how-full-guide" className="how-guide landing-scroll-anchor">
+        <details id="how-full-guide" className="how-guide landing-scroll-anchor" data-reveal>
           <summary>
             <span className="how-manual-heading">
               <span className="landing-kicker">The full guide</span>
@@ -443,7 +443,7 @@ export default function HowToUseSection({ onLaunchDashboard }) {
           </div>
         </details>
 
-        <div className="how-last-note">
+        <div className="how-last-note" data-reveal>
           <div>
             <p className="landing-kicker">The one rule to remember</p>
             <p>Do not close either device until every file says Delivered on the sender's screen.</p>

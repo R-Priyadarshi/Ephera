@@ -122,14 +122,6 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 }
 
-@media (max-width: 1180px) {
-  .landing-grid-overlay:where(.ephera-premium-landing *),
-  [class*="radial-gradient"]:where(.ephera-premium-landing *) {
-    pointer-events: none !important;
-    z-index: -1 !important;
-  }
-}
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -149,8 +141,7 @@ button:disabled:where(.ephera-premium-landing *) {
     --landing-cyan: #67e8f9;
     --landing-mint: #5eead4;
     --landing-warm: #f6b37a;
-    --landing-radius: 30px;
-    --landing-shadow: 0 28px 72px rgba(1, 5, 12, 0.28);
+    --landing-radius: 20px;
   }
 
   *,
@@ -247,23 +238,8 @@ button:disabled:where(.ephera-premium-landing *) {
     z-index: -2;
     pointer-events: none;
     background:
-      radial-gradient(circle at 16% 18%, rgba(24, 87, 169, 0.16), transparent 22%),
-      radial-gradient(circle at 82% 12%, rgba(13, 120, 127, 0.08), transparent 18%),
-      linear-gradient(180deg, #040913 0%, #08111a 48%, #09141d 100%);
-  }
-
-  .landing-root::after {
-    content: "";
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    opacity: 0.024;
-    background-image:
-      linear-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
-    background-size: 72px 72px;
-    mask-image: radial-gradient(circle at center, #000 44%, transparent 100%);
+      radial-gradient(70rem 40rem at 10% -10%, rgba(40, 110, 180, 0.14), transparent 70%),
+      linear-gradient(180deg, #050a12 0%, #070f18 50%, #08121b 100%);
   }
 
   .landing-container {
@@ -290,7 +266,7 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   .landing-section {
-    padding-block: clamp(4.5rem, 8vw, 8rem);
+    padding-block: clamp(4rem, 6.5vw, 6.5rem);
   }
 
   .landing-scroll-anchor {
@@ -311,7 +287,7 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   .landing-nav-surface {
-    border-radius: 26px;
+    border-radius: 18px;
     border: 1px solid rgba(148, 163, 184, 0.1);
     background: rgba(7, 12, 20, 0.72);
     backdrop-filter: blur(18px);
@@ -319,25 +295,92 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   .landing-panel {
-    border-radius: 24px;
+    border-radius: var(--landing-radius);
     border: 1px solid var(--landing-line);
-    background: linear-gradient(180deg, rgba(13, 21, 33, 0.92), rgba(8, 14, 24, 0.98));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.02);
+    background: rgba(11, 18, 28, 0.86);
   }
 
   .landing-panel-strong {
     border-radius: var(--landing-radius);
     border: 1px solid rgba(148, 163, 184, 0.1);
-    background: linear-gradient(180deg, rgba(8, 15, 25, 0.98), rgba(5, 11, 19, 1));
-    box-shadow: var(--landing-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.02);
+    background: rgba(7, 13, 21, 0.96);
+  }
+
+  /* Cards: a hairline edge that catches the light at the top, lifting a little under the
+     pointer. */
+  .landing-card {
+    border: 1px solid transparent;
+    border-radius: var(--landing-radius);
+    background:
+      linear-gradient(180deg, rgba(17, 27, 41, 0.94), rgba(10, 17, 27, 0.94)) padding-box,
+      linear-gradient(160deg, rgba(103, 232, 249, 0.38), rgba(148, 163, 184, 0.12) 36%, rgba(148, 163, 184, 0.07)) border-box;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 24px 48px -28px rgba(0, 0, 0, 0.7);
+    transition: box-shadow 240ms ease;
+  }
+
+  .landing-card-warm {
+    background:
+      linear-gradient(180deg, rgba(24, 21, 21, 0.94), rgba(14, 14, 17, 0.94)) padding-box,
+      linear-gradient(160deg, rgba(246, 179, 122, 0.42), rgba(148, 163, 184, 0.1) 36%, rgba(148, 163, 184, 0.06)) border-box;
+  }
+
+  /* Nothing here is a link, so a card does not lift under the pointer; a small one only
+     brightens its edge. */
+  @media (hover: hover) {
+    :is(.how-know-grid, .privacy-groups) > .landing-card:hover {
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(103, 232, 249, 0.16), 0 24px 48px -28px rgba(0, 0, 0, 0.7);
+    }
+  }
+
+  .landing-icon {
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    flex: none;
+    place-items: center;
+    border: 1px solid rgba(103, 232, 249, 0.24);
+    border-radius: 12px;
+    background: rgba(103, 232, 249, 0.08);
+    color: var(--landing-cyan);
+  }
+
+  .landing-icon svg {
+    width: 1.4rem;
+    height: 1.4rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /* Rising into place (App.jsx, useReveal). The stagger delays only the rise, never the
+     edge a card brightens under the pointer. */
+  .landing-root[data-motion] [data-reveal] {
+    transition:
+      opacity 700ms cubic-bezier(0.2, 0.7, 0.2, 1) calc(var(--i, 0) * 80ms),
+      transform 700ms cubic-bezier(0.2, 0.7, 0.2, 1) calc(var(--i, 0) * 80ms),
+      box-shadow 240ms ease;
+  }
+
+  /* Cards in a row arrive one after another. Set here, not inline: the page's
+     security policy refuses style attributes. */
+  :is(.how-steps-three, .how-know-grid, .privacy-groups) > :nth-child(2) { --i: 1; }
+  :is(.how-steps-three, .how-know-grid, .privacy-groups) > :nth-child(3) { --i: 2; }
+  :is(.how-steps-three, .how-know-grid, .privacy-groups) > :nth-child(4) { --i: 3; }
+
+  @media screen {
+    .landing-root[data-motion] [data-reveal]:not([data-shown]) {
+      opacity: 0;
+      transform: translateY(22px);
+    }
   }
 
   .landing-kicker {
-    font-family: "IBM Plex Mono", ui-monospace, monospace;
-    font-size: 0.72rem;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: rgba(184, 197, 214, 0.62);
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: rgba(103, 232, 249, 0.86);
   }
 
   .landing-display {
@@ -381,7 +424,7 @@ button:disabled:where(.ephera-premium-landing *) {
     align-items: center;
     justify-content: center;
     gap: 0.6rem;
-    border-radius: 999px;
+    border-radius: 14px;
     padding: 0.75rem 1.35rem;
     font-family: system-ui, sans-serif;
     font-size: 0.98rem;
@@ -401,16 +444,25 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   .landing-button-primary {
-    border: 1px solid rgba(103, 232, 249, 0.42);
-    background: linear-gradient(180deg, rgba(24, 91, 138, 0.56), rgba(19, 74, 115, 0.68));
-    color: #effcff;
-    box-shadow: 0 14px 28px rgba(11, 52, 84, 0.18);
+    border: 1px solid #62d9ff;
+    background: #62d9ff;
+    color: #03202e;
+  }
+
+  .landing-button-primary:hover {
+    border-color: #8be5ff;
+    background: #8be5ff;
   }
 
   .landing-button-secondary {
-    border: 1px solid rgba(148, 163, 184, 0.16);
-    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: transparent;
     color: rgba(248, 250, 252, 0.92);
+  }
+
+  .landing-button-secondary:hover {
+    border-color: rgba(148, 163, 184, 0.4);
+    background: rgba(255, 255, 255, 0.04);
   }
 
   .landing-button-warm {
@@ -419,158 +471,50 @@ button:disabled:where(.ephera-premium-landing *) {
     color: rgba(255, 236, 219, 0.94);
   }
 
-  .landing-chip-dot {
-    height: 0.55rem;
-    width: 0.55rem;
-    flex: none;
-    border-radius: 999px;
-    background: var(--landing-cyan);
-    box-shadow: 0 0 14px rgba(103, 232, 249, 0.7);
-  }
-
-  .landing-grid-overlay {
-    background-image:
-      linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
-    background-size: 48px 48px;
-  }
-
   .how-to-section {
     position: relative;
   }
 
-  .how-to-section::before {
-    content: "";
-    position: absolute;
-    inset: 2rem 0 auto;
-    height: 44rem;
-    pointer-events: none;
-    background:
-      radial-gradient(circle at 18% 28%, rgba(103, 232, 249, 0.09), transparent 27%),
-      radial-gradient(circle at 82% 22%, rgba(246, 179, 122, 0.07), transparent 24%);
-  }
-
-  .how-hero {
-    position: relative;
+  .how-intro {
     display: grid;
-    gap: clamp(2rem, 5vw, 5rem);
-    overflow: hidden;
-    padding: clamp(1.5rem, 4vw, 4rem);
+    gap: clamp(2.5rem, 5vw, 4rem);
   }
 
-  .how-hero::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    opacity: 0.05;
-    background-image:
-      linear-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
-    background-size: 42px 42px;
-    mask-image: linear-gradient(90deg, transparent 22%, #000 100%);
+  .how-steps.how-steps-three {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
 
-  .how-hero-copy,
-  .how-route {
-    position: relative;
-    z-index: 1;
+  .how-steps-three .how-step-card {
+    grid-template-columns: 3.25rem minmax(0, 1fr);
+    gap: 1.25rem;
+    border: 0;
+    border-top: 1px solid var(--landing-line-strong);
+    border-radius: 0;
+    padding: 1.6rem 0;
+    background: none;
   }
 
-  .how-route {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(90px, 0.8fr) minmax(0, 1fr);
-    align-items: center;
-    gap: 0.85rem;
-    min-height: 25rem;
-    border: 1px solid rgba(148, 163, 184, 0.12);
-    border-radius: 28px;
-    padding: clamp(1.25rem, 3vw, 2rem);
-    background:
-      radial-gradient(circle at center, rgba(32, 127, 181, 0.16), transparent 26%),
-      rgba(5, 12, 20, 0.84);
+  .how-steps-three .how-step-card:last-child {
+    grid-column: auto;
+    border-bottom: 1px solid var(--landing-line-strong);
   }
 
-  .how-route > p {
-    grid-column: 1 / -1;
-    margin: 1rem auto 0;
-    max-width: 40ch;
-    color: rgba(184, 197, 214, 0.78);
-    font-size: 0.9rem;
-    line-height: 1.65;
-    text-align: center;
-  }
-
-  .how-route-device {
-    display: flex;
-    min-height: 10rem;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid rgba(103, 232, 249, 0.16);
-    border-radius: 24px;
-    background: linear-gradient(180deg, rgba(16, 40, 56, 0.88), rgba(8, 19, 30, 0.94));
-    text-align: center;
-  }
-
-  .how-route-device > span {
-    display: grid;
-    width: 2.7rem;
-    height: 2.7rem;
-    place-items: center;
-    border: 1px solid rgba(103, 232, 249, 0.32);
-    border-radius: 50%;
-    background: rgba(103, 232, 249, 0.1);
-    color: #dffbff;
-    font-family: "IBM Plex Mono", ui-monospace, monospace;
-  }
-
-  .how-route-device strong {
-    margin-top: 1rem;
-    color: #fff;
-    font-size: clamp(1rem, 1.4vw, 1.24rem);
-    letter-spacing: -0.02em;
+  .how-steps-three .how-step-number {
+    width: auto;
+    height: auto;
+    place-items: start;
+    border: 0;
+    background: none;
+    color: var(--landing-cyan);
     font-family: "Sora", system-ui, sans-serif;
-  }
-
-  .how-route-device small {
-    margin-top: 0.35rem;
-    color: rgba(164, 177, 194, 0.72);
-    font-size: 0.76rem;
-  }
-
-  .how-route-device-receiver {
-    border-color: rgba(94, 234, 212, 0.16);
-  }
-
-  .how-route-lane {
-    display: grid;
-    gap: 0.75rem;
-    text-align: center;
-  }
-
-  .how-route-lane > span {
-    font-family: "IBM Plex Mono", ui-monospace, monospace;
-    font-size: 0.58rem;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: rgba(186, 200, 216, 0.62);
-  }
-
-  .how-route-lane > div {
-    display: flex;
-    align-items: center;
-    justify-content: space-around;
-    height: 1px;
-    background: linear-gradient(90deg, rgba(103, 232, 249, 0.22), rgba(103, 232, 249, 0.86), rgba(94, 234, 212, 0.22));
-  }
-
-  .how-route-lane i {
-    width: 0.42rem;
-    height: 0.42rem;
-    border-radius: 50%;
-    background: #67e8f9;
-    box-shadow: 0 0 13px rgba(103, 232, 249, 0.7);
+    font-size: 2.25rem;
+    font-weight: 650;
+    line-height: 1;
+    letter-spacing: -0.04em;
   }
 
   .how-section-heading {
@@ -612,22 +556,10 @@ button:disabled:where(.ephera-premium-landing *) {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     gap: clamp(1rem, 3vw, 2.25rem);
-    overflow: hidden;
-    border: 1px solid rgba(148, 163, 184, 0.12);
-    border-radius: 26px;
-    padding: clamp(1.25rem, 3vw, 2.15rem);
-    background: linear-gradient(135deg, rgba(12, 22, 34, 0.94), rgba(7, 14, 23, 0.98));
-  }
-
-  .how-step-card::after {
-    content: "";
-    position: absolute;
-    top: 0;
-    right: 0;
-    width: 8rem;
-    height: 100%;
-    pointer-events: none;
-    background: linear-gradient(90deg, transparent, rgba(103, 232, 249, 0.025));
+    border: 1px solid var(--landing-line);
+    border-radius: var(--landing-radius);
+    padding: clamp(1.25rem, 3vw, 2rem);
+    background: rgba(11, 18, 28, 0.86);
   }
 
   .how-step-number {
@@ -637,7 +569,7 @@ button:disabled:where(.ephera-premium-landing *) {
     place-items: center;
     flex: none;
     border: 1px solid rgba(103, 232, 249, 0.2);
-    border-radius: 20px;
+    border-radius: 14px;
     background: rgba(103, 232, 249, 0.07);
     color: rgba(207, 250, 254, 0.9);
     font-family: "IBM Plex Mono", ui-monospace, monospace;
@@ -723,11 +655,22 @@ button:disabled:where(.ephera-premium-landing *) {
   }
   .landing-proof li {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 0.7rem;
     color: rgba(214, 227, 239, 0.9);
     font-size: 0.98rem;
-    line-height: 1.4;
+    line-height: 1.45;
+  }
+  .landing-proof svg {
+    width: 1.1rem;
+    height: 1.1rem;
+    flex: none;
+    margin-top: 0.1rem;
+    fill: none;
+    stroke: var(--landing-cyan);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   /* The hero picture: the two real screens during a transfer, as an example */
@@ -963,9 +906,6 @@ button:disabled:where(.ephera-premium-landing *) {
       scroll-behavior: auto !important;
     }
   }
-  .how-steps-three {
-    margin-top: 1rem;
-  }
   .how-step-plain {
     margin: 0.65rem 0 0;
     color: rgba(181, 194, 209, 0.86);
@@ -974,17 +914,14 @@ button:disabled:where(.ephera-premium-landing *) {
   }
   .how-know-grid {
     display: grid;
-    gap: 1rem;
-    margin-top: 1rem;
+    gap: 1.25rem;
+    margin-top: clamp(3rem, 6vw, 4.5rem);
   }
   .how-know-grid article {
-    border: 1px solid rgba(148, 163, 184, 0.11);
-    border-radius: 24px;
-    padding: 1.4rem;
-    background: rgba(8, 16, 26, 0.9);
+    padding: 1.5rem;
   }
   .how-know-grid h4 {
-    margin: 0;
+    margin: 1.1rem 0 0;
     color: #fff;
     font-size: 1.08rem;
     line-height: 1.25;
@@ -998,11 +935,11 @@ button:disabled:where(.ephera-premium-landing *) {
     line-height: 1.68;
   }
   .how-guide {
-    margin-top: 1rem;
+    margin-top: clamp(3rem, 6vw, 4.5rem);
     overflow: hidden;
-    border: 1px solid rgba(148, 163, 184, 0.12);
-    border-radius: 24px;
-    background: linear-gradient(180deg, rgba(12, 21, 33, 0.94), rgba(7, 14, 23, 0.98));
+    border: 1px solid var(--landing-line-strong);
+    border-radius: var(--landing-radius);
+    background: rgba(11, 18, 28, 0.86);
   }
   .how-guide > summary {
     display: grid;
@@ -1057,12 +994,453 @@ button:disabled:where(.ephera-premium-landing *) {
     background: var(--landing-warm);
   }
 
-  /* How it compares (CompareSection): a table from 768px, one card per row below that. */
+  /* Privacy (PrivacySection): three groups of promises, then their limits. */
+  .privacy-head {
+    max-width: 46rem;
+  }
+  .privacy-groups {
+    display: grid;
+    gap: 3rem;
+    margin-top: clamp(3rem, 6vw, 4.5rem);
+  }
+  .privacy-group {
+    padding: clamp(1.4rem, 2.5vw, 1.9rem);
+  }
+  .privacy-group-head {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    border-bottom: 1px solid var(--landing-line-strong);
+    padding-bottom: 1.2rem;
+  }
+  .privacy-group h3 {
+    margin: 0;
+    color: #fff;
+    font-family: "Sora", system-ui, sans-serif;
+    font-size: clamp(1.25rem, 1.8vw, 1.45rem);
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+  .privacy-group dl {
+    margin: 0;
+  }
+  .privacy-group dl > div {
+    padding: 1.15rem 0 0;
+  }
+  .privacy-group dt {
+    color: rgba(243, 248, 252, 0.96);
+    font-weight: 650;
+  }
+  .privacy-group dd {
+    margin: 0.35rem 0 0;
+    color: var(--landing-copy-soft);
+    font-size: 0.95rem;
+    line-height: 1.65;
+  }
+  .privacy-limits-panel {
+    margin-top: clamp(3rem, 6vw, 4.5rem);
+    padding: clamp(1.5rem, 3vw, 2.25rem);
+  }
+  @media (min-width: 1024px) {
+    .how-intro {
+      grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+      align-items: start;
+    }
+    .privacy-groups {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1.25rem;
+    }
+    .privacy-limits {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.9rem 2.5rem;
+    }
+  }
+
+  /* What happens when you press Send (HowAFileTravels): a picture of the server and the two
+     devices beside the four steps, one step at a time. */
+  .mech {
+    margin-top: clamp(3rem, 6vw, 4.5rem);
+    padding: clamp(1.1rem, 3vw, 2.25rem);
+  }
+  .mech-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  /* Its own size, also where the page's buttons otherwise fill the width (under 560px). */
+  .mech-play {
+    flex: none;
+    width: auto;
+    min-width: 6.5rem;
+  }
+  .mech-body {
+    display: grid;
+    gap: clamp(1.25rem, 3vw, 2.5rem);
+    margin-top: clamp(1.1rem, 2.5vw, 1.75rem);
+  }
+  @media (min-width: 1024px) {
+    .mech-body {
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+      align-items: center;
+    }
+  }
+
+  /* The picture. Its parts are placed in percent of a box of fixed shape and sized in its own
+     em, so they keep their places at every width, and the wires (an SVG stretched over the
+     same box) meet them. */
+  .mech-stage {
+    position: relative;
+    overflow: hidden;
+    aspect-ratio: 4 / 3;
+    border: 1px solid var(--landing-line);
+    border-radius: 16px;
+    background:
+      radial-gradient(ellipse at 50% 72%, rgba(103, 232, 249, 0.08), transparent 62%),
+      rgba(4, 10, 18, 0.6);
+    container-type: inline-size;
+    font-size: clamp(0.66rem, 2.9cqi, 0.92rem);
+  }
+  @media (max-width: 359px) {
+    .mech-stage {
+      aspect-ratio: 1;
+    }
+    .mech-device {
+      width: 32%;
+      padding: 0.6em 0.4em;
+    }
+    .mech-link {
+      left: 35%;
+      right: 35%;
+    }
+  }
+  @media (min-width: 640px) {
+    .mech-stage {
+      aspect-ratio: 16 / 10;
+      font-size: clamp(0.66rem, 2.3cqi, 1.02rem);
+    }
+  }
+  .mech-wires {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: rgba(103, 232, 249, 0.55);
+    stroke-width: 1.5;
+    stroke-dasharray: 4 5;
+    transition: opacity 400ms ease;
+  }
+  .mech-stage:not([data-step="0"]) .mech-wires {
+    opacity: 0.14;
+  }
+  .mech-stage[data-step="0"][data-playing] .mech-wires path {
+    animation: mech-signal 900ms linear infinite;
+  }
+  .mech-box {
+    position: absolute;
+    border: 1px solid rgba(160, 205, 235, 0.16);
+    border-radius: 0.9em;
+    padding: 0.75em;
+    background: linear-gradient(180deg, #0f1f31, #0a1724);
+    color: #eef6fc;
+    transition: opacity 400ms ease, border-color 400ms ease, box-shadow 400ms ease;
+  }
+  .mech-server {
+    left: 50%;
+    bottom: 66%;
+    width: max-content;
+    display: flex;
+    align-items: center;
+    gap: 0.65em;
+    translate: -50% 0;
+    border-color: rgba(103, 232, 249, 0.5);
+    white-space: nowrap;
+  }
+  .mech-stage:not([data-step="0"]) .mech-server {
+    opacity: 0.5;
+    border-color: rgba(160, 205, 235, 0.16);
+    border-style: dashed;
+  }
+  .mech-box-text {
+    display: grid;
+    gap: 0.15em;
+  }
+  .mech-device {
+    top: 56%;
+    width: 30%;
+    display: grid;
+    justify-items: center;
+    gap: 0.4em;
+    text-align: center;
+  }
+  .mech-sender {
+    left: 3%;
+  }
+  .mech-receiver {
+    right: 3%;
+  }
+  .mech-stage[data-step="3"] .mech-receiver {
+    border-color: rgba(110, 231, 183, 0.55);
+    box-shadow: 0 0 2.2em -0.6em rgba(110, 231, 183, 0.45);
+  }
+  .mech-name {
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  .mech-state {
+    color: #9fb2c4;
+    font-size: 0.88em;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+  }
+  .mech-device .mech-state {
+    border-radius: 999px;
+    padding: 0.2em 0.65em;
+    background: rgba(255, 255, 255, 0.05);
+    white-space: nowrap;
+  }
+  .mech-stage[data-step="1"] .mech-device .mech-state {
+    background: rgba(110, 231, 183, 0.12);
+    color: #6ee7b7;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    letter-spacing: 0.04em;
+  }
+  .mech-stage[data-step="2"] .mech-device .mech-state {
+    color: var(--landing-cyan);
+  }
+  .mech-stage[data-step="3"] .mech-device .mech-state {
+    color: #6ee7b7;
+  }
+  .landing-icon.landing-icon-small {
+    width: 2.4em;
+    height: 2.4em;
+    border-radius: 0.7em;
+  }
+  .landing-icon.landing-icon-small svg {
+    width: 1.35em;
+    height: 1.35em;
+  }
+
+  /* The direct connection, level with the two devices' icons. Its label sits above the
+     devices' top edge, so a label longer than the gap never runs into them. */
+  .mech-link {
+    position: absolute;
+    top: calc(56% + 1.95em);
+    left: 33%;
+    right: 33%;
+    height: 0;
+  }
+  .mech-beam {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, var(--landing-cyan), #6ee7b7);
+    opacity: 0;
+    transform: scaleX(0);
+    transition: opacity 300ms ease, transform 600ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+  .mech-stage:not([data-step="0"]) .mech-beam {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+  .mech-lane {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+  }
+  .mech-piece {
+    position: absolute;
+    top: -0.45em;
+    left: -0.45em;
+    width: 0.9em;
+    height: 0.9em;
+    border-radius: 0.25em;
+    background: var(--landing-cyan);
+    box-shadow: 0 0 0.9em rgba(103, 232, 249, 0.75);
+  }
+  /* Standing still, the pieces are spread along the connection. */
+  .mech-stage[data-step="2"] .mech-lane {
+    opacity: 1;
+  }
+  .mech-lane:nth-child(2) { transform: translateX(20%); }
+  .mech-lane:nth-child(3) { transform: translateX(40%); }
+  .mech-lane:nth-child(4) { transform: translateX(60%); }
+  .mech-lane:nth-child(5) { transform: translateX(80%); }
+  .mech-stage[data-step="2"][data-playing] .mech-lane {
+    animation: mech-flow 1600ms linear infinite;
+  }
+  .mech-stage[data-step="2"][data-playing] .mech-lane:nth-child(3) { animation-delay: -400ms; }
+  .mech-stage[data-step="2"][data-playing] .mech-lane:nth-child(4) { animation-delay: -800ms; }
+  .mech-stage[data-step="2"][data-playing] .mech-lane:nth-child(5) { animation-delay: -1200ms; }
+  .mech-link-label {
+    position: absolute;
+    left: 50%;
+    bottom: 2.4em;
+    translate: -50% 0;
+    border: 1px solid rgba(103, 232, 249, 0.28);
+    border-radius: 999px;
+    padding: 0.2em 0.65em;
+    background: rgba(6, 14, 24, 0.9);
+    color: #cfefff;
+    font-size: 0.82em;
+    white-space: nowrap;
+    transition: opacity 300ms ease;
+  }
+  .mech-link-label:empty {
+    opacity: 0;
+  }
+  @keyframes mech-signal {
+    to {
+      stroke-dashoffset: -9;
+    }
+  }
+  @keyframes mech-flow {
+    0% {
+      opacity: 0;
+      transform: translateX(0);
+    }
+    12%,
+    88% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+      transform: translateX(100%);
+    }
+  }
+
+  /* The four steps. The whole step can be pressed; its button is the title. */
+  .mech-steps {
+    display: grid;
+    gap: 0.4rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .mech-steps li {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    padding: 0 1rem 0.9rem;
+    transition: background-color 300ms ease, border-color 300ms ease;
+  }
+  .mech-steps li[data-current] {
+    border-color: rgba(103, 232, 249, 0.26);
+    background: rgba(103, 232, 249, 0.06);
+  }
+  .mech-steps button {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    width: 100%;
+    min-height: 2.75rem;
+    /* The same space under a title of one line or two. */
+    padding: 0.6rem 0;
+    border: 0;
+    background: none;
+    color: rgba(226, 234, 242, 0.86);
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+  .mech-steps button::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .mech-steps button:focus-visible {
+    outline: none;
+  }
+  .mech-steps button:focus-visible::after {
+    outline: 2px solid var(--landing-cyan);
+    outline-offset: -2px;
+  }
+  .mech-steps li[data-current] button {
+    color: #fff;
+  }
+  .mech-number {
+    display: grid;
+    flex: none;
+    width: 1.75rem;
+    height: 1.75rem;
+    place-items: center;
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    border-radius: 999px;
+    color: var(--landing-copy-soft);
+    font-size: 0.8rem;
+    transition: background-color 300ms ease, color 300ms ease, border-color 300ms ease;
+  }
+  .mech-steps li[data-current] .mech-number {
+    border-color: transparent;
+    background: var(--landing-cyan);
+    color: #03202e;
+  }
+  .mech-steps p {
+    margin: 0 0 0 2.5rem;
+    color: rgba(170, 184, 200, 0.78);
+    font-size: 0.9rem;
+    line-height: 1.6;
+  }
+  .mech-steps li[data-current] p {
+    color: rgba(214, 224, 235, 0.92);
+  }
+  .mech-timer {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--landing-cyan);
+    transform-origin: left;
+    animation: mech-timer 4200ms linear both;
+  }
+  @keyframes mech-timer {
+    from {
+      transform: scaleX(0);
+    }
+  }
+  @media (hover: hover) {
+    .mech-steps li:not([data-current]):hover {
+      background: rgba(255, 255, 255, 0.03);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mech-stage *,
+    .mech-steps * {
+      transition: none;
+    }
+  }
+
+  /* How it compares (CompareSection): a table from 1024px; below that each question is a
+     block of its own, with a small card per service. */
+  .compare-head {
+    display: grid;
+    gap: 1.5rem;
+  }
+  .compare-head p {
+    max-width: 36rem;
+  }
+  @media (min-width: 1024px) {
+    .compare-head {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      align-items: end;
+      gap: 3rem;
+    }
+  }
   .compare-panel {
+    margin-top: clamp(2.5rem, 5vw, 3.5rem);
     padding: clamp(1rem, 2.5vw, 1.75rem);
   }
   .compare-table {
     width: 100%;
+    table-layout: fixed;
     border-collapse: separate;
     border-spacing: 0;
     color: var(--landing-copy);
@@ -1071,22 +1449,23 @@ button:disabled:where(.ephera-premium-landing *) {
   }
   .compare-table th,
   .compare-table td {
-    padding: 0.8rem 0.75rem;
+    padding: 0.85rem 0.6rem;
     text-align: left;
     vertical-align: middle;
     border-bottom: 1px solid var(--landing-line);
   }
   .compare-table thead th {
-    font-family: "IBM Plex Mono", ui-monospace, monospace;
-    font-size: 0.72rem;
-    font-weight: 400;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: rgba(184, 197, 214, 0.75);
+    font-size: 0.88rem;
+    font-weight: 600;
+    white-space: nowrap;
+    color: rgba(198, 209, 222, 0.82);
     vertical-align: bottom;
   }
+  .compare-table .compare-corner {
+    width: 22%;
+  }
   .compare-table tbody th {
-    width: 34%;
+    padding-left: 0.25rem;
     color: #fff;
     font-weight: 600;
   }
@@ -1095,6 +1474,7 @@ button:disabled:where(.ephera-premium-landing *) {
     border-bottom: 0;
   }
   .compare-table [data-ephera] {
+    padding-left: 0.9rem;
     background: rgba(103, 232, 249, 0.06);
   }
   .compare-table thead th[data-ephera] {
@@ -1103,6 +1483,9 @@ button:disabled:where(.ephera-premium-landing *) {
   }
   .compare-table tbody tr:last-child td[data-ephera] {
     border-radius: 0 0 14px 14px;
+  }
+  .compare-name {
+    display: none;
   }
   .compare-answer {
     display: inline-flex;
@@ -1132,66 +1515,104 @@ button:disabled:where(.ephera-premium-landing *) {
     border: 1.5px solid rgba(148, 163, 184, 0.6);
   }
   .compare-note {
-    margin: 1rem 0 0;
-    padding: 0 0.75rem;
+    margin: 1.25rem 0 0;
+    padding: 0 0.25rem;
+    max-width: 68rem;
     color: var(--landing-copy-soft);
     font-size: 0.85rem;
-    line-height: 1.65;
+    line-height: 1.7;
   }
-  @media (max-width: 767px) {
+  @media (max-width: 1023px) {
     .compare-table,
-    .compare-table thead,
-    .compare-table tbody {
+    .compare-table tbody,
+    .compare-table tr {
       display: block;
     }
-    .compare-table tr {
-      display: grid;
-      grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr);
-      column-gap: 0.35rem;
+    .compare-table {
+      --compare-card-padding: 0.5rem 0.6rem;
     }
-    .compare-table .compare-corner {
+    /* Each card names its service, so the header row is not needed. */
+    .compare-table thead {
       display: none;
     }
-    .compare-table thead th {
-      align-self: end;
-      padding: 0.45rem 0.25rem 0.55rem;
-      font-size: 0.6rem;
-      letter-spacing: 0.06em;
-      line-height: 1.35;
-      /* A column name wraps between words, never inside one. */
-      overflow-wrap: normal;
-    }
-    .compare-table thead th[data-ephera] {
-      border-radius: 10px 10px 0 0;
-    }
     .compare-table tbody tr {
-      row-gap: 0.35rem;
-      padding: 0.8rem 0;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.4rem;
+      padding: 1.1rem 0;
       border-bottom: 1px solid var(--landing-line);
+    }
+    .compare-table tbody tr:first-child {
+      padding-top: 0.2rem;
     }
     .compare-table tbody tr:last-child {
       padding-bottom: 0.2rem;
       border-bottom: 0;
     }
+    /* The question shares its line with Ephera's answer; the others follow below. */
     .compare-table tbody th {
-      grid-column: 1 / -1;
+      grid-column: 1 / -2;
+      align-self: center;
       width: auto;
-      padding: 0 0.1rem;
+      padding: 0 0.5rem 0 0.1rem;
       border: 0;
-      font-size: 0.92rem;
+      font-size: 0.95rem;
     }
     .compare-table tbody td,
     .compare-table tbody tr:last-child td {
-      padding: 0.3rem 0.35rem;
-      border: 0;
-      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      padding: var(--compare-card-padding);
+      border: 1px solid var(--landing-line);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.02);
+    }
+    .compare-table tbody td[data-ephera],
+    .compare-table tbody tr:last-child td[data-ephera] {
+      grid-column: -2 / -1;
+      padding: var(--compare-card-padding);
+      border-color: rgba(103, 232, 249, 0.34);
+      border-radius: 12px;
+      background: rgba(103, 232, 249, 0.08);
+    }
+    .compare-name {
+      display: block;
+      font-size: 0.78rem;
+      line-height: 1.3;
+      color: var(--landing-copy-soft);
+    }
+    .compare-table td[data-ephera] .compare-name {
+      font-weight: 600;
+      color: var(--landing-cyan);
     }
     .compare-answer {
-      gap: 0.35rem;
-      font-size: 0.88rem;
+      font-size: 0.92rem;
     }
     .compare-note {
       padding: 0;
+    }
+  }
+  .compare-toggle {
+    display: none;
+  }
+  @media (max-width: 1023px) {
+    .compare-table[data-folded] tbody tr[data-more] {
+      display: none;
+    }
+    .compare-table[data-folded] tbody tr:nth-child(3) {
+      padding-bottom: 0.2rem;
+      border-bottom: 0;
+    }
+    .compare-toggle {
+      display: flex;
+      width: 100%;
+      margin-top: 1.1rem;
+    }
+  }
+  @media (min-width: 700px) and (max-width: 1023px) {
+    .compare-table tbody tr {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
     }
   }
   @media (max-width: 359px) {
@@ -1199,24 +1620,45 @@ button:disabled:where(.ephera-premium-landing *) {
       padding-left: 0.75rem;
       padding-right: 0.75rem;
     }
-    .compare-table tr {
-      column-gap: 0.25rem;
+    .compare-table {
+      --compare-card-padding: 0.45rem;
     }
-    .compare-table thead th {
-      font-size: 0.56rem;
-    }
-    .compare-table tbody td,
-    .compare-table tbody tr:last-child td {
-      padding-left: 0.25rem;
-      padding-right: 0.25rem;
+    .compare-name {
+      font-size: 0.72rem;
     }
     .compare-answer {
-      gap: 0.28rem;
-      font-size: 0.82rem;
+      gap: 0.35rem;
+      font-size: 0.86rem;
     }
-    .compare-answer i {
-      width: 0.45rem;
-      height: 0.45rem;
+  }
+
+  .compare-elsewhere {
+    margin-top: clamp(2.5rem, 5vw, 3.5rem);
+    padding: 0 0.25rem;
+  }
+  .compare-elsewhere .privacy-limits {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @media (min-width: 1024px) {
+    .compare-elsewhere .privacy-limits {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem 2.5rem;
+    }
+  }
+  /* One card per row on phones: the icon sits beside the title, not above it. */
+  @media (max-width: 699px) {
+    .how-know-grid article {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: center;
+      column-gap: 1rem;
+    }
+    .how-know-grid h4 {
+      margin: 0;
+    }
+    .how-know-grid p {
+      grid-column: 1 / -1;
+      margin-top: 0.9rem;
     }
   }
   @media (min-width: 700px) {
@@ -1225,12 +1667,6 @@ button:disabled:where(.ephera-premium-landing *) {
     }
   }
   @media (min-width: 1024px) {
-    .how-steps.how-steps-three {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-    .how-steps.how-steps-three .how-step-card:last-child {
-      grid-column: auto;
-    }
     .how-know-grid {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
@@ -1243,9 +1679,9 @@ button:disabled:where(.ephera-premium-landing *) {
 
   .how-manual-card {
     overflow: hidden;
-    border: 1px solid rgba(148, 163, 184, 0.12);
-    border-radius: 24px;
-    background: linear-gradient(180deg, rgba(12, 21, 33, 0.94), rgba(7, 14, 23, 0.98));
+    border: 1px solid var(--landing-line);
+    border-radius: 16px;
+    background: rgba(9, 15, 24, 0.9);
   }
 
   .how-manual-card summary {
@@ -1253,7 +1689,7 @@ button:disabled:where(.ephera-premium-landing *) {
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 1rem;
     align-items: center;
-    min-height: 7.5rem;
+    min-height: 6.5rem;
     padding: 1.25rem;
     cursor: pointer;
     list-style: none;
@@ -1274,7 +1710,7 @@ button:disabled:where(.ephera-premium-landing *) {
     height: 3.1rem;
     place-items: center;
     border: 1px solid rgba(246, 179, 122, 0.18);
-    border-radius: 16px;
+    border-radius: 12px;
     background: rgba(246, 179, 122, 0.055);
     color: rgba(255, 226, 200, 0.82);
     font-family: "IBM Plex Mono", ui-monospace, monospace;
@@ -1357,15 +1793,10 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   .how-fix-grid article {
-    position: relative;
-    min-height: 14rem;
-    overflow: hidden;
-    border: 1px solid rgba(148, 163, 184, 0.11);
-    border-radius: 24px;
+    border: 1px solid var(--landing-line);
+    border-radius: 16px;
     padding: 1.4rem;
-    background:
-      radial-gradient(circle at 100% 0, rgba(246, 179, 122, 0.07), transparent 32%),
-      rgba(8, 16, 26, 0.9);
+    background: rgba(9, 15, 24, 0.9);
   }
 
   .how-fix-grid article > span {
@@ -1376,7 +1807,7 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   .how-fix-grid h4 {
-    margin: 2rem 0 0;
+    margin: 1rem 0 0;
     color: #fff;
     font-size: 1.15rem;
     line-height: 1.2;
@@ -1435,7 +1866,7 @@ button:disabled:where(.ephera-premium-landing *) {
     justify-content: space-between;
     margin-top: 1rem;
     border: 1px solid rgba(246, 179, 122, 0.16);
-    border-radius: 24px;
+    border-radius: var(--landing-radius);
     padding: clamp(1.3rem, 3vw, 2rem);
     background: rgba(246, 179, 122, 0.045);
   }
@@ -1479,11 +1910,6 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   @media (min-width: 1024px) {
-    .how-hero {
-      grid-template-columns: minmax(0, 0.9fr) minmax(28rem, 1.1fr);
-      align-items: center;
-    }
-
     .how-glossary {
       grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
       align-items: start;
@@ -1503,24 +1929,6 @@ button:disabled:where(.ephera-premium-landing *) {
   }
 
   @media (max-width: 520px) {
-    .how-route {
-      grid-template-columns: minmax(0, 1fr);
-      min-height: 0;
-    }
-
-    /* Stacked devices: the lane between them runs down, and stays between them. It used
-       to be the wide lane turned on its side, which drew its line across both cards. */
-    .how-route-lane {
-      justify-items: center;
-    }
-
-    .how-route-lane > div {
-      width: 1px;
-      height: 3.25rem;
-      flex-direction: column;
-      background: linear-gradient(180deg, rgba(103, 232, 249, 0.22), rgba(103, 232, 249, 0.86), rgba(94, 234, 212, 0.22));
-    }
-
     /* Inside the guide the cards are boxes in a box. On a phone the outer one gives up most
        of its side padding, or a 320px screen leaves 175px for a line of text. */
     .how-guide-body {
@@ -1528,7 +1936,7 @@ button:disabled:where(.ephera-premium-landing *) {
       padding-right: 0.5rem;
     }
 
-    .how-step-card {
+    .how-step-card:not(.how-steps-three > *) {
       grid-template-columns: minmax(0, 1fr);
     }
 

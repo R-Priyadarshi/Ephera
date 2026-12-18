@@ -1,5 +1,50 @@
 # Changelog
 
+## 2026-12-18
+
+### The landing page catches up with the app, and a calmer look (Stage 39)
+
+- **What the page says is true again.** The comparison said Ephera does not work without
+  internet, which stopped being true with Stage 36; it now says "Partly" and how. The page
+  said "between two devices" where one device can send to eight others, and its guide said
+  a room "holds exactly two devices". None of Stages 36 to 38 was on it.
+- **Privacy, in three groups.** "Nobody in between" (encrypted end to end, quantum-safe
+  keys, the invite link's own check, the honest route), "Nothing left behind" (nothing
+  stored, a server that only introduces, seen once, a page that clears itself) and "Safe
+  both ways" (hidden details removed, a hidden address, fingerprints, disguised files),
+  then the limits, now with the browser quantum-safe keys need and the screenshot nobody
+  can stop.
+- **The guide covers everything.** Connecting without internet, the link's own check,
+  quantum-safe keys, checking by camera, fingerprints, other hidden details, Show only and
+  Read once, files that are not what they say, hiding the address, dropping files anywhere
+  and the page that clears itself, with two more fixes: "The invite link did not match" and
+  "A file is marked Careful".
+- **Compared with the real alternatives.** The comparison set Ephera beside Bluetooth,
+  AirDrop and Quick Share together, and upload links. It now sets it beside LocalSend,
+  PairDrop, Wormhole, WeTransfer, AirDrop and Quick Share, on eight questions, each answer
+  checked on 18 December 2026 against the service's own site, help pages or code. Ephera's
+  two weak answers stay in: Partly without internet, and No for downloading later. On a phone
+  each question is a block with a small card per service, and the comparison opens with three
+  questions and a button for the rest.
+- **A calmer look.** The labels in spaced-out capitals over every heading are plain words in
+  the accent colour; the grid texture, the glows and the boxed two-device diagram are gone;
+  the three steps are a numbered list beside their heading; the buttons have the dashboard's
+  shape and colour.
+- **What happens when you press Send.** The privacy section shows it, in four steps that play
+  in turn: the server introduces the two browsers and steps aside; keys are made on the two
+  devices and both show the same security code; the file crosses in sealed pieces; the phone
+  checks them, both show the same fingerprint, and nothing is kept. A step can be chosen,
+  the playing paused, and it stays still for anyone who asks for less motion.
+- **Cards and motion.** The things worth knowing, the groups of promises, the limits, the
+  comparison and the last panel are cards with a fine edge that catches the light, and each
+  thing worth knowing and each group has a line icon drawn in the page. Sections rise into
+  place as they are reached, cards in a row one after another; nothing moves for anyone whose
+  device asks for less motion, and the page as served shows everything.
+- **The dashboard's first screen.** Side by side, Connect without internet sits under Start a
+  room, beside the taller Join a room, so neither column ends in a gap; Hide my address is a
+  row of its own; only Create a room and the join code's Join are filled buttons; card labels
+  are no longer in capitals.
+
 ## 2026-12-17
 
 ### Invite links a server cannot fake, codes checked by camera, things to see once, a page that clears itself, and disguised files (Stage 38)

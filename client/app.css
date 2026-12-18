@@ -631,10 +631,8 @@ body.body-shell-dashboard {
 
 .eyebrow {
   margin: 0;
-  font-size: 0.75rem;
+  font-size: 0.85rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--text-dim);
 }
 
@@ -948,6 +946,24 @@ body.body-shell-dashboard {
   align-items: start;
 }
 
+/* Side by side, connecting without internet sits under Start a room, beside the taller Join
+   a room. With no server it goes first, across the row; on a phone the order is the page's. */
+@media (min-width: 861px) {
+  .stage-connect:not([data-no-server="true"]) {
+    grid-template-areas:
+      "nearby nearby"
+      "host join"
+      "offline join"
+      "hide hide";
+  }
+
+  .stage-connect:not([data-no-server="true"]) .card-nearby { grid-area: nearby; }
+  .stage-connect:not([data-no-server="true"]) #host-card { grid-area: host; }
+  .stage-connect:not([data-no-server="true"]) #join-card { grid-area: join; align-self: stretch; align-content: start; }
+  .stage-connect:not([data-no-server="true"]) .card-offline { grid-area: offline; }
+  .stage-connect:not([data-no-server="true"]) .hide-address { grid-area: hide; }
+}
+
 /* Stage 32: nearby devices, across the whole row above the two choices. */
 .card-nearby {
   grid-column: 1 / -1;
@@ -966,7 +982,10 @@ body.body-shell-dashboard {
 /* Stage 37: across the row under the two choices, before connecting. */
 .hide-address {
   grid-column: 1 / -1;
-  padding: 0 4px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--inset);
 }
 
 .hide-address .fine {

@@ -298,7 +298,8 @@ async function readFontProblems(page) {
 // What the landing page is made of: three steps on the first screens, the long guide folded
 // away until it is asked for, and an example that moves only while it can be seen.
 async function assertLandingContent(page, label, { example = false } = {}) {
-  await assertVisible(page, ['#hero .scene', '#hero .scene-laptop', '#hero .scene-phone', '.how-route', '.how-know-grid', '.privacy-limits'], label);
+  await assertVisible(page, ['#hero .scene', '#hero .scene-laptop', '#hero .scene-phone', '.how-intro', '.how-know-grid', '.privacy-groups', '.privacy-limits'], label);
+  assert.strictEqual(await page.locator('.privacy-group').count(), 3, `${label}: three groups of promises`);
   assert.strictEqual(await page.locator('.how-steps-three .how-step-card').count(), 3, `${label}: three steps`);
   assert.strictEqual(await page.locator('#how-full-guide').evaluate((el) => el.open), false, `${label}: the full guide starts folded`);
   await assertHidden(page, ['.how-guide-body', '.how-manual-grid', '.how-fix-grid', '.how-glossary'], label);
@@ -338,7 +339,7 @@ async function assertLandingContent(page, label, { example = false } = {}) {
   assert.strictEqual(await page.locator('.how-guide-body .how-steps .how-step-card').count(), 7, `${label}: seven cards in the guide`);
   assert.strictEqual(await page.locator('.how-manual-card').count(), 9, `${label}: nine chapters in the guide`);
   assert.strictEqual(await page.locator('.how-manual-card[open]').count(), 0, `${label}: chapters start folded`);
-  assert.strictEqual(await page.locator('.how-fix-grid article').count(), 10, `${label}: ten fixes in the guide`);
+  assert.strictEqual(await page.locator('.how-fix-grid article').count(), 12, `${label}: twelve fixes in the guide`);
 }
 
 // Text that leaves the card it sits in, or is squeezed into a sliver one word wide, is a
@@ -1264,8 +1265,10 @@ async function runSearchEngineView(browser, baseUrl) {
   for (const words of [
     '>Send files straight from one device to another.</h1>',
     'No account and no upload.',
-    'Two devices, three steps.',
-    'What happens to your files.',
+    'Three steps, no sign-up.',
+    'Nobody in between. Nothing left behind.',
+    'What happens when you press Send',
+    'The file goes straight across',
     '>Limits</p>',
     'If a tab is closed, an unfinished file has to be sent again from the start.',
     'The complete feature manual.',
@@ -1276,6 +1279,8 @@ async function runSearchEngineView(browser, baseUrl) {
   ]) {
     assert(landing.includes(words), `search engines: "${words}" is not in the HTML`);
   }
+  // The comparison folds on narrow screens only once the page runs; the HTML shows every row.
+  assert(!landing.includes('data-folded'), 'search engines: the comparison is folded in the HTML');
   // "Install app" is drawn only while a browser offers it, never into the HTML.
   assert(!landing.includes('landing-install-app'), 'search engines: an Install app button in the HTML');
 
@@ -1310,18 +1315,33 @@ async function runSearchEngineView(browser, baseUrl) {
       kept: true,
       heading: 'Send files straight from one device to another.',
     }, 'search engines: what a rendering crawler is shown');
-    // The comparison: four columns, seven questions, and every answer a plain word.
+    // The comparison: Ephera and six others, eight questions, and every answer a plain word.
     const compare = await page.evaluate(() => ({
       columns: [...document.querySelectorAll('#compare thead th')].map((th) => th.textContent.trim()),
-      rows: [...document.querySelectorAll('#compare tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent.trim())),
+      rows: [...document.querySelectorAll('#compare tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.querySelector('.compare-answer').textContent.trim())),
       name: document.querySelector('#compare table').getAttribute('aria-labelledby'),
     }));
-    assert.deepStrictEqual(compare.columns, ['Ephera', 'Bluetooth', 'AirDrop, Quick Share', 'Upload links'], 'comparison: columns');
+    assert.deepStrictEqual(compare.columns, ['Ephera', 'LocalSend', 'PairDrop', 'Wormhole', 'WeTransfer', 'AirDrop', 'Quick Share'], 'comparison: columns');
     assert.strictEqual(compare.name, 'compare-title', 'comparison: the table has no name');
     assert(
-      compare.rows.length === 7 && compare.rows.every((row) => row.length === 4 && row.every((answer) => /^(Yes|No|Partly)$/.test(answer))),
+      compare.rows.length === 8 && compare.rows.every((row) => row.length === 7 && row.every((answer) => /^(Yes|No|Partly)$/.test(answer))),
       `comparison: answers ${JSON.stringify(compare.rows)}`,
     );
+    // How a file travels: choosing a step shows it and stops the playing.
+    await page.locator('.mech-steps').getByRole('button', { name: 'The file goes straight across' }).click();
+    assert.deepStrictEqual(await page.evaluate(() => ({
+      step: document.querySelector('.mech-stage').dataset.step,
+      current: document.querySelector('.mech-steps [aria-current="step"]').textContent,
+      play: document.querySelector('.mech-play').getAttribute('aria-label'),
+    })), { step: '2', current: '3The file goes straight across', play: 'Play the steps' }, 'how a file travels: choosing a step');
+    // On a phone it opens with three questions, and a button shows the other five.
+    const shownRows = () => page.evaluate(() => [...document.querySelectorAll('#compare tbody tr')].filter((tr) => tr.getClientRects().length > 0).length);
+    const fold = page.locator('#compare .compare-toggle');
+    assert.strictEqual(await shownRows(), 3, 'comparison: rows before it is opened');
+    await page.locator('#compare').getByRole('button', { name: 'Show all 8 questions' }).click();
+    assert.strictEqual(await shownRows(), 8, 'comparison: rows once it is opened');
+    assert.strictEqual(await fold.getAttribute('aria-expanded'), 'true', 'comparison: the button does not say it is open');
+    assert.strictEqual(await fold.textContent(), 'Show fewer questions', 'comparison: the button once it is opened');
     // The page works: the full guide opens.
     await page.locator('#how-to-use').getByRole('button', { name: 'Read the full guide' }).click();
     await page.waitForFunction(() => document.getElementById('how-full-guide').open === true);

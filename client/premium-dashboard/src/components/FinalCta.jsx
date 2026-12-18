@@ -10,13 +10,9 @@ export default function FinalCta({ onLaunchDashboard, scrollToSection }) {
   return (
     <section className="landing-section pt-14">
       <div className="landing-container">
-        <div className="landing-panel-strong relative overflow-hidden px-6 py-14 sm:px-10 sm:py-16 lg:px-14">
-          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,rgba(14,122,120,0.12),transparent_24%)]" />
-          <div className="landing-grid-overlay absolute inset-0 opacity-[0.05]" />
-
-          <div className="relative mx-auto max-w-3xl text-center">
-            <p className="landing-kicker">Ready when you are</p>
-            <h2 className="landing-title mt-5">Send your first file.</h2>
+        <div className="landing-card final-cta px-6 py-14 sm:px-10 sm:py-16 lg:px-14" data-reveal>
+          <div className="mx-auto max-w-3xl text-center">
+            <h2 className="landing-title">Send your first file.</h2>
             <p className="landing-copy-soft mx-auto mt-6 max-w-xl text-center">
               Create a room, open the invite on the other device, and press Send. It takes about a minute.
             </p>
@@ -31,7 +27,7 @@ export default function FinalCta({ onLaunchDashboard, scrollToSection }) {
           </div>
         </div>
 
-        <footer className="landing-footer mt-8 flex flex-col gap-2 border-t border-white/10 pt-6 text-center font-mono text-[0.68rem] uppercase tracking-[0.16em] text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:text-left">
+        <footer className="landing-footer mt-8 flex flex-col gap-2 border-t border-white/10 pt-6 text-center text-sm text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:text-left">
           <p>Engineered by R. Priyadarshi</p>
           <p>Ephera &copy; {FIRST_PUBLISHED} All rights reserved.</p>
         </footer>

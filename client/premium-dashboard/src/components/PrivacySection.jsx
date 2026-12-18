@@ -1,63 +1,90 @@
-const promises = [
-  [
-    'Nothing is stored',
-    'There is no upload and no copy on a server. A file exists on the two devices and nowhere else.'
-  ],
-  [
-    'The server only introduces',
-    'Ephera\'s server helps the two browsers find each other and then steps aside. It never receives a file, a file name or the passphrase.'
-  ],
-  [
-    'Encrypted before it leaves',
-    'A room made with an invite gets a passphrase. Files are encrypted with it on your device, on top of the encryption browsers already use, so nobody in between can read them. Nearby devices connect without one, and both screens show a security code: the same code means nobody is in between.'
-  ],
-  [
-    'Honest about the route',
-    'The two browsers connect directly whenever their networks allow it. When they do not, the files pass through a relay that forwards them encrypted and cannot read them, and the page tells you so.'
-  ]
+import HowAFileTravels from './HowAFileTravels';
+import Icon from './Icon';
+
+// What Ephera promises, in three groups, and where the promises end. Every line here is
+// something the app does today; the limits say what it cannot do.
+const groups = [
+  {
+    title: 'Nobody in between',
+    icon: 'lock',
+    items: [
+      ['Encrypted end to end', 'Files travel encrypted from one browser to the other, with Ephera\'s own encryption on top of the browser\'s. A relay that carries them cannot read them.'],
+      ['Quantum-safe', 'On current browsers the keys are also agreed with ML\u2011KEM\u2011768, so a recording made today stays closed even to a future quantum computer.'],
+      ['Checked, not assumed', 'Each invite link carries a secret of its own that never reaches the server, and the two devices use it to prove nobody is in between. Both screens also show a security code the cameras can compare.'],
+      ['Honest about the route', 'The page says whether the two devices are connected directly or through a relay.']
+    ]
+  },
+  {
+    title: 'Nothing left behind',
+    icon: 'vanish',
+    items: [
+      ['Nothing stored', 'No upload, no account, no history, and no copy on a server. Nothing is kept in the browser either.'],
+      ['The server only introduces', 'It helps the two browsers find each other and steps aside. It never receives a file, a file name or the passphrase.'],
+      ['Seen once', 'Send a photo or a message to be seen once: it is shown, never saved, and gone when it is closed.'],
+      ['Clears itself', 'A page left unused for ten minutes warns you, then leaves the room and clears everything. Never during a transfer.']
+    ]
+  },
+  {
+    title: 'Safe both ways',
+    icon: 'both',
+    items: [
+      ['Hidden details removed', 'Before photos, videos, PDFs and Office files leave, Ephera takes out the location and the camera, names, dates and edit history inside them, unless you keep them.'],
+      ['Your address, hidden', 'Tick Hide my address and the other device sees the relay\'s address in place of yours.'],
+      ['A fingerprint for every file', 'Both screens show the same fingerprint when what arrived is exactly what was sent.'],
+      ['Disguised files caught', 'A program dressed up as a photo or a document is pointed out before you accept it.']
+    ]
+  }
 ];
 
 const limits = [
-  'Both devices have to be online at the same time, with the page open. Nothing waits on a server for later.',
+  'Both devices need the page open at the same time. Nothing waits on a server for later.',
   'If the connection drops, the file continues from where it stopped. If a tab is closed, an unfinished file has to be sent again from the start.',
-  'To receive very large files, use Chrome or Edge on a computer: they save straight to a folder. Other browsers keep a file in memory until it is complete, up to a limit shown when you choose how to receive.'
+  'To receive very large files, use Chrome or Edge on a computer: they save straight to a folder. Other browsers keep a file in memory until it is complete, up to a limit shown when you choose how to receive.',
+  'Quantum-safe keys need a browser from about 2024 on. With an older one, the passphrase protects the files alone.',
+  'Nothing can stop someone taking a screenshot of what they are shown.'
 ];
 
 export default function PrivacySection() {
   return (
     <section id="trust" className="landing-section landing-scroll-anchor">
       <div className="landing-container">
-        <div className="grid gap-8 lg:grid-cols-12 lg:gap-10">
-          <div className="lg:col-span-4">
-            <p className="landing-kicker">Privacy</p>
-            <h2 className="landing-title mt-4 max-w-[12ch]">What happens to your files.</h2>
-            <p className="landing-copy-soft mt-6 max-w-[25rem]">
-              They go from one device to the other. That is all. Here is what that means, and where the limits are.
-            </p>
-          </div>
+        <div className="privacy-head" data-reveal>
+          <p className="landing-kicker">Privacy</p>
+          <h2 className="landing-title mt-4">Nobody in between. Nothing left behind.</h2>
+          <p className="landing-body mt-6 max-w-[40rem]">
+            Files go from one device to the other, and that is all. Here is what protects them on the way, and where the limits are.
+          </p>
+        </div>
 
-          <div className="grid gap-5 lg:col-span-8">
-            <div className="grid gap-5 md:grid-cols-2">
-              {promises.map(([title, text]) => (
-                <article key={title} className="landing-panel px-6 py-7 sm:px-7">
-                  <h3 className="landing-card-title">{title}</h3>
-                  <p className="landing-copy-soft mt-4">{text}</p>
-                </article>
-              ))}
-            </div>
+        <HowAFileTravels />
 
-            <article className="landing-panel-strong px-6 py-7 sm:px-7 sm:py-8">
-              <p className="landing-kicker">Limits</p>
-              <ul className="privacy-limits mt-5">
-                {limits.map((limit) => (
-                  <li key={limit}>{limit}</li>
+        <div className="privacy-groups">
+          {groups.map((group) => (
+            <div key={group.title} className="privacy-group landing-card" data-reveal>
+              <div className="privacy-group-head">
+                <Icon name={group.icon} />
+                <h3>{group.title}</h3>
+              </div>
+              <dl>
+                {group.items.map(([term, text]) => (
+                  <div key={term}>
+                    <dt>{term}</dt>
+                    <dd>{text}</dd>
+                  </div>
                 ))}
-              </ul>
-              <p className="landing-card-title mt-6">
-                Ephera moves files. It does not keep them.
-              </p>
-            </article>
-          </div>
+              </dl>
+            </div>
+          ))}
+        </div>
+
+        <div className="privacy-limits-panel landing-card landing-card-warm" data-reveal>
+          <p className="landing-kicker">Limits</p>
+          <ul className="privacy-limits mt-5">
+            {limits.map((limit) => (
+              <li key={limit}>{limit}</li>
+            ))}
+          </ul>
+          <p className="landing-card-title mt-7">Ephera moves files. It does not keep them.</p>
         </div>
       </div>
     </section>

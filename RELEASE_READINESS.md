@@ -67,8 +67,19 @@ the same. The smoke test passed against it, and every job of `CI` passed on it (
 
 Stage 38 (invite links a server cannot fake, checking the connection by camera, photos and
 messages to see once, a page that clears itself, and files that are not what their names say)
-follows, with the same rule for the rows that name it. Its gates are under "Gates"; it is
-deployed after this commit.
+followed the same day, with the same rule for the rows that name it. On the test address and
+then after its deploy (`22eeb64`), the live check passed (all 58 files and the headers the
+same) and so did the smoke test. In `CI`, `full-e2e` and `cloudflare` passed, and
+`fast-checks` and `relay-required` failed in `invite-link`, at the same check: the test
+refused a device that cannot check the link and expected the passphrase to be still
+unconfirmed, where on GitHub's runners it was confirmed first. The app was right, as sending
+stayed blocked; the test now waits for the passphrase to be confirmed and then checks that
+nothing can be sent (`661ccd3`, five runs in a row here), and every job of `CI` passed.
+
+Stage 39 (the landing page brought up to date with the app and compared with the real
+alternatives, a calmer look for it with cards, motion and the four steps of a file's journey,
+and a tidier first screen on the dashboard) follows on 2026-12-18. Nothing about how files travel changes;
+its gates are under "Gates", and it is deployed after this commit.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -390,13 +401,30 @@ when its metadata was written; a photo to see once could be sent before its hidd
 taken out (it now waits, like any file); the warning before clearing went away as the pointer
 moved to its button; and clearing left the page part-way down.
 
+Then, on Stage 39 (the landing page brought up to date and compared with the real
+alternatives, a calmer look for it with cards, motion and the four steps of a file's journey,
+and the dashboard's first screen tidied), these were run again and passed, on Node 22: the
+zero-memory scan; `npm test`; the layout gate, with its new checks (the steps beside their
+heading, three groups of promises, twelve fixes, the new headings in the HTML, the
+comparison's seven columns and eight rows and its fold on a phone, and choosing a step of a
+file's journey), and again with DejaVu Sans; the fast E2E (56 scenario checks); the full E2E (82 scenario checks and the GC
+check); the cross-browser gate; the offline gate, all 9 pairings, with Connect without
+internet now under Start a room on a wide screen; the Cloudflare copy's tests; and the
+landing page's HTML check. Every statement on the page was checked against the app's labels
+and code, and every answer in the comparison against each service's own site, help pages or
+code, on 18 December 2026. Found on the way: "ML-KEM-768" broke at its hyphen at 1440 px; it
+now cannot. The cards' stagger, first written as style attributes, was refused by the page's
+security policy; it is in the style sheet. And the Play button of a file's journey took the
+full width under 560 px, as the page's buttons do there, and squeezed its heading at 320 px;
+the layout gate caught it.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
 | Engine + server tests | `npm test` | pass (Node 22 and Node 20) |
 | Fast E2E | `npm run e2e:fast` | pass (Node 22 and Node 20) |
 | Full E2E | `npm run e2e` | pass, 59 scenario checks (9 of them Stage 26, 1 Stage 27 and 28, 1 Stage 29), 213 s. Every scenario that connects also checks the route the page reports. Test pages ask for the dashboard with `?e2e=1` or `?dashboard=1` since Stage 30 |
-| Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data, and the comparison's four columns and seven rows. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
+| Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data, and the comparison's seven columns and eight rows, folded to three on a phone until asked. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys |
