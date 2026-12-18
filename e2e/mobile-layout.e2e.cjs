@@ -322,7 +322,10 @@ async function assertLandingContent(page, label, { example = false } = {}) {
       }
       return false;
     };
-    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    // Brought into view, not just the top of the page: on a phone the example starts near the
+    // bottom of the first screen, and where wider fonts push it lower, too little of it shows
+    // there for it to play.
+    await page.evaluate(() => document.querySelector('#hero .scene').scrollIntoView({ block: 'center', behavior: 'instant' }));
     await page.waitForTimeout(300);
     assert.strictEqual(await changesWithin(4_500), true, `${label}: the example does not move while it is on screen`);
     await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }));
