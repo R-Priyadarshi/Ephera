@@ -96,7 +96,11 @@ export class NearbyClient {
     const ws = this.ws;
     this.ws = null;
     if (ws) {
-      try { ws.close(); } catch {}
+      ws.onmessage = null;
+      // A socket closed while it still connects is reported as a failed connection (Firefox
+      // says so in the console): it is let open, says nothing, and is closed then.
+      if (ws.readyState === 0) ws.onopen = () => ws.close();
+      else try { ws.close(); } catch {}
     }
     this._reset();
     this._emit();

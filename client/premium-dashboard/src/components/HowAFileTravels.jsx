@@ -31,12 +31,20 @@ const STEPS = [
   },
   {
     title: 'Checked, saved, forgotten',
-    text: 'The phone checks every piece and tells the laptop it arrived. Both screens show the same fingerprint; the server never had a copy, and the browser keeps none.',
+    text: 'Their device checks every piece and tells yours it arrived. Both screens show the same fingerprint; the server never had a copy, and the browser keeps none.',
     server: 'Kept nothing',
     sender: 'Delivered',
     receiver: 'Saved',
     link: 'Fingerprints match'
   }
+];
+
+// Any device to any device: each time round, another pair.
+const PAIRS = [
+  { from: ['laptop', 'Your laptop'], to: ['phone', 'Their phone'] },
+  { from: ['phone', 'Your phone'], to: ['desktop', 'Their computer'] },
+  { from: ['phone', 'Your phone'], to: ['phone', 'Their phone'] },
+  { from: ['tablet', 'Your tablet'], to: ['laptop', 'Their laptop'] }
 ];
 
 const STEP_MS = 4200;
@@ -45,7 +53,8 @@ const PIECES = 4;
 // The steps play by themselves while the panel can be seen, unless the device asks for less
 // motion or the reader has taken over: choosing a step, or pausing, stops the playing.
 function useSteps(panelRef) {
-  const [step, setStep] = useState(0);
+  // Steps played so far: the step shown, and how many times round, which picks the pair.
+  const [tick, setTick] = useState(0);
   const [held, setHeld] = useState(true);
   const [inView, setInView] = useState(false);
   const [shown, setShown] = useState(true);
@@ -73,16 +82,26 @@ function useSteps(panelRef) {
   const playing = !held && inView && shown;
   useEffect(() => {
     if (!playing) return undefined;
-    const timer = window.setTimeout(() => setStep((value) => (value + 1) % STEPS.length), STEP_MS);
+    const timer = window.setTimeout(() => setTick((value) => value + 1), STEP_MS);
     return () => window.clearTimeout(timer);
-  }, [playing, step]);
+  }, [playing, tick]);
 
-  return { step, playing, held, choose: (index) => { setStep(index); setHeld(true); }, toggle: () => setHeld(!held) };
+  return {
+    step: tick % STEPS.length,
+    pair: PAIRS[Math.floor(tick / STEPS.length) % PAIRS.length],
+    playing,
+    held,
+    choose: (index) => {
+      setTick((value) => value - (value % STEPS.length) + index);
+      setHeld(true);
+    },
+    toggle: () => setHeld(!held)
+  };
 }
 
 export default function HowAFileTravels() {
   const panelRef = useRef(null);
-  const { step, playing, held, choose, toggle } = useSteps(panelRef);
+  const { step, pair, playing, held, choose, toggle } = useSteps(panelRef);
   const now = STEPS[step];
 
   return (
@@ -98,6 +117,7 @@ export default function HowAFileTravels() {
           {held ? 'Play' : 'Pause'}
         </button>
       </div>
+      <p className="mech-sub">From any device to any device: phone, tablet or computer.</p>
 
       <div className="mech-body">
         <div className="mech-stage" data-step={step} data-playing={playing ? '' : undefined} aria-hidden="true">
@@ -125,13 +145,13 @@ export default function HowAFileTravels() {
           </div>
 
           <div className="mech-box mech-device mech-sender">
-            <Icon name="laptop" small />
-            <span className="mech-name">Your laptop</span>
+            <Icon name={pair.from[0]} small />
+            <span className="mech-name">{pair.from[1]}</span>
             <span className="mech-state">{now.sender}</span>
           </div>
           <div className="mech-box mech-device mech-receiver">
-            <Icon name="phone" small />
-            <span className="mech-name">Their phone</span>
+            <Icon name={pair.to[0]} small />
+            <span className="mech-name">{pair.to[1]}</span>
             <span className="mech-state">{now.receiver}</span>
           </div>
         </div>

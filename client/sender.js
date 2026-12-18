@@ -21,6 +21,11 @@
  *   unacknowledged. The receiver acknowledges chunks as it finishes consuming
  *   them (MSG_ACK), which opens the window again.
  * - The window is O(1) state: two counters, no buffering.
+ *
+ * PAUSE AND SPEED LIMIT (Stage 41, local only):
+ * - A paused sender holds its next CHUNK at the same gate as the flow window. Nothing is
+ *   buffered and nothing times out: the receiver simply waits for the next frame.
+ * - A pace (client/pace.js) spaces CHUNK frames out to a chosen rate.
  */
 
 import {
@@ -201,6 +206,8 @@ class EpheraSender {
     let meta = null;
     let flowWindowChunks = 0;
     let deriveKey = null;
+    let paused = false;
+    let pace = null;
 
     if (weightOrOptions && typeof weightOrOptions === 'object') {
       weight = weightOrOptions.weight;
@@ -209,6 +216,8 @@ class EpheraSender {
       meta = weightOrOptions.meta ?? null;
       flowWindowChunks = weightOrOptions.flowWindowChunks ?? 0;
       deriveKey = weightOrOptions.deriveKey ?? null;
+      paused = weightOrOptions.paused === true;
+      pace = weightOrOptions.pace ?? null;
     } else {
       weight = weightOrOptions;
       if (maybeOptions && typeof maybeOptions === 'object') {
@@ -232,7 +241,12 @@ class EpheraSender {
       ? Math.min(MAX_FLOW_WINDOW_CHUNKS, Math.floor(flowWindowChunks))
       : 0;
     this._ackedChunks = 0;
-    this._ackWaiter = null;
+    // The pull() parked at the gate (flow window or pause), if any.
+    this._gateWaiter = null;
+
+    // Stage 41: held by the person, and the speed limit shared by every transfer.
+    this._paused = paused;
+    this._pace = pace && typeof pace.delay === 'function' ? pace : null;
 
     // Stage 26: plaintext bytes the receiver has confirmed storing, from its ACKs. Kept
     // after the sender is destroyed: it is where a resumed transfer starts. Only the
@@ -376,24 +390,41 @@ class EpheraSender {
       this.ackedBytes += this._unackedChunkBytes.shift() || 0;
     }
     this._ackedChunks = next;
-    this._wakeAckWaiter();
+    this._openGate();
   }
 
-  _flowWindowIsFull() {
-    return this._flowWindow > 0 && (this.chunkIndex - this._ackedChunks) >= this._flowWindow;
+  /** Stage 41: hold the next chunk, or let it go. */
+  setPaused(paused) {
+    if (this.destroyed) return;
+    this._paused = paused === true;
+    if (!this._paused) this._openGate();
   }
 
-  _waitForAck() {
+  get paused() {
+    return this._paused;
+  }
+
+  _mustWait() {
+    return this._paused || (this._flowWindow > 0 && (this.chunkIndex - this._ackedChunks) >= this._flowWindow);
+  }
+
+  _waitAtGate() {
     return new Promise((resolve) => {
-      this._ackWaiter = resolve;
+      this._gateWaiter = resolve;
     });
   }
 
-  _wakeAckWaiter() {
-    if (!this._ackWaiter) return;
-    const resume = this._ackWaiter;
-    this._ackWaiter = null;
+  _openGate() {
+    if (!this._gateWaiter) return;
+    const resume = this._gateWaiter;
+    this._gateWaiter = null;
     try { resume(); } catch {}
+  }
+
+  // Resolves when `bytes` more may go under the speed limit; null when they may go now.
+  _paced(bytes) {
+    const wait = this._pace ? this._pace.delay(bytes) : 0;
+    return wait > 0 ? new Promise((resolve) => setTimeout(resolve, wait)) : null;
   }
 
   destroy() {
@@ -401,9 +432,9 @@ class EpheraSender {
     this.destroyed = true;
     this.active = false;
 
-    // Release a pull() that is parked on the flow window so it can observe
-    // the termination instead of waiting for an ACK that will never matter.
-    this._wakeAckWaiter();
+    // Release a pull() that is parked at the gate so it can observe the
+    // termination instead of waiting for an ACK or a resume that will never matter.
+    this._openGate();
 
     // Send ABORT if transfer started but did not complete normally
     if (this.transferId && !this.completed && !this._suppressAbort) {
@@ -449,6 +480,7 @@ class EpheraSender {
     // Clear crypto state
     this._aesKey = null;
     this._deriveKey = null;
+    this._pace = null;
     this.passphrase = null;
     this.kdfIterations = null;
 
@@ -546,10 +578,11 @@ class EpheraSender {
         }
 
         // Stage 22: hold the next CHUNK until the receiver has consumed
-        // enough of the previous ones. START/META above are never gated.
-        while (self._flowWindowIsFull() && !self.destroyed) {
+        // enough of the previous ones, and (Stage 41) while paused. START/META
+        // above are never gated.
+        while (self._mustWait() && !self.destroyed) {
           // eslint-disable-next-line no-await-in-loop
-          await self._waitForAck();
+          await self._waitAtGate();
         }
         if (stopIfTerminated(controller)) return;
 
@@ -569,6 +602,11 @@ class EpheraSender {
             pending.byteLength
           );
           const slice = pending.subarray(pendingOffset, end);
+          const paced = self._paced(slice.byteLength);
+          if (paced) {
+            await paced;
+            if (stopIfTerminated(controller)) return;
+          }
           const idx = self.chunkIndex;
 
           let payload = slice;
@@ -634,6 +672,11 @@ class EpheraSender {
 
         const end = Math.min(maxPlainBytes, pending.byteLength);
         const slice = pending.subarray(0, end);
+        const paced = self._paced(slice.byteLength);
+        if (paced) {
+          await paced;
+          if (stopIfTerminated(controller)) return;
+        }
         const idx = self.chunkIndex;
 
         let payload = slice;

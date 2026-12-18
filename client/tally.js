@@ -296,6 +296,8 @@ function describeRun(snapshot, {
   direction = 'out',
   settled = false,
   linkDown = false,
+  // What to call a run that is held on purpose ("Paused", "Paused by …"); '' when it is not.
+  hold = '',
   rate = 0,
   formatBytes = (n) => `${n} B`,
 } = {}) {
@@ -334,7 +336,7 @@ function describeRun(snapshot, {
     };
   }
 
-  const paused = linkDown || (snapshot.open > 0 && snapshot.paused === snapshot.open);
+  const paused = !!hold || linkDown || (snapshot.open > 0 && snapshot.paused === snapshot.open);
   parts.push(`${snapshot.percent}%`);
   if (snapshot.totalBytes > 0) {
     parts.push(`${formatBytes(snapshot.movedBytes)} of ${formatBytes(snapshot.totalBytes)}`);
@@ -348,7 +350,7 @@ function describeRun(snapshot, {
   if (snapshot.failed > 0 && !one) parts.push(`${snapshot.failed} ${missingText}`);
   return {
     visible: true,
-    label: paused ? 'Paused' : (out ? 'Sending' : 'Receiving'),
+    label: hold || (paused ? 'Paused' : (out ? 'Sending' : 'Receiving')),
     parts,
     text: parts.join(' · '),
     percent: snapshot.percent,

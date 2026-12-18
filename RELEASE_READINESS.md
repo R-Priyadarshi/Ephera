@@ -89,8 +89,14 @@ waited for it to move. The test now brings it into view first (`d47b031`), and e
 Stage 40 (a photo, a video or a voice note made in the page, black out and crop before
 sending, a quick exit, the security code as four words to say on a call, hidden file names, a
 file's fingerprint checked on its own, and a light look that follows the device) follows on
-2026-12-19. No message between devices changes; its gates are under "Gates", and it is
-deployed after this commit.
+2026-12-19. No message between devices changes; its gates are under "Gates". It went live on
+2026-12-19 (`8a17ed7`): the live check passed (all 61 files and the headers the same), so did
+the smoke test, and every job of `CI` passed.
+
+Stage 41 (pause, a speed limit, a batch downloaded as one zip, and a picture of a file's
+journey that shows any device sending to any device) follows on 2026-12-19. One message
+between devices is added, a pause notice over the connection, which an older device ignores;
+its gates are under "Gates", and it is deployed after this commit.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -445,6 +451,39 @@ Sans the top bar took three rows with Quick exit in it and pushed the start scre
 limit; below 430 px the mark now stands for the name. The fingerprint check first showed the
 worker's answer as if it were text; the new scenario caught it. And the two new windows were
 first overlays that Tab could leave; they are modal dialogs.
+
+Then, on Stage 41 (pause, a speed limit, a batch downloaded as one zip, and a file's journey
+from any device to any device), these were run again and passed, on Node 22: the zero-memory
+scan; `npm test`, with the new tests of the pause, the speed limit and the zip (every entry
+read back and its CRC checked); the layout gate, with its new step (a paused transfer under a
+speed limit on both devices at every width, the pause button and the overall line inside the
+screen), and again with DejaVu Sans; the fast E2E (58 scenario checks) and the full E2E (84
+scenario checks and the GC check), each with the new `pause-speed-zip`; the cross-browser
+gate; the offline gate, all 9 pairings; the Cloudflare copy's tests and its remote E2E (8
+fast, 57 full); the 100 MB performance check (peak heap growth about 1.3 MB on the sending
+page and 0.9 MB on the receiving one, back near the baseline after GC, peak `bufferedAmount`
+2.9 MB); the soak; and the relay gate against a coturn container (86 scenario checks). The
+scan, `npm test`, the fast E2E and the layout gate passed on Node 20 too. A check written for
+this stage ran all 9 pairings of Chromium 149, Firefox 141 and WebKit 26.0: a limit set on the
+receiving device alone, a limit on the sending one, a pause from each side with nothing coming
+in, and a batch as one zip with names in three scripts, each file and CRC checked. A zip made
+by `client/zip.js` with folders, an empty file and names in three scripts was also read by
+Python's `zipfile` and Info-ZIP's `unzip -t`, every file the same. Found on the way: a paused
+row first showed the share of this run, not of the file, for a file that had been continued;
+it shows the file's. The receiving side's pause notice could still write over a row after the
+file had arrived; it stops with the file. A session that ended while a batch waited for its
+zip first gave back the batch's memory before the zip was made, and would have zipped a lone
+file; a lone file is now handed over as it is, a zip being made is finished and handed over,
+and a quick exit drops both. The speed limit lost the time by which each timer woke late, so
+a limit on the receiving device came out well under what was chosen; a late wake is now made
+up. A pause on the receiving device that outlasted the sender's two minutes for a receipt,
+with the whole file already sent, made the sender say the other device did not confirm; the
+wait starts again when the pause ends, and the new step of `pause-speed-zip` fails without
+that. And the picture of a file's journey still showed only a laptop and a phone when it
+stood still; a line under its title now says any device to any device. On the test address,
+the same check found Firefox reporting a failed connection when a room was made while the
+search for nearby devices was still connecting; the search is now let finish connecting and
+then closed, and `nearby.test.js` checks it.
 
 | Gate | Command | Result |
 |---|---|---|

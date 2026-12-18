@@ -92,6 +92,8 @@ import { checkReceivedFile, photoType, HEAD_BYTES } from './file-check.js';
 import { spokenCode } from './spoken-code.js';
 import { Capture, captureSupported } from './capture.js';
 import { PhotoEditor, editable } from './photo-edit.js';
+import { Pace } from './pace.js';
+import { makeZip, zipName, MAX_ZIP_ENTRIES } from './zip.js';
 import { buildInviteQrPayload } from './invite-qr.js';
 import { CpaceRun, POINT_BYTES } from './cpace.js';
 import { makeJoinCode, formatJoinCode, readJoinCode, joinCodeRun, joinCodesSupported } from './join-code.js';
@@ -746,6 +748,10 @@ const openCaptureBtn = document.getElementById('open-capture');
 const editPhotosBtn = document.getElementById('edit-photos');
 const captureViewEl = document.getElementById('capture-view');
 const editorViewEl = document.getElementById('editor-view');
+const pauseTransfersBtn = document.getElementById('pause-transfers');
+const speedLimitSelect = document.getElementById('speed-limit');
+const zipBatchesRowEl = document.getElementById('zip-batches-row');
+const zipBatchesInput = document.getElementById('zip-batches');
 const askEachBatchInput = document.getElementById('ask-each-batch');
 const alertSoundInput = document.getElementById('alert-sound');
 const alertPopupsRow = document.getElementById('alert-popups-row');
@@ -817,6 +823,15 @@ const downloadBudget = new DownloadBudget(
   E2E_DOWNLOAD_LIMIT_BYTES ? Math.min(E2E_DOWNLOAD_LIMIT_BYTES, DEVICE_DOWNLOAD_BUDGET_BYTES) : DEVICE_DOWNLOAD_BUDGET_BYTES
 );
 const heldDownloads = new Set(); // { release(), url }
+
+// Stage 41: the speed limit, one timeline for each direction (client/pace.js); whether this
+// device holds its transfers, and the transfers waiting for it not to; and the files of the
+// batch coming in that wait to go into one zip (client/zip.js). None of it outlives the page.
+const sendPace = new Pace();
+const receivePace = new Pace();
+let transfersPaused = false;
+const pauseWaiters = new Set();
+let zipBatch = null;
 
 // Stage 33 join codes (see "Join codes" below). The code this device shows, as { code },
 // until a device comes into the room with it; that device's connection then holds it.
@@ -1555,10 +1570,12 @@ function renderOverallProgress() {
     outboundRate.sample(now, outSnap.movedBytes);
     inboundRate.sample(now, inSnap.movedBytes);
   }
+  const hold = holdLabel();
   const outView = describeRun(outSnap, {
     direction: 'out',
     settled: outSnap.open === 0,
     linkDown: allLinksDown(),
+    hold,
     rate: outboundRate.rate(),
     formatBytes,
   });
@@ -1566,6 +1583,7 @@ function renderOverallProgress() {
     direction: 'in',
     settled: isInboundRunSettled(inSnap),
     linkDown: allLinksDown(),
+    hold,
     rate: inboundRate.rate(),
     formatBytes,
   });
@@ -1579,6 +1597,11 @@ function renderOverallProgress() {
     ? setTimeout(scheduleOverallRender, 1000)
     : null;
   if (transfersOverallEl) transfersOverallEl.hidden = !(outView.visible || inView.visible);
+  // Stage 41: Pause while something is on its way, and Continue while paused.
+  if (pauseTransfersBtn) {
+    pauseTransfersBtn.hidden = !transfersPaused
+      && ![outView, inView].some((view) => view.visible && (view.tone === 'live' || view.tone === 'paused'));
+  }
   if (E2E_STATE) {
     E2E_STATE.overallOut = { ...outView, files: outSnap.files, ok: outSnap.ok, failed: outSnap.failed, open: outSnap.open };
     E2E_STATE.overallIn = { ...inView, files: inSnap.files, ok: inSnap.ok, failed: inSnap.failed, open: inSnap.open };
@@ -1597,6 +1620,61 @@ function scheduleOverallRender({ now = false } = {}) {
   }, OVERALL_RENDER_INTERVAL_MS);
 }
 
+/* ---------- Pause and speed limit (Stage 41) ---------- */
+
+// Everything this device sends or takes in waits while paused, and the devices it is
+// connected to are told, over the connection, so that their screens say why nothing moves.
+// Nothing is dropped and nothing times out: each transfer carries on where it stood.
+function setTransfersPaused(paused) {
+  if (transfersPaused === paused) return;
+  transfersPaused = paused;
+  if (!paused) releasePauseWaiters();
+  for (const l of links) l.applyPause();
+  addActivity('transfer', paused ? 'Transfers paused on this device' : 'Transfers continued');
+  renderPauseControl();
+  scheduleOverallRender({ now: true });
+}
+
+function releasePauseWaiters() {
+  for (const wake of pauseWaiters) wake();
+  pauseWaiters.clear();
+}
+
+// Settles once transfers may move again; null when they may now.
+function untilUnpaused() {
+  return transfersPaused ? new Promise((resolve) => { pauseWaiters.add(resolve); }) : null;
+}
+
+// What the overall lines say while transfers are held: "Paused" on this device, or "Paused
+// by …" when every device it is connected to holds them. Empty when they may move.
+function holdLabel() {
+  if (transfersPaused) return 'Paused';
+  const open = links.filter((l) => l.transportOpen);
+  if (open.length === 0 || !open.every((l) => l.peerPaused)) return '';
+  return open.length === 1 ? `Paused by ${deviceLabel(open[0], 'the other device')}` : 'Paused by the other devices';
+}
+
+function renderPauseControl() {
+  if (!pauseTransfersBtn) return;
+  pauseTransfersBtn.textContent = transfersPaused ? 'Continue' : 'Pause';
+  pauseTransfersBtn.title = transfersPaused
+    ? 'Let the transfers move again'
+    : 'Hold everything this device sends and receives, without losing any of it';
+  if (E2E_STATE) E2E_STATE.transfersPaused = transfersPaused;
+}
+
+if (pauseTransfersBtn) pauseTransfersBtn.onclick = () => setTransfersPaused(!transfersPaused);
+
+if (speedLimitSelect) {
+  speedLimitSelect.onchange = () => {
+    const limit = Number(speedLimitSelect.value) || 0;
+    sendPace.setLimit(limit);
+    receivePace.setLimit(limit);
+    addActivity('transfer', limit ? `Speed limit ${formatBytes(limit)}/s each way` : 'No speed limit');
+    if (E2E_STATE) E2E_STATE.speedLimit = sendPace.bytesPerSecond;
+  };
+}
+
 // The session is over: its runs go with it.
 function resetOverallProgress() {
   outboundTally.reset('');
@@ -1610,7 +1688,10 @@ function resetOverallProgress() {
 // the place of the first instead of counting as another file.
 function joinInboundRun(transfer, run, fileId = '') {
   if (!run) return;
-  if (inboundTally.runId !== run.id) inboundTally.reset(run.id);
+  if (inboundTally.runId !== run.id) {
+    finishZipBatch();
+    inboundTally.reset(run.id);
+  }
   inboundTally.expect(run);
   if (transfer) inboundTally.join(transfer, fileId);
   clearInboundRunGrace();
@@ -4131,6 +4212,8 @@ function syncReceiveDestinationUI() {
     receiveDestinationStateEl.classList.toggle('receive-destination-ready', state.mode === 'saved');
     receiveDestinationStateEl.classList.toggle('receive-destination-discard', state.mode === 'discard');
   }
+  // Stage 41: only files held for a download can be zipped.
+  if (zipBatchesRowEl) zipBatchesRowEl.hidden = !(state.ready && state.mode === 'download');
 
   if (E2E_STATE) {
     E2E_STATE.receiveDestinationMode = state.mode;
@@ -4562,6 +4645,130 @@ function releaseHeldDownloads() {
   }
   heldDownloads.clear();
   downloadBudget.reset();
+}
+
+const DOWNLOAD_STARTED_TEXT = 'The download has started. If your browser asked for permission or blocked it, press Save again. The file stays in this tab’s memory until you press Remove or leave the room.';
+
+/* ---------- A batch as one zip (Stage 41, client/zip.js) ---------- */
+
+// A file of a batch of several that finished in download mode: with the zip option on, it
+// waits for the rest of its batch instead of being downloaded on its own. `file` is
+// { path, name, held, row }. False when it is not for a zip.
+function holdForZip(run, file) {
+  if (!run || run.files < 2 || !zipBatchesInput || !zipBatchesInput.checked) return false;
+  if (zipBatch && (zipBatch.runId !== run.id || zipBatch.files.length >= MAX_ZIP_ENTRIES)) finishZipBatch();
+  if (!zipBatch) zipBatch = { runId: run.id, files: [] };
+  zipBatch.files.push(file);
+  file.row.setStatus('Received');
+  file.row.setOutcome('Goes into one zip with the rest of this batch.', { ok: true });
+  if (E2E_STATE) E2E_STATE.zipHeldCount = (E2E_STATE.zipHeldCount || 0) + 1;
+  return true;
+}
+
+// Zips being made: { files, ending, dropped }. Making one takes a read of every file in it.
+const zipJobs = new Set();
+
+// The batch is over, or another has begun: its files go to the browser as one zip, or a lone
+// file as it is.
+function finishZipBatch() {
+  const batch = zipBatch;
+  zipBatch = null;
+  if (!batch || batch.files.length === 0) return;
+  if (batch.files.length > 1) {
+    saveZip({ files: batch.files, ending: false, dropped: false }).catch(() => {});
+    return;
+  }
+  const [f] = batch.files;
+  offerHeldDownload(f.row, f.held, f.name);
+  f.row.setOutcome(DOWNLOAD_STARTED_TEXT, { ok: true });
+}
+
+// The session is ending. What came in whole is still handed over, as one zip and without a
+// row, as the files would have left one by one; after a quick exit (`drop`) nothing is.
+// Either way their memory is given back now, with the rest of the session's.
+function endZipWork({ drop }) {
+  const batch = zipBatch;
+  zipBatch = null;
+  const jobs = Array.from(zipJobs);
+  if (batch && batch.files.length > 0) jobs.push({ files: batch.files, ending: false, dropped: false, waiting: true });
+  for (const job of jobs) {
+    if (job.ending) continue;
+    job.ending = true;
+    job.dropped = drop;
+    for (const f of job.files) f.held.release();
+    if (!job.waiting || drop) continue;
+    if (job.files.length > 1) saveZip(job).catch(() => {});
+    else handOverAfterSession(job.files[0].held.blob, job.files[0].name);
+  }
+}
+
+function handOverAfterSession(blob, name) {
+  const url = URL.createObjectURL(blob);
+  triggerBrowserDownload(url, name);
+  // Long enough for the browser to have started the download.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+async function saveZip(job) {
+  const { files } = job;
+  const name = zipName(files.map((f) => f.path));
+  const row = job.ending ? null : addTransferRow({ direction: 'in', title: name });
+  let lastPct = -1;
+  let blob = null;
+  zipJobs.add(job);
+  try {
+    blob = await makeZip(files.map((f) => ({ path: f.path, blob: f.held.blob })), {
+      onProgress: (done, total) => {
+        const pct = total > 0 ? Math.floor((done / total) * 100) : 100;
+        if (!row || job.ending || pct === lastPct) return;
+        lastPct = pct;
+        row.setStatus(`Making the zip · ${pct}%`);
+        row.setProgress(pct);
+      },
+    });
+  } catch (err) {
+    addActivity('warn', `Could not make ${name} (${err && err.message ? err.message : 'failed'})`);
+  } finally {
+    zipJobs.delete(job);
+  }
+
+  if (job.dropped) return;
+  if (job.ending) {
+    if (blob) handOverAfterSession(blob, name);
+    else for (const f of files) handOverAfterSession(f.held.blob, f.name);
+    return;
+  }
+
+  if (!blob) {
+    // Each file on its own, as without the zip option.
+    for (const f of files) {
+      offerHeldDownload(f.row, f.held, f.name);
+      f.row.setOutcome(DOWNLOAD_STARTED_TEXT, { ok: true });
+    }
+    row.setStatus('Could not make the zip');
+    row.setProgress(-1);
+    row.setOutcome('Each file was downloaded on its own instead.', { warn: true });
+    return;
+  }
+
+  // The zip holds the files' own bytes: removing it gives back the memory of all of them.
+  const offered = offerHeldDownload(row, {
+    blob,
+    release() {
+      for (const f of files) {
+        f.row.setThumbnail(null);
+        f.held.release();
+      }
+    },
+  }, name);
+  if (!offered) return;
+  for (const f of files) f.row.setOutcome(`Saved in ${name}.`, { ok: true });
+  row.setBytes(blob.size);
+  row.setProgress(100);
+  row.setStatus(`${files.length} files in one zip`);
+  row.setOutcome(DOWNLOAD_STARTED_TEXT, { ok: true });
+  addActivity('transfer', `${files.length} files downloaded as ${name} (${formatBytes(blob.size)})`);
+  if (E2E_STATE) E2E_STATE.lastZip = { name, files: files.length, bytes: blob.size };
 }
 
 function formatBytes(n) {
@@ -5052,6 +5259,8 @@ function tellSettled(direction, view) {
   runSettled[direction] = settled || !view.visible;
   if (!settled || was) return;
   const missed = view.tone === 'attention';
+  // Stage 41: the batch is in, as far as it will come: its zip can be made.
+  if (direction === 'in') finishZipBatch();
   if (direction === 'in') tellArrival(missed ? 'not-received' : 'received');
   else tellArrival(missed ? 'not-delivered' : 'delivered');
 }
@@ -5456,6 +5665,13 @@ function createPeerLink() {
   const strayAborts = [];
   let offerReaskTimer = null;
   let legacyRefusalNoticeShown = false;
+  // Stage 41: the other device holds its transfers (it said so over the connection), and
+  // the transfers here that show a pause, theirs or this device's, on their rows.
+  let peerPaused = false;
+  const holdWatchers = new Set();
+  // When the last pause on this connection ended. A receipt it held back is waited for in
+  // full again from then.
+  let holdEndedAt = 0;
 
   // Stage 26: transfers cut off by a dropped connection (client/resume.js). All of it
   // lives in this tab's memory and is let go of after RESUME_HOLD_MS or by cleanup().
@@ -6396,9 +6612,8 @@ function createPeerLink() {
       return;
     }
 
-    // Only a connection made without the server has nothing else to carry these.
     if (flags === META_FLAG_APP) {
-      if (offline) handleInboundAppFrame(frame.subarray(12, 12 + metaLen));
+      handleInboundAppFrame(frame.subarray(12, 12 + metaLen));
       return;
     }
 
@@ -6785,6 +7000,7 @@ function createPeerLink() {
   // device's own addresses can be in them, so no ICE server is asked and none is told.
   function createTransport({ withoutServer = false } = {}) {
     linkEpoch += 1;
+    peerPaused = false;
     resetLinkBinding();
     localLinkNonce = createLinkNonce();
     transport = withoutServer
@@ -6824,6 +7040,8 @@ function createPeerLink() {
       showSecurityCode(transport);
       // First frame on the channel: the passphrase proof below is bound to both nonces.
       sendLinkHello();
+      // Stage 41: a device that holds its transfers says so to every device it connects to.
+      if (transfersPaused) sendAppFrame({ type: 'pause', payload: { on: true } });
       maybeSendPassphraseHandshake('transport open').catch(() => {});
       ensurePassphraseHandshakeLoop();
     };
@@ -6914,7 +7132,40 @@ function createPeerLink() {
   function handleInboundAppFrame(payload) {
     let app = null;
     try { app = JSON.parse(_dec.decode(payload)); } catch {}
-    if (app && (app.type === 'capabilities' || app.type === 'ready')) handleAppSignal(app);
+    if (!app) return;
+    // Stage 41: only ever over the connection, so the server never learns of a pause.
+    if (app.type === 'pause') handlePeerPause(app.payload);
+    // Only a connection made without the server has nothing else to carry these.
+    else if (offline && (app.type === 'capabilities' || app.type === 'ready')) handleAppSignal(app);
+  }
+
+  /* ---------- Pause (Stage 41) ---------- */
+
+  // Why this connection's transfers are held: "Paused" on this device, "Paused by …" on the
+  // other one. Empty when they may move.
+  function holdText() {
+    if (transfersPaused) return 'Paused';
+    return peerPaused ? `Paused by ${deviceLabel(api, 'the other device')}` : '';
+  }
+
+  function refreshHolds() {
+    if (!holdText()) holdEndedAt = performance.now();
+    for (const show of holdWatchers) show();
+  }
+
+  // This device paused or continued: tell the other one, and show it here.
+  function applyPause() {
+    sendAppFrame({ type: 'pause', payload: { on: transfersPaused } });
+    refreshHolds();
+  }
+
+  function handlePeerPause(payload) {
+    const paused = !!payload && payload.on === true;
+    if (paused === peerPaused) return;
+    peerPaused = paused;
+    addActivity('transfer', `${deviceLabel(api)} ${paused ? 'paused' : 'continued'} its transfers`);
+    refreshHolds();
+    scheduleOverallRender({ now: true });
   }
 
   // A goodbye given to the connection is on its way before the connection is closed under it.
@@ -7539,7 +7790,7 @@ function createPeerLink() {
           row.setProgress(pct);
           if (pct !== lastPct) {
             lastPct = pct;
-            row.setStatus(resume ? `Continuing · ${pct}%` : `Sending · ${pct}%`);
+            row.setStatus(`${(!inline && holdText()) || (resume ? 'Continuing' : 'Sending')} · ${pct}%`);
           }
         }
 
@@ -7570,6 +7821,8 @@ function createPeerLink() {
       } : null),
       // Only apply a window if the peer will actually acknowledge chunks.
       flowWindowChunks: peerSupportsFlowControl() ? FLOW_WINDOW_CHUNKS : 0,
+      // Stage 41: a message or a photo to see once is too small to hold back.
+      ...(inline ? null : { paused: !!holdText(), pace: sendPace }),
       meta: {
         // A photo to see once goes without its name: there is nothing to save it under.
         name: view ? null : (file.name || null),
@@ -7591,7 +7844,19 @@ function createPeerLink() {
     });
     activeSenders.add(localSender);
 
+    // Stage 41: held on either device, the sender waits and the row says why.
+    const showHold = () => {
+      const by = holdText();
+      localSender.setPaused(!!by);
+      if (cancelled) return;
+      const pct = totalBytes > 0 ? Math.min(100, Math.floor(((resumeFrom + sentBytes) / totalBytes) * 100)) : 0;
+      row.setStatus(`${by || (resume ? 'Continuing' : 'Sending')} · ${pct}%`);
+      if (by) row.setSpeed('');
+    };
+    if (!inline) holdWatchers.add(showHold);
+
     row.setStatus(resume ? 'Continuing' : 'Sending');
+    if (!inline && holdText()) showHold();
     row.setCancel(() => {
       cancelled = true;
       row.setStatus('Stopping');
@@ -7685,10 +7950,17 @@ function createPeerLink() {
           entry.sender = null;
           awaitingReceipt = true;
 
-          entry.receiptTimer = setTimeout(() => {
+          const receiptTimeoutMs = receiptWaitMs();
+          const expire = () => {
             const cur = outboundTransfers.get(transferKey);
             if (!cur) return;
             if (!cur.delivered) {
+              // Stage 41: a pause on either device holds the receipt back too.
+              const wait = holdText() ? receiptTimeoutMs : holdEndedAt + receiptTimeoutMs - performance.now();
+              if (wait > 0) {
+                cur.receiptTimer = setTimeout(expire, wait);
+                return;
+              }
               try { if (cur.row) cur.row.setStatus('Sent · the other device did not confirm'); } catch {}
               if (cur.ledgerTransfer) {
                 updateTransferLedgerTransfer(cur.ledgerTransfer, {
@@ -7700,7 +7972,8 @@ function createPeerLink() {
             }
             outboundTransfers.delete(transferKey);
             renderStateStrip();
-          }, RECEIPT_TIMEOUT_MS);
+          };
+          entry.receiptTimer = setTimeout(expire, receiptTimeoutMs);
         }
       }
 
@@ -7792,6 +8065,7 @@ function createPeerLink() {
       return false;
     } finally {
       activeSenders.delete(localSender);
+      holdWatchers.delete(showHold);
       // A paused transfer keeps the Cancel button registerOutboundResumable() gave it.
       if (!paused) row.setCancel(null);
       liveTransferCount = Math.max(0, liveTransferCount - 1);
@@ -8422,7 +8696,11 @@ function createPeerLink() {
       const state = getReceiveDestinationState();
       let where = 'Test mode: accepted files are checked and not kept.';
       if (state.mode === 'saved') where = `Accepting saves them into “${state.folderName || 'the chosen folder'}”.`;
-      else if (state.mode === 'download') where = 'Accepting downloads each one when it is complete.';
+      else if (state.mode === 'download') {
+        where = rec.offer.count > 1 && zipBatchesInput && zipBatchesInput.checked
+          ? 'Accepting downloads them as one zip once the last one is complete.'
+          : 'Accepting downloads each one when it is complete.';
+      }
       row.setActions([{ label: 'Accept', primary: true, onClick: () => acceptInboundOffer(rec) }, decline]);
       row.setOutcome(`${where}${tooLarge}${rec.careful}`, { warn: state.mode === 'discard' || !!tooLarge || !!rec.careful });
       return;
@@ -8944,6 +9222,8 @@ function createPeerLink() {
     let keptAsPartial = false;
     let alreadyComplete = null;
     let inboundAttempt = null;
+    // Stage 41: shows a pause on this file's row while it is coming in.
+    let showHold = null;
     const sessionEpochAtStart = sessionEpoch;
 
     // At most one receipt per transfer: the receipt has a single nonce under the transfer
@@ -9285,6 +9565,21 @@ function createPeerLink() {
 
       const modeNote = sinkMode !== 'download' && discard ? ' · test mode' : '';
 
+      // Stage 41: held on either device, the row says why. A message, an offer or a photo to
+      // see once is never held.
+      const holdable = !inlineParts;
+      if (holdable) {
+        showHold = () => {
+          if (cancelled) return;
+          const by = holdText();
+          const pct = totalExpected > 0 ? Math.min(100, Math.floor(((baseOffset + bytes) / totalExpected) * 100)) : 0;
+          row.setStatus(`${by || 'Receiving'} · ${pct}%${modeNote}`);
+          if (by) row.setSpeed('');
+        };
+        holdWatchers.add(showHold);
+        if (holdText()) showHold();
+      }
+
       while (true) {
         const { done, value } = next;
         if (done) break;
@@ -9335,7 +9630,7 @@ function createPeerLink() {
           row.setProgress(pct);
           if (pct !== lastPct) {
             lastPct = pct;
-            row.setStatus(`Receiving · ${pct}%${modeNote}`);
+            row.setStatus(`${(holdable && holdText()) || 'Receiving'} · ${pct}%${modeNote}`);
           }
         }
 
@@ -9352,9 +9647,24 @@ function createPeerLink() {
           sendFlowAck(session.transferId, consumedChunks);
         }
 
+        // Stage 41: the speed limit, and a pause on this device, slow down what this side
+        // takes in, and the flow window carries that back to the sender. Without the window
+        // the sender would not slow down and the receive queue would overflow.
+        if (ackFlow && holdable) {
+          const wait = receivePace.delay(out.byteLength);
+          // eslint-disable-next-line no-await-in-loop
+          if (wait > 0) await new Promise((resolve) => { setTimeout(resolve, wait); });
+          const held = untilUnpaused();
+          // Stopped or cut off while paused: the read below says which.
+          // eslint-disable-next-line no-await-in-loop
+          if (held) await Promise.race([held, reader.closed.then(() => {}, () => {})]);
+        }
+
         // eslint-disable-next-line no-await-in-loop
         next = await reader.read();
       }
+      // Nothing more comes in: what the row says from here on is how it ended.
+      if (showHold) holdWatchers.delete(showHold);
 
       // The sender said how long the file is. Anything else is not the file: keep nothing.
       if (!cancelled && expectedBytes !== null && bytes !== expectedBytes) {
@@ -9460,17 +9770,21 @@ function createPeerLink() {
         const held = memorySink.finish(metaType);
         memorySink = null;
         const downloadName = sanitizeFileName(getTransferPathBasename(finalLabel) || finalLabel) || DEFAULT_NAME;
-        const offered = offerHeldDownload(row, held, downloadName, { hold: !!disguise });
-        if (!offered) throw new Error('Could not hand the file to the browser');
         if (resumeFields) fingerprintOwn(resumeFields.fileId, held.blob);
-        if (canPreview(metaType, bytes)) row.setThumbnail(offered.url);
-        outcomeText = `${disguise ? 'held' : 'downloaded'} -> ${downloadName}`;
-        // Received in full; whether the browser has saved it is for the line below to say.
-        row.setStatus('Received');
-        row.setOutcome(
-          'The download has started. If your browser asked for permission or blocked it, press Save again. The file stays in this tab’s memory until you press Remove or leave the room.',
-          { ok: true }
-        );
+        // Stage 41: a file that is not what its name says is never zipped: it waits for
+        // "Save anyway" on its own row.
+        if (!disguise && holdForZip(metaRun, { path: finalLabel, name: downloadName, held, row })) {
+          if (canPreview(metaType, bytes)) row.setThumbnail(held.blob);
+          outcomeText = `held for zip -> ${downloadName}`;
+        } else {
+          const offered = offerHeldDownload(row, held, downloadName, { hold: !!disguise });
+          if (!offered) throw new Error('Could not hand the file to the browser');
+          if (canPreview(metaType, bytes)) row.setThumbnail(offered.url);
+          outcomeText = `${disguise ? 'held' : 'downloaded'} -> ${downloadName}`;
+          // Received in full; whether the browser has saved it is for the line below to say.
+          row.setStatus('Received');
+          row.setOutcome(DOWNLOAD_STARTED_TEXT, { ok: true });
+        }
       } else {
         row.setStatus(discard ? 'Checked · test mode' : 'Saved');
         // What was written, read back: the fingerprint is of the file as kept.
@@ -9661,6 +9975,7 @@ function createPeerLink() {
     } finally {
       // Whatever this attempt leaves behind is in place by now: a continuation may decide.
       releaseInboundAttempt(inboundAttempt);
+      if (showHold) holdWatchers.delete(showHold);
       if (seenOnceReserved && !seenOnceKept) releaseSeenOnce(seenOnceReserved);
       try { reader.releaseLock(); } catch {}
       // A paused file keeps the Discard button keepInboundPartial() gave its row.
@@ -9759,6 +10074,8 @@ function createPeerLink() {
     get connectionRoute() { return connectionRoute; },
     get inboundPartials() { return inboundPartials; },
     get linkRecoveryActive() { return linkRecoveryActive; },
+    get peerPaused() { return peerPaused; },
+    applyPause,
     get outboundOffers() { return outboundOffers; },
     get outboundResumables() { return outboundResumables; },
     get passphraseVerified() { return passphraseVerified; },
@@ -10152,6 +10469,11 @@ function noteRoomEntered(byCode, l) {
   renderJoinCode();
 }
 const RECEIPT_TIMEOUT_MS = 120 * 1000;
+
+function receiptWaitMs() {
+  const t = IS_E2E ? window.__e2eReceiptTimeoutMs : null;
+  return Number.isFinite(t) && t > 0 ? t : RECEIPT_TIMEOUT_MS;
+}
 
 // Stage 22 flow control. The sender keeps at most FLOW_WINDOW_CHUNKS chunks
 // (~3 MiB) unacknowledged, which stays below the receiver's 4 MiB bounded
@@ -11898,6 +12220,9 @@ function cleanup() {
   securityPromptShown = false;
   sessionFinishedTransfers = 0;
   liveTransferCount = 0;
+  // Stage 41: what came in whole is handed over before the memory is given back; after a
+  // quick exit, nothing is.
+  endZipWork({ drop: quickExiting });
   releaseHeldDownloads();
   dropSeenOnce();
   for (const l of links) l.destroy();
@@ -11909,6 +12234,10 @@ function cleanup() {
   // The next session is not linkable to this one by its marker.
   localSessionToken = createFileId();
   resetOverallProgress();
+  // Stage 41: a pause belongs to the session; the speed limit stays with the page.
+  transfersPaused = false;
+  releasePauseWaiters();
+  renderPauseControl();
 
   if (ws) {
     // Its handlers see that it is no longer the live socket and stand down; an attempt
@@ -13465,6 +13794,14 @@ function chooseReceiveDiscard() {
 if (pickReceiveFolderBtn) pickReceiveFolderBtn.onclick = () => { chooseReceiveFolder(); };
 if (readyDiscardBtn) readyDiscardBtn.onclick = chooseReceiveDiscard;
 if (readyDownloadBtn) readyDownloadBtn.onclick = chooseReceiveDownload;
+
+// Stage 41: the offers waiting for an answer say whether accepting makes one zip.
+if (zipBatchesInput) {
+  zipBatchesInput.onchange = () => {
+    addActivity('transfer', zipBatchesInput.checked ? 'Batches download as one zip' : 'Batches download file by file');
+    for (const l of links) l.refreshInboundOfferChoices();
+  };
+}
 
 if (askEachBatchInput) {
   askEachBatchInput.checked = askEachBatch;

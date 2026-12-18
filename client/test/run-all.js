@@ -37,6 +37,8 @@ import { runPdfDetailsTest } from './pdf-details.test.js';
 import { runOfficeDetailsTest } from './office-details.test.js';
 import { runFileCheckTest } from './file-check.test.js';
 import { runSpokenCodeTest } from './spoken-code.test.js';
+import { runPausePaceTest } from './pause-pace.test.js';
+import { runZipTest } from './zip.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -80,6 +82,8 @@ async function main() {
   await runOfficeDetailsTest();
   await runFileCheckTest();
   await runSpokenCodeTest();
+  await runPausePaceTest();
+  await runZipTest();
 }
 
 main().catch((err) => {

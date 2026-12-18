@@ -2,6 +2,37 @@
 
 ## 2026-12-19
 
+### Pause, a speed limit, and a batch as one zip (Stage 41)
+
+- **Pause.** Beside the line at the top while files move. It holds everything this device
+  sends and receives: a sending device holds its next piece, a receiving one stops taking
+  pieces in, and the flow window carries that back to the sender. Nothing is dropped and
+  nothing times out, so Continue carries on from where each file stood. The other device is
+  told over the connection, never through the server, and its line and rows read "Paused by"
+  and this device's name. A file cut off while paused, and continued after the connection
+  comes back, is still paused. Messages, offers and photos to see once are too small to hold.
+- **Speed limit.** Above the list of transfers: none, 10, 5, 2 or 1 MB/s, or 512 KB/s, for
+  sending and receiving each. Every transfer going the same way books its pieces on one
+  timeline (`client/pace.js`), so the limit holds for all of them together, starts at once on
+  transfers already running, makes up a wait that ended late (a tab in the background wakes
+  its timers late) and saves up no burst from a quiet spell. Forgotten with the page.
+- **A batch as one zip.** With Download when finished, a new tick box: a batch of several
+  files downloads once, as one zip, when its last file is complete, instead of one download
+  each. The zip is named after the folder the files came in, or files.zip, and is made of the
+  files' own bytes, so it takes no more memory than they do (`client/zip.js`: stored entries,
+  UTF-8 names, two names that would land on each other told apart). A file that is not what
+  its name says stays out of the zip and waits for Save anyway, as before. If the room ends
+  before the batch does, what came in whole is still handed over, as one zip; after a quick
+  exit nothing is.
+- **Any device to any device.** "What happens when you press Send" showed a laptop sending to
+  a phone, every time. Each time round it now shows another pair: laptop to phone, phone to
+  computer, phone to phone, tablet to laptop, and a line under its title says it in words
+  for when the picture stands still. The guide's "Any phone or computer" says the same, and
+  its last step no longer names a laptop and a phone.
+- The guide covers the three new controls.
+- Making a room while the search for nearby devices was still connecting made Firefox report
+  a failed connection. The search is now let finish connecting, and then closed.
+
 ### Make it here, hide it first, leave at once (Stage 40)
 
 - **Camera or voice.** Under the send buttons: take a photo, record a video or a voice note

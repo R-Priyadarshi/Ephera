@@ -113,6 +113,17 @@ function testNoLapseAndLeaving() {
   eq([nearby.state.on, nearby.state.peers.length, socket.readyState], [false, 0, 3], 'stopping forgets everything');
 }
 
+// Stopped before it is connected: no failed connection, nothing said, closed once open.
+function testStopWhileConnecting() {
+  const nearby = new NearbyClient({ url: 'wss://example.test', device: 'phone', WebSocketImpl: FakeSocket });
+  nearby.start();
+  const socket = FakeSocket.last;
+  nearby.stop();
+  eq([nearby.state.on, socket.readyState], [false, 0], 'a socket still connecting is not cut off');
+  socket.open();
+  eq([socket.readyState, socket.take()], [3, []], 'once open it is closed without a word');
+}
+
 function testDeviceKinds() {
   const kind = (userAgent, maxTouchPoints = 0) => detectDeviceKind({ userAgent, maxTouchPoints });
   eq(kind('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148'), 'phone', 'iPhone');
@@ -140,5 +151,6 @@ export async function runNearbyTest() {
   testNoLapseAndLeaving();
   testDeviceKinds();
   testAnswersPing();
+  testStopWhileConnecting();
   console.log('--- NEARBY DEVICES TEST PASSED ---');
 }

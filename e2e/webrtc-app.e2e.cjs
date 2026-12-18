@@ -7788,6 +7788,160 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: four words alike, photo and voice made in the page, blacked out and cropped, plain names, fingerprint checked, quick exit ---`);
     }
 
+    async function runPauseSpeedZipScenario() {
+      const label = 'pause-speed-zip';
+      const pair = await connectPair({ label, guestCtxOptions: { acceptDownloads: true } });
+      const { host: sender, guest: receiver } = pair;
+      const downloads = [];
+      receiver.on('download', (download) => downloads.push(download));
+      const received = async (n) => {
+        const deadline = Date.now() + 60_000;
+        while (downloads.length < n) {
+          if (Date.now() > deadline) throw new Error(`${downloads.length} of ${n} downloads arrived`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const got = downloads.splice(0, n);
+        return Promise.all(got.map(async (d) => ({ name: d.suggestedFilename(), bytes: fs.readFileSync(await d.path()) })));
+      };
+      const lineLabel = (page, side) => page.evaluate((s) => document.getElementById(`overall-${s}-label`).textContent, side);
+      const takenIn = () => receiver.evaluate(() => window.__epheraE2E.recvTotalBytes || 0);
+      // Nothing comes in for a while: what was on its way when the pause began has landed.
+      const standsStill = async (why) => {
+        await receiver.waitForTimeout(800);
+        const before = await takenIn();
+        await receiver.waitForTimeout(1500);
+        const after = await takenIn();
+        if (after !== before) throw new Error(`${why}: ${after - before} bytes came in while paused`);
+      };
+      const sameBytes = (got, sent, why) => {
+        if (!got.bytes.equals(sent)) throw new Error(`${why}: ${got.name} is not the file that was sent`);
+      };
+      try {
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): a speed limit on the receiving device holds the sender to it ---`);
+        await receiver.selectOption('#speed-limit', '524288');
+        await receiver.waitForFunction(() => window.__epheraE2E.speedLimit === 524288, null, { timeout: 5_000 });
+        const limitedIn = crypto.randomBytes(2 * 1024 * 1024);
+        const inStarted = Date.now();
+        await selectAndSend(sender, [{ name: 'limited-in.bin', mimeType: 'application/octet-stream', buffer: limitedIn }]);
+        const [limitedGot] = await received(1);
+        sameBytes(limitedGot, limitedIn, 'Under the receiving limit');
+        // Two megabytes at half a megabyte a second, the first piece free.
+        const inTook = Date.now() - inStarted;
+        if (inTook < 3800) throw new Error(`2 MiB under a 512 KiB/s receiving limit took ${inTook} ms`);
+        await receiver.selectOption('#speed-limit', '0');
+        await receiver.waitForFunction(() => window.__epheraE2E.speedLimit === 0, null, { timeout: 5_000 });
+
+        console.log(`--- E2E (${label}): a speed limit, and a pause on the sending device that holds everything ---`);
+        await sender.selectOption('#speed-limit', '524288');
+        await sender.waitForFunction(() => window.__epheraE2E.speedLimit === 524288, null, { timeout: 5_000 });
+        const big = crypto.randomBytes(3 * 1024 * 1024);
+        const started = Date.now();
+        await selectAndSend(sender, [{ name: 'big.bin', mimeType: 'application/octet-stream', buffer: big }]);
+        await receiver.waitForFunction(() => (window.__epheraE2E.recvTotalBytes || 0) > 300_000, null, { timeout: 15_000 });
+        await sender.waitForSelector('#pause-transfers:not([hidden])', { timeout: 5_000 });
+        const pausedAt = Date.now();
+        await sender.click('#pause-transfers');
+        await sender.waitForFunction(() => window.__epheraE2E.transfersPaused === true && document.getElementById('pause-transfers').textContent === 'Continue', null, { timeout: 5_000 });
+        await receiver.waitForFunction(() => /^Paused by .+/.test(document.getElementById('overall-in-label').textContent), null, { timeout: 5_000 });
+        if (await lineLabel(sender, 'out') !== 'Paused') throw new Error(`Sender's line: ${await lineLabel(sender, 'out')}`);
+        await standsStill('Paused by the sender');
+        const rowSays = await receiver.evaluate(() => Array.from(document.querySelectorAll('.transfer-in .transfer-status')).map((st) => st.textContent).find((t) => t.startsWith('Paused')) || '');
+        if (!/^Paused by .+ · \d+%$/.test(rowSays)) throw new Error(`Receiver's row: ${rowSays}`);
+        const continuedAt = Date.now();
+        await sender.click('#pause-transfers');
+        await sender.waitForFunction(() => window.__epheraE2E.transfersPaused === false, null, { timeout: 5_000 });
+        const [first] = await received(1);
+        sameBytes(first, big, 'After a pause');
+        // Three megabytes at half a megabyte a second, the pause left out.
+        const moving = (Date.now() - started) - (continuedAt - pausedAt);
+        if (moving < 4800) throw new Error(`3 MiB at 512 KiB/s took ${moving} ms of moving time`);
+
+        console.log(`--- E2E (${label}): a pause on the receiving device holds the sender too ---`);
+        const second = crypto.randomBytes(2 * 1024 * 1024);
+        await selectAndSend(sender, [{ name: 'second.bin', mimeType: 'application/octet-stream', buffer: second }]);
+        const startIn = await takenIn();
+        await receiver.waitForFunction((n) => (window.__epheraE2E.recvTotalBytes || 0) > n + 200_000, startIn, { timeout: 15_000 });
+        await receiver.waitForSelector('#pause-transfers:not([hidden])', { timeout: 5_000 });
+        await receiver.click('#pause-transfers');
+        await sender.waitForFunction(() => /^Paused by .+/.test(document.getElementById('overall-out-label').textContent), null, { timeout: 5_000 });
+        await standsStill('Paused by the receiver');
+        const senderRow = await sender.evaluate(() => Array.from(document.querySelectorAll('.transfer-out .transfer-status')).map((s) => s.textContent).find((t) => t.startsWith('Paused')) || '');
+        if (!/^Paused by .+ · \d+%$/.test(senderRow)) throw new Error(`Sender's row: ${senderRow}`);
+        await receiver.click('#pause-transfers');
+        const [secondGot] = await received(1);
+        sameBytes(secondGot, second, 'After the receiver paused');
+
+        console.log(`--- E2E (${label}): a long pause near the end of a file costs it no receipt ---`);
+        await sender.selectOption('#speed-limit', '0');
+        // The receipt is waited for 1.5 s here, not two minutes; the pause lasts longer.
+        await sender.evaluate(() => { window.__e2eReceiptTimeoutMs = 1500; });
+        await receiver.selectOption('#speed-limit', '524288');
+        const small = crypto.randomBytes(1024 * 1024);
+        const deliveredBefore = await sender.evaluate(() => window.__epheraE2E.deliveredCount || 0);
+        const smallFrom = await takenIn();
+        await selectAndSend(sender, [{ name: 'small.bin', mimeType: 'application/octet-stream', buffer: small }]);
+        await receiver.waitForFunction((n) => (window.__epheraE2E.recvTotalBytes || 0) > n + 100_000, smallFrom, { timeout: 15_000 });
+        await receiver.click('#pause-transfers');
+        // All of it has left the sender, which now only waits for the receipt.
+        await sender.waitForFunction(() => document.getElementById('activity-timeline').textContent.includes('Outbound sent: small.bin'), null, { timeout: 10_000 });
+        await receiver.waitForTimeout(3500);
+        await receiver.selectOption('#speed-limit', '0');
+        await receiver.click('#pause-transfers');
+        const [smallGot] = await received(1);
+        sameBytes(smallGot, small, 'After a long pause near the end');
+        await sender.waitForFunction((n) => (window.__epheraE2E.deliveredCount || 0) > n, deliveredBefore, { timeout: 10_000 });
+        if (await sender.evaluate(() => document.getElementById('transfers').textContent.includes('did not confirm'))) {
+          throw new Error('A receipt held back by a pause ran out of time');
+        }
+        await sender.evaluate(() => { delete window.__e2eReceiptTimeoutMs; });
+
+        console.log(`--- E2E (${label}): a batch downloads as one zip ---`);
+        await receiver.waitForSelector('#zip-batches-row:not([hidden])', { timeout: 5_000 });
+        await receiver.check('#zip-batches');
+        const files = [
+          { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Packed for the trip\n') },
+          { name: 'data.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(300_000) },
+          { name: 'pic.png', mimeType: 'image/png', buffer: PNG_1PX },
+        ];
+        await selectAndSend(sender, files);
+        const [zip] = await received(1);
+        if (zip.name !== 'files.zip') throw new Error(`The zip is called ${zip.name}`);
+        await receiver.waitForTimeout(1000);
+        if (downloads.length !== 0) throw new Error(`${downloads.length} more downloads came with the zip`);
+        const { crc32 } = await import(require('url').pathToFileURL(path.join(__dirname, '..', 'client', 'zip.js')).href);
+        const view = new DataView(zip.bytes.buffer, zip.bytes.byteOffset, zip.bytes.byteLength);
+        const end = zip.bytes.length - 22;
+        if (view.getUint32(end, true) !== 0x06054b50 || view.getUint16(end + 10, true) !== files.length) throw new Error('The zip does not end with a record of three files');
+        let at = view.getUint32(end + 16, true);
+        const inside = new Map();
+        for (let i = 0; i < files.length; i++) {
+          const nameLength = view.getUint16(at + 28, true);
+          const size = view.getUint32(at + 20, true);
+          const local = view.getUint32(at + 42, true);
+          const name = zip.bytes.subarray(at + 46, at + 46 + nameLength).toString('utf8');
+          const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+          const data = Buffer.from(zip.bytes.subarray(start, start + size));
+          if (crc32(data) !== view.getUint32(at + 16, true)) throw new Error(`${name} does not match its CRC in the zip`);
+          inside.set(name, data);
+          at += 46 + nameLength;
+        }
+        for (const f of files) {
+          if (!inside.has(f.name) || !inside.get(f.name).equals(f.buffer)) throw new Error(`${f.name} is missing from the zip or not the same`);
+        }
+        const zipped = await receiver.evaluate(() => ({
+          last: window.__epheraE2E.lastZip,
+          rows: Array.from(document.querySelectorAll('.transfer-in .transfer-outcome')).filter((o) => o.textContent === 'Saved in files.zip.').length,
+        }));
+        if (!zipped.last || zipped.last.files !== 3 || zipped.rows !== 3) throw new Error(`Zip state: ${JSON.stringify(zipped)}`);
+      } finally {
+        await closePair(pair);
+      }
+      console.log(`--- E2E (${label}) PASS: speed limit kept on either side, paused from either side with nothing moving and nothing lost, no receipt lost to a pause, a batch as one zip ---`);
+    }
+
     async function runConnectDeadlineScenario() {
       const label = 'connect-deadline';
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
@@ -7996,6 +8150,7 @@ async function run() {
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
+      await runPauseSpeedZipScenario();
       return;
     }
 
@@ -8150,6 +8305,7 @@ async function run() {
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
+      await runPauseSpeedZipScenario();
 
       if (PERF) {
         await runScenario({
@@ -8376,6 +8532,7 @@ async function run() {
     await runForgetScenario();
     await runDisguisedFilesScenario();
     await runCaptureAndPrivacyToolsScenario();
+    await runPauseSpeedZipScenario();
 
     await runScenario({
       label: 'gc-sessions',

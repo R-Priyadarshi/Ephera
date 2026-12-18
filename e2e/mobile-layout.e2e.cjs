@@ -848,6 +848,39 @@ async function runViewport(browser, baseUrl, width) {
       assertLayout(await readLayout(page, 'dashboard'), `black out ${width}px`);
       await page.locator('#editor-cancel').click();
 
+      // 4c. Stage 41: the speed limit and the zip choice fit this width, and so does Pause,
+      // beside the overall line or under it, with the line still on the first screen.
+      await assertVisible(page, ['#speed-limit'], `speed limit ${width}px`);
+      await assertVisible(peer, ['#zip-batches-row', '#speed-limit'], `zip choice ${width}px`);
+      await page.selectOption('#speed-limit', '524288');
+      await page.locator('#file-input').setInputFiles([{ name: 'slow.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(2 * 1024 * 1024, 7) }]);
+      await page.waitForFunction(() => !document.querySelector('#send-file').disabled, null, { timeout: 15_000 });
+      await page.locator('#send-file').click();
+      await accept.waitFor({ state: 'visible', timeout: 15_000 });
+      await accept.click();
+      const pause = page.locator('#pause-transfers');
+      await pause.waitFor({ state: 'visible', timeout: 15_000 });
+      await pause.click();
+      await peer.waitForFunction(() => /^Paused by /.test(document.querySelector('#overall-in-label').textContent), null, { timeout: 10_000 });
+      await assertVisible(page, ['#pause-transfers', '#overall-out-bar'], `host paused ${width}px`);
+      await assertVisible(peer, ['#pause-transfers', '#overall-in-bar'], `peer sees the pause ${width}px`);
+      for (const [who, device] of [['host', page], ['peer', peer]]) {
+        const where = await device.evaluate(() => {
+          const box = document.querySelector('#transfers-overall').getBoundingClientRect();
+          return { bottom: Math.round(box.bottom + window.scrollY), screen: window.innerHeight };
+        });
+        assert(where.bottom <= where.screen, `${who} ${width}px: the paused overall line is not on the first screen: ${JSON.stringify(where)}`);
+      }
+      assertLayout(await readLayout(page, 'dashboard'), `host paused ${width}px`);
+      assertLayout(await readLayout(peer, 'dashboard'), `peer sees the pause ${width}px`);
+      if (SCREENSHOTS) {
+        await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-paused-${width}.png`) });
+        await peer.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-paused-by-${width}.png`) });
+      }
+      await pause.click();
+      await page.selectOption('#speed-limit', '0');
+      await peer.waitForFunction(() => document.querySelector('#overall-in-label').textContent === 'Received', null, { timeout: 30_000 });
+
       // 5. Everything under "Advanced" must hold up at this width too.
       await page.evaluate(() => {
         document.querySelector('#advanced-panel').open = true;
@@ -1366,7 +1399,9 @@ async function runSearchEngineView(browser, baseUrl) {
       compare.rows.length === 8 && compare.rows.every((row) => row.length === 7 && row.every((answer) => /^(Yes|No|Partly)$/.test(answer))),
       `comparison: answers ${JSON.stringify(compare.rows)}`,
     );
-    // How a file travels: choosing a step shows it and stops the playing.
+    // How a file travels: from any device to any device, whichever pair the picture shows.
+    assert.strictEqual(await page.locator('.mech-sub').textContent(), 'From any device to any device: phone, tablet or computer.', 'how a file travels: any device');
+    // Choosing a step shows it and stops the playing.
     await page.locator('.mech-steps').getByRole('button', { name: 'The file goes straight across' }).click();
     assert.deepStrictEqual(await page.evaluate(() => ({
       step: document.querySelector('.mech-stage').dataset.step,

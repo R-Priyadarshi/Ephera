@@ -21,6 +21,8 @@ The old address, https://ephera.onrender.com, sends every visitor on to it.
 - **Quick exit**: one press, or Esc twice, leaves the room and blanks the tab, and Back does not bring it back
 - The security code also reads as four words, to compare on a call
 - Light or dark as the device is set, with more contrast when it asks for it
+- Any device to any device: phone, tablet or computer, on Android, iPhone, iPad, Windows, Mac or Linux
+- **Pause** holds everything this device sends and receives, nothing lost, and the other device sees why; a **speed limit** keeps a large transfer from taking the whole connection; a batch can download as **one zip** instead of one download per file
 - No internet needed: two devices on the same Wi-Fi, or one on the other's hotspot, connect by showing each other a QR code, and no server takes part
 - Hosted on Cloudflare's free plan, where it answers at once at any hour; rooms live in memory only and Cloudflare's storage is never used
 

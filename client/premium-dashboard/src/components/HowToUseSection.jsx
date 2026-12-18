@@ -79,7 +79,7 @@ const threeSteps = [
 const goodToKnow = [
   ['tabs', 'Keep both tabs open', 'A transfer lives in the two open pages. Leave them open until every file says Delivered.'],
   ['reconnect', 'A dropped connection is not the end', 'The two devices reconnect and the file continues from where it stopped.'],
-  ['devices', 'Any phone or computer', 'Any current browser works. Chrome and Edge on a computer can also save very large files straight to a folder.'],
+  ['devices', 'Any device to any device', 'Phone to computer, computer to phone, phone to phone, tablet to either: any current browser on Android, iPhone, iPad, Windows, Mac or Linux. Chrome and Edge on a computer can also save very large files straight to a folder.'],
   ['noaccount', 'Nothing to sign up for', 'No account and nothing to install. An unused page clears itself after ten minutes, and you can install Ephera as an app if you use it often.']
 ];
 
@@ -127,6 +127,7 @@ const manualChapters = [
       ['Save to a folder', 'Asks the browser for a folder and writes each file into it as it arrives, without holding it in memory. Folders keep their layout. A file with the same name as an existing one is saved under a new name instead of overwriting it.'],
       ['Download when finished', 'For browsers that cannot write into a folder, and for phones. The file is collected in the tab\'s memory and then offered as an ordinary download. Save again repeats the download; Remove frees the memory. Everything held is released when you leave the room.'],
       ['Size limit in download mode', 'Shown on the button and sized to the device. A file that does not fit is refused before it starts, and the sender is told why.'],
+      ['One zip for a batch', 'Shown with Download when finished. Ticked, a batch of several files downloads once, as one zip, when its last file is complete, named after their folder or files.zip. It takes no more memory than the files do. On a phone, leave it unticked if photos should go straight into the gallery.'],
       ['Test only', 'Receives and verifies the files, then keeps nothing. Handy for checking that two devices can reach each other.'],
       ['Ask me before each batch of files', 'Ticked at first. Each batch the other device sends shows its names, sizes and pictures here before anything of it is sent: Accept lets in exactly those files, Decline refuses them, and the sender is told. Untick it to take every batch once you have chosen how to receive.'],
       ['Sound and vibration when something arrives', 'Ticked at first. While Ephera is in the background, a short chime plays and the tab counts what arrived, as in (2) Ephera, until you come back; a phone with Ephera open on screen vibrates. A device connecting, a batch waiting for an answer, a message, and files received or delivered all count.'],
@@ -153,6 +154,8 @@ const manualChapters = [
       ['When Send unlocks', 'Both devices are connected and run compatible versions, the passphrases match, and at least one file is chosen. The receiver can choose how to receive before or after you press Send. The line under Send names whatever is still missing.'],
       ['Sending priority', 'Under Advanced, from 1 to 10. When several files move at once, a higher value gets more turns. It does not make the connection itself faster.'],
       ['Cancel', 'Stops that file for good and tells the other device. A cancelled file does not continue; choose it again to send it from the first byte.'],
+      ['Pause', 'Beside the line at the top while files move. It holds everything this device sends and receives, with nothing lost and nothing timing out, and the other device reads Paused by and this device\'s name. Continue carries on from where each file stood.'],
+      ['Speed limit', 'Above the list of transfers. Keeps a large transfer from taking the whole connection, so calls and browsing stay smooth. It applies to sending and receiving, changes running transfers at once, and is forgotten with the page.'],
       ['Waiting for the other device to accept', 'Shown on a batch until the other device answers. Cancel takes the offer back, and Declined means the other device refused it; either way nothing was sent. A dropped connection does not lose an offer: it is answered once the two devices are connected again.'],
       ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say Delivered.'],
       ['Messages', 'Type or paste text or a link under Send and press Send message, or Ctrl+Enter. It goes as soon as the devices are connected, even before the other one has chosen how to receive files, and is shown there with Copy, and Open link when it is a web address. A message is never saved. Tick Read once and it is gone from their screen when they close it.'],
