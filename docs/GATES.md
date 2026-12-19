@@ -67,7 +67,7 @@ Branch protection should require this CI job check before merge:
 
 Upstream CI jobs validated by `required-checks`:
 
-- `fast-checks` (every push and pull request): `npm run scan`, `npm test`, `npm run e2e:fast` and the language check on what it showed, `npm run e2e:mobile`, `npm run e2e:offline` (Chromium only)
+- `fast-checks` (every push and pull request): `npm run scan`, `npm test`, `npm run e2e:fast` and the language check on what it showed, `npm run e2e:mobile` (with Noto Sans Devanagari installed, as the runner has no font for Hindi), `npm run e2e:offline` (Chromium only)
 - `cloudflare` (every push and pull request): `npm --prefix cloudflare test`, on Node 22, which Wrangler needs
 - `full-e2e` (`main`, schedule, manual): `npm run e2e` and the language check on what it showed
 - `relay-required` (`main`, schedule, manual): `npm run gates:relay-local` -> includes `npm run e2e:relay:required`

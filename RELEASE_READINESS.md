@@ -104,8 +104,13 @@ up to twice.
 
 Stage 42 (the whole page in Hindi, chosen by the browser or the address, with a switch; a top
 bar that fits from the smallest phone up; and Advanced settings and diagnostics brought up to
-date) follows on 2026-12-19. No message between devices changes; its gates are under "Gates",
-and it is deployed after this commit.
+date) follows on 2026-12-19. No message between devices changes; its gates are under "Gates".
+It went live on 2026-12-19 (`4dbc19d`): the live check passed (all 65 files and the headers the
+same), and so did the smoke test. One job of `CI` failed: the layout gate found the top bar on
+three rows at 320 px. GitHub's runner has no font for Hindi and drew the switch's "हिन्दी" as a
+box per letter, 76 px wide where a phone's font takes 50. On this machine with only the DejaVu
+fonts the gate failed the same way, and with Noto Sans Devanagari added it passed. Every phone
+and computer has a font for Hindi, so the runner now installs Android's before the layout gate.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 

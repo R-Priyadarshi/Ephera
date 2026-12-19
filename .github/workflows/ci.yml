@@ -55,6 +55,14 @@ jobs:
       - name: Check every text the suite showed reads in Hindi
         run: node scripts/lang-check.cjs "$RUNNER_TEMP/texts.json" hi
 
+      # The runner has no font for Hindi and draws "हिन्दी" as a box per letter, wider than any
+      # phone or computer shows it. Every device has one; this is Android's.
+      - name: Install a Devanagari font
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fonts-noto-core
+          fc-match 'sans-serif:lang=hi'
+
       - name: Run mobile layout E2E gate
         run: npm run e2e:mobile
 
