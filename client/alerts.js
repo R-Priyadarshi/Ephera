@@ -7,6 +7,8 @@
 // No alert says what arrived or from whom. The system may keep pop-ups after the tab has
 // gone, so they hold no names and no messages, and each closes once the person is back.
 
+import { translate } from './i18n.js';
+
 const TEXT = Object.freeze({
   connected: 'A device connected',
   offer: 'Files are waiting for your answer',
@@ -155,7 +157,7 @@ export class ArrivalAlerts {
     this.closePopup();
     try {
       // Silent: the chime is the sound, and none at all when sound is off.
-      const popup = new Notification('Ephera', { body: text, tag: 'ephera', icon: 'icon-192.png', silent: true });
+      const popup = new Notification('Ephera', { body: translate(text), tag: 'ephera', icon: 'icon-192.png', silent: true });
       popup.onclick = () => {
         try { this.win.focus(); } catch {}
         popup.close();

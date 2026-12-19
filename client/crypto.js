@@ -200,6 +200,22 @@ function createLinkNonce() {
   return nonce;
 }
 
+// WebKit on Linux fails to make an X25519 key about once in 230 tries (OperationError,
+// measured), and a new try works. Any other failure stands: a browser without X25519
+// says NotSupportedError.
+const X25519_KEY_TRIES = 4;
+
+async function newX25519Key() {
+  _requireWebCrypto();
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return (await crypto.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits'])).privateKey;
+    } catch (err) {
+      if (tries >= X25519_KEY_TRIES || !err || err.name !== 'OperationError') throw err;
+    }
+  }
+}
+
 function sameBytes(a, b) {
   if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.length !== b.length) return false;
   let diff = 0;
@@ -486,6 +502,7 @@ export {
   LINK_NONCE_BYTES,
   sanitizePassphrase,
   createLinkNonce,
+  newX25519Key,
   isLinkNonce,
   sameBytes,
   compareBytes,

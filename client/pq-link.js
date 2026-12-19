@@ -13,6 +13,7 @@
 // 32 bytes that come out join the link secret (client/crypto.js).
 
 import { ML_KEM_768, mlkemKeyGen, mlkemEncaps, mlkemDecaps } from './mlkem.js';
+import { newX25519Key } from './crypto.js';
 
 const X25519_BYTES = 32;
 const SECRET_BYTES = 32;
@@ -36,7 +37,7 @@ const BASE_POINT = Uint8Array.of(9, ...new Uint8Array(31));
 // The public key is worked out from the private one rather than exported: WebKit on Linux
 // exports a value that is not the key it derives with, and every engine derives correctly.
 async function x25519Pair() {
-  const { privateKey } = await crypto.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']);
+  const privateKey = await newX25519Key();
   return { privateKey, publicKey: await x25519(privateKey, BASE_POINT) };
 }
 

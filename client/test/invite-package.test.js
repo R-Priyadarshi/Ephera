@@ -26,6 +26,21 @@ export async function runInvitePackageParsingTest() {
   }
 
   {
+    // What a page writes when there is no passphrase: read as none, by older pages too.
+    const key = '0123456789abcdef0123456789abcdef';
+    const pkg = [
+      'Ephera Invite Package',
+      'Room ID: room-none',
+      `Room Auth Key: ${key}`,
+      `Join Link: https://example.test/index.html?roomId=room-none#roomJoinKey=${key}`,
+      'Passphrase: none',
+    ].join('\n');
+    const out = parseInvitePackageText(pkg);
+    assert(out.ok === true, 'FAIL: package without a passphrase should parse');
+    assert(out.passphraseSeen === true && out.passphrase === '', 'FAIL: "none" should read as no passphrase');
+  }
+
+  {
     const key = '1234567890abcdef1234567890abcdef';
     const json = JSON.stringify({
       room_id: 'room-json',

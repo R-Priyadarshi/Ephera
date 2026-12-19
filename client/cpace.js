@@ -12,6 +12,8 @@
  * Checked against the draft's test vectors in client/test/cpace.test.js.
  */
 
+import { newX25519Key } from './crypto.js';
+
 const _enc = new TextEncoder();
 
 const DSI = _enc.encode('CPace255');
@@ -214,7 +216,7 @@ class CpaceRun {
     const g = await calculateGenerator(prs, ci, sid);
     const privateKey = scalar
       ? await crypto.subtle.importKey('pkcs8', concat(PKCS8_X25519_PREFIX, scalar), { name: 'X25519' }, false, ['deriveBits'])
-      : (await crypto.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits'])).privateKey;
+      : await newX25519Key();
     const share = await scalarMult(privateKey, g);
     return new CpaceRun({ privateKey, share, sid, ad, initiator: !!initiator });
   }

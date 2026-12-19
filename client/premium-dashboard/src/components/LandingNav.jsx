@@ -1,4 +1,5 @@
 import { installApp, useInstallOffer } from '../installOffer.js';
+import LanguageSwitch from './LanguageSwitch.jsx';
 
 export default function LandingNav({ onLaunchDashboard, scrollToSection }) {
   const installOffered = useInstallOffer();
@@ -32,6 +33,7 @@ export default function LandingNav({ onLaunchDashboard, scrollToSection }) {
                   Install app
                 </button>
               ) : null}
+              <LanguageSwitch className="landing-button landing-button-secondary" />
               <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-primary">
                 <span className="sm:hidden">Start</span>
                 <span className="hidden sm:inline">Start a transfer</span>

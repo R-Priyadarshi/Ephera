@@ -235,6 +235,18 @@ html.ephera-opens-dashboard .landing-shell {
   display: none;
 }
 
+/* Stage 42: a page in another language keeps its words out of sight until they read in it
+   (preloader-boot.js, client/i18n.js); the intro's picture plays meanwhile. */
+html.translating main.app,
+html.translating .ephera-preloader :is(.ephera-preloader-skip, .ephera-preloader-meta, .ephera-preloader-tagline, .ephera-preloader-sequence, .ephera-preloader-status, .ephera-preloader-foot) {
+  visibility: hidden;
+}
+
+/* Devanagari joins the letters of a word along one line: spaced apart, the words break. */
+html:lang(hi) :not([translate="no"], [translate="no"] *) {
+  letter-spacing: 0 !important;
+}
+
 /* Dashboard: quiet, dark, readable. */
 body.body-shell-dashboard {
   font-family: var(--font-sans);
@@ -371,6 +383,12 @@ body.body-shell-dashboard {
   align-items: center;
   gap: 8px;
   flex: none;
+}
+
+/* A button's shorter label, for a narrow bar. Each label is a whole phrase, because another
+   language may put the words the other way round ("Ephera का परिचय"). */
+.topbar-narrow {
+  display: none;
 }
 
 /* "Leave room" only exists while there is a room to leave. */
@@ -960,6 +978,11 @@ body.body-shell-dashboard {
   overflow-wrap: anywhere;
 }
 
+/* Connection details: one line for each device. */
+.device-line {
+  display: block;
+}
+
 .status-line {
   margin: 0;
   font-size: 0.9rem;
@@ -1111,8 +1134,8 @@ body.body-shell-dashboard {
   color: var(--text-dim);
 }
 
-.guide .status-line::before {
-  content: "Latest: ";
+.status-line:has(> #status:empty) {
+  display: none;
 }
 
 /* ---------- Cards ---------- */
@@ -2290,6 +2313,47 @@ body[data-drop]::after {
   .invite-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  /* Up to a small tablet the brand and the buttons share a row and the status pill gets its
+     own, so that what it says is never cut off. The bar scrolls away with the page: a phone
+     held sideways has no height to spare. */
+  .topbar {
+    position: static;
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .topbar-actions {
+    margin-left: auto;
+  }
+
+  .conn-pill {
+    order: 3;
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+}
+
+/* Up to four buttons share the brand's row: the language, About Ephera or Leave room, Quick
+   exit, and Install app where the browser offers it. Below 700px the mark stands for the
+   name, the shorter labels say enough, and the buttons tighten. */
+@media (max-width: 699px) {
+  .topbar-name,
+  .topbar-wide {
+    display: none;
+  }
+
+  .topbar-narrow {
+    display: inline;
+  }
+
+  .topbar-actions {
+    gap: 6px;
+  }
+
+  .topbar-actions .btn {
+    padding-inline: 10px;
+  }
 }
 
 @media (max-width: 560px) {
@@ -2298,17 +2362,9 @@ body[data-drop]::after {
     padding: 14px 12px 40px;
   }
 
-  /* Phones: brand and the leave button share one row, the status line gets
-     its own, and the bar scrolls away instead of eating a tenth of the screen. */
   .topbar {
-    position: static;
-    flex-wrap: wrap;
     gap: 8px 10px;
     padding: 8px 12px;
-  }
-
-  .topbar-actions {
-    margin-left: auto;
   }
 
   /* Phones install from the browser's own prompt and menu: the bar has no room for it. */
@@ -2316,23 +2372,7 @@ body[data-drop]::after {
     display: none;
   }
 
-  /* Two buttons share the brand's row: About Ephera or Leave room, and Quick exit. On a
-     narrow phone the mark stands for the name, About is enough, and the buttons tighten. */
-  @media (max-width: 429px) {
-    .topbar:has(#disconnect:not([disabled]), #return-landing:not([hidden])) .topbar-name,
-    .topbar-wide {
-      display: none;
-    }
-
-    .topbar-actions .btn {
-      padding-inline: 12px;
-    }
-  }
-
   .conn-pill {
-    order: 3;
-    flex: 1 1 100%;
-    margin-left: 0;
     padding: 6px 12px;
   }
 

@@ -189,7 +189,37 @@ async function runFrontDoor({ baseUrl, engine }) {
     }
   }
 
-  console.log(`PASS ${label}: intro opens by itself, landing page and QR code are fetched when needed`);
+  // 4. Hindi, asked for in the address: fetched as a module of its own, translated before the
+  //    dashboard is shown, and back to English with the switch.
+  {
+    const context = await engine.browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    const errors = [];
+    watchErrors(page, errors);
+    const requests = watchRequests(page, baseUrl);
+    try {
+      await page.goto(`${baseUrl}/?dashboard=1&lang=hi`, { waitUntil: 'load' });
+      await page.locator('.app-shell-dashboard').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.waitForFunction(() => !document.documentElement.classList.contains('translating'), null, { timeout: 5_000 });
+      const read = () => page.evaluate(() => ({
+        lang: document.documentElement.lang,
+        start: document.querySelector('#launchpad-host').textContent.trim(),
+        title: document.title,
+      }));
+      const hindi = await read();
+      assert(hindi.lang === 'hi' && /[\u0900-\u097F]/.test(hindi.start) && /[\u0900-\u097F]/.test(hindi.title), `${label}: not in Hindi: ${JSON.stringify(hindi)}`);
+      await page.locator('#language-switch').click();
+      await page.waitForFunction(() => document.documentElement.lang === 'en', null, { timeout: 5_000 });
+      const english = await read();
+      assert(!/[\u0900-\u097F]/.test(english.start + english.title), `${label}: not back in English: ${JSON.stringify(english)}`);
+      assert.deepStrictEqual(requests.outside(), [], `${label}: requests that left the site`);
+      assert.deepStrictEqual(errors, [], `${label}: errors in Hindi`);
+    } finally {
+      await context.close();
+    }
+  }
+
+  console.log(`PASS ${label}: intro opens by itself, landing page and QR code are fetched when needed, Hindi on request`);
 }
 
 async function runPair({ baseUrl, host, joiner, byCode }) {

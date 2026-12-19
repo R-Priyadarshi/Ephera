@@ -19,6 +19,7 @@ const net = require('net');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { createSignalingServer } = require('../server/signaling');
+const { attachTextProbe, writeTextProbe } = require('./text-probe.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const CLIENT_DIR = path.join(ROOT, 'client');
@@ -621,6 +622,7 @@ async function run() {
       };
       const context = await browser.newContext(merged);
       await context.addInitScript(recordConnectionErrors);
+      await attachTextProbe(context);
       context.on('page', watchPage);
       return context;
     }
@@ -1116,7 +1118,7 @@ async function run() {
           }, recvPass);
 
           await sender.waitForFunction(
-            () => (document.getElementById('crypto-state') || {}).textContent.includes('peer=passphrase'),
+            () => /Passphrase on (both devices|the other device only)/.test((document.getElementById('crypto-state') || {}).textContent),
             null,
             { timeout: shortWaitMs }
           );
@@ -1670,7 +1672,7 @@ async function run() {
         }, autoPass);
 
         await sender.waitForFunction(
-          () => (document.getElementById('crypto-state') || {}).textContent.includes('peer=passphrase'),
+          () => /Passphrase on (both devices|the other device only)/.test((document.getElementById('crypto-state') || {}).textContent),
           null,
           { timeout: 10_000 }
         );
@@ -1956,7 +1958,7 @@ async function run() {
           }, autoPass);
 
           await sender.waitForFunction(
-            () => (document.getElementById('crypto-state') || {}).textContent.includes('peer=passphrase'),
+            () => /Passphrase on (both devices|the other device only)/.test((document.getElementById('crypto-state') || {}).textContent),
             null,
             { timeout: e2eTimeout(10_000) }
           );
@@ -7788,6 +7790,432 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: four words alike, photo and voice made in the page, blacked out and cropped, plain names, fingerprint checked, quick exit ---`);
     }
 
+    async function runAdvancedPanelScenario() {
+      const label = 'advanced-panel';
+      // Stage 42: every control under "Advanced settings and diagnostics", used as a person
+      // would, and each readout held against what the connection really is. What is copied is
+      // read back from the clipboard, and what is saved from the download.
+      const pair = await connectPair({
+        label,
+        hostCtxOptions: { permissions: ['clipboard-read', 'clipboard-write'], acceptDownloads: true },
+        guestCtxOptions: { acceptDownloads: true },
+      });
+      const { host, guest, roomId, roomJoinKey } = pair;
+      const contexts = [];
+      const read = (page, id) => page.evaluate((i) => document.getElementById(i).textContent, id);
+      const copied = (page) => page.evaluate(() => navigator.clipboard.readText());
+      const exactly = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+      const openPanel = (page) => page.evaluate(() => {
+        for (const d of document.querySelectorAll('#advanced-panel, #advanced-panel details')) d.open = true;
+      });
+      const waitText = async (page, id, re, timeout = 10_000) => {
+        try {
+          await page.waitForFunction(
+            ({ i, source, flags }) => new RegExp(source, flags).test(document.getElementById(i).textContent),
+            { i: id, source: re.source, flags: re.flags },
+            { timeout },
+          );
+        } catch {
+          throw new Error(`#${id} never read ${re}: ${JSON.stringify(await read(page, id))}`);
+        }
+      };
+      // Connection details, a line for each device.
+      const waitLines = async (page, id, re, count) => {
+        try {
+          await page.waitForFunction(({ i, source, n }) => {
+            const all = Array.from(document.querySelectorAll(`#${i} .device-line`), (l) => l.textContent);
+            return all.length === n && all.every((l) => new RegExp(source).test(l));
+          }, { i: id, source: re.source, n: count }, { timeout: 15_000 });
+        } catch {
+          const all = await page.evaluate((i) => Array.from(document.querySelectorAll(`#${i} .device-line`), (l) => l.textContent), id);
+          throw new Error(`#${id} never had ${count} lines like ${re}: ${JSON.stringify(all)}`);
+        }
+      };
+      const statistics = async (page, devices) => {
+        await page.waitForFunction((n) => {
+          try { return JSON.parse(document.getElementById('diagnostics').textContent).devices.length === n; } catch { return false; }
+        }, devices, { timeout: 10_000 });
+        return JSON.parse(await read(page, 'diagnostics'));
+      };
+      const setIce = async (json) => {
+        await host.fill('#ice-servers-json', json);
+        await host.dispatchEvent('#ice-servers-json', 'change');
+      };
+      const joinLinkParts = () => host.evaluate(() => {
+        const url = new URL(document.getElementById('join-link').value);
+        return { query: url.search, hash: Object.fromEntries(new URLSearchParams(url.hash.slice(1))) };
+      });
+      const activity = () => host.evaluate(() => ({
+        count: document.getElementById('activity-count').textContent,
+        rows: Array.from(document.querySelectorAll('#activity-timeline .activity-item'),
+          (r) => [r.querySelector('.activity-kind').textContent, r.querySelector('.activity-msg').textContent]),
+      }));
+      const saved = async (button) => {
+        const download = host.waitForEvent('download', { timeout: 10_000 });
+        await host.click(button);
+        const file = await download;
+        return { name: file.suggestedFilename(), text: fs.readFileSync(await file.path(), 'utf8') };
+      };
+      const lineCount = (n, what) => (n === 1 ? `1 activity line${what}` : `${n} activity lines${what}`);
+      const peerLine = /Peer ready · protocol: v\d+, compatible · route: (?:direct|relay)$/;
+      const cryptoLine = /Passphrase on both devices · quantum-safe keys \(ML-KEM-768 with X25519\) · verified on both devices$/;
+      try {
+        console.log(`--- E2E (${label}): connection details for one device ---`);
+        await openPanel(host);
+        await guest.evaluate(() => document.getElementById('ready-download').click());
+        await waitText(host, 'state-signaling', /^signaling: connected$/);
+        await waitText(host, 'state-p2p', /^p2p: connected$/);
+        await waitText(host, 'state-ready', /^peer: ready$/);
+        await waitText(host, 'state-crypto', /^crypto: passphrase \+ quantum-safe, verified$/);
+        await waitText(host, 'state-owner', /^role: owner$/);
+        await waitText(guest, 'state-owner', /^role: peer$/);
+        await waitText(guest, 'state-ready', /^peer: not ready$/);
+        await waitLines(host, 'peer-state', new RegExp(`^${peerLine.source}`), 1);
+        await waitLines(host, 'crypto-state', new RegExp(`^${cryptoLine.source}`), 1);
+        await waitLines(guest, 'peer-state', /^Peer not ready · protocol: v\d+, compatible · route: (?:direct|relay)$/, 1);
+        const authority = await Promise.all([host, guest].map((page) => read(page, 'room-authority')));
+        const owner = /^role: owner · room owner: (\S+) · this device: (\S+)$/.exec(authority[0]);
+        const other = /^role: peer · room owner: (\S+) · this device: (\S+)$/.exec(authority[1]);
+        if (!owner || !other || owner[1] !== owner[2] || other[1] !== owner[1] || other[2] === owner[1]) {
+          throw new Error(`Room owner lines: ${JSON.stringify(authority)}`);
+        }
+
+        console.log(`--- E2E (${label}): live statistics, copied as shown, and gone when switched off ---`);
+        await host.check('#enable-diagnostics');
+        const stats = await statistics(host, 1);
+        const [one] = stats.devices;
+        const here = stats.page;
+        if (stats.v !== 2 || here.signaling !== 'connected' || here.cryptoMode !== 'passphrase' || here.withoutInternet !== false
+          || here.transfersPaused !== false || here.addressHidden !== false || here.iceRelayOnly !== false
+          || one.device !== 1 || !one.transportOpen || !one.peerReady || one.security !== 'verified' || !one.quantumSafe
+          || !one.passphraseVerified || one.peerCryptoMode !== 'passphrase' || !one.capabilitiesCompatible
+          || one.peerProtocolVersion !== here.protocolVersion || !/^(?:direct|relay)$/.test(one.route)
+          || !one.channel || one.channel.readyState !== 'open' || !one.pc || one.pc.connectionState !== 'connected') {
+          throw new Error(`Statistics for one device: ${JSON.stringify(stats)}`);
+        }
+        const raw = await read(host, 'diagnostics');
+        if (/"(?:address|relatedAddress|ip|port|url|urls|username|credential)"|\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(raw)) {
+          throw new Error(`The statistics show an address: ${raw}`);
+        }
+        await host.click('#copy-diagnostics');
+        await waitText(host, 'status', /^Diagnostics copied$/);
+        const pasted = JSON.parse(await copied(host));
+        if (pasted.v !== 2 || pasted.devices.length !== 1 || pasted.devices[0].security !== 'verified') {
+          throw new Error(`Copied statistics: ${JSON.stringify(pasted)}`);
+        }
+        await host.uncheck('#enable-diagnostics');
+        await host.waitForTimeout(1_500);
+        const off = await host.evaluate(() => [document.getElementById('diagnostics').textContent, document.getElementById('copy-diagnostics').disabled]);
+        if (off[0] !== '' || off[1] !== true) throw new Error(`Statistics switched off: ${JSON.stringify(off)}`);
+
+        console.log(`--- E2E (${label}): a file sent at priority 7 arrives whole ---`);
+        await host.fill('#send-weight', '7');
+        await waitText(host, 'send-weight-value', /^7$/);
+        const body = crypto.randomBytes(256 * 1024);
+        const arrived = guest.waitForEvent('download', { timeout: 30_000 });
+        await selectAndSend(host, [{ name: 'priority.bin', mimeType: 'application/octet-stream', buffer: body }]);
+        const file = await arrived;
+        if (!fs.readFileSync(await file.path()).equals(body)) throw new Error('The file sent at priority 7 did not arrive whole');
+        const weight = await host.evaluate(() => window.__epheraE2E.lastSendWeight);
+        if (weight !== 7) throw new Error(`Sent at priority ${weight}, not 7`);
+
+        console.log(`--- E2E (${label}): the activity list searched, filtered, copied, saved and cleared ---`);
+        await host.fill('#activity-search', 'route:');
+        let shown = await activity();
+        let counted = /^Showing (\d+)\/(\d+)$/.exec(shown.count);
+        if (!counted || Number(counted[1]) !== 1 || shown.rows.length !== 1 || !/^Route: (?:direct|through a relay)$/.test(shown.rows[0][1])
+          || !(Number(counted[2]) > 5)) {
+          throw new Error(`Activity searched for the route: ${JSON.stringify(shown)}`);
+        }
+        await host.click('#copy-activity');
+        await waitText(host, 'status', /^Copied 1 activity line$/);
+        const copiedLine = await copied(host);
+        if (!/^\[[^\]]+\] \[conn\] Route: (?:direct|through a relay)$/.test(copiedLine)) throw new Error(`Copied activity: ${JSON.stringify(copiedLine)}`);
+        await host.fill('#activity-search', '');
+        await host.click('#activity-kinds-none');
+        shown = await activity();
+        if (shown.rows.length || !/^Showing 0\/\d+$/.test(shown.count)) throw new Error(`Activity with no kind: ${JSON.stringify(shown)}`);
+        await host.click('#copy-activity');
+        await waitText(host, 'status', /^No visible activity to copy$/);
+        await host.check('#activity-kind-conn');
+        shown = await activity();
+        if (!shown.rows.length || shown.rows.some(([kind]) => kind !== 'conn')) throw new Error(`Connection activity only: ${JSON.stringify(shown)}`);
+        const text = await saved('#download-activity-txt');
+        const textLines = text.text.trimEnd().split('\n');
+        if (!/^ephera-activity-\d{8}-\d{6}\.txt$/.test(text.name) || textLines.some((l) => !/^\[[^\]]+\] \[conn\] \S/.test(l))) {
+          throw new Error(`Saved as text: ${JSON.stringify(text)}`);
+        }
+        await waitText(host, 'status', exactly(`Downloaded ${lineCount(textLines.length, ' as TXT')}`));
+        await host.click('#activity-kinds-all');
+        await host.uncheck('#activity-kind-status');
+        const json = await saved('#download-activity-json');
+        const exported = JSON.parse(json.text);
+        const kinds = exported.filters.kinds;
+        if (!/^ephera-activity-\d{8}-\d{6}\.json$/.test(json.name) || exported.visibleCount !== exported.entries.length || exported.visibleCount < 2
+          || kinds.status !== false || !kinds.conn || !kinds.transfer || exported.entries.some((e) => e.kind === 'status' || !e.message)) {
+          throw new Error(`Saved as JSON: ${json.text}`);
+        }
+        await waitText(host, 'status', exactly(`Downloaded ${lineCount(exported.visibleCount, ' as JSON')}`));
+        await host.click('#activity-kinds-all');
+        await host.click('#clear-activity');
+        shown = await activity();
+        if (!shown.rows.length || shown.rows[0][1] !== 'Activity timeline cleared' || shown.rows.some(([, msg]) => msg.startsWith('Route:'))) {
+          throw new Error(`Activity after Clear: ${JSON.stringify(shown)}`);
+        }
+
+        console.log(`--- E2E (${label}): network settings, and what the line under them says ---`);
+        const iceBefore = await read(host, 'ice-state');
+        if (!/^ICE servers: \d+ · (?:server default|built-in default) · (?:TURN relay available|STUN only, no TURN relay)$/.test(iceBefore)) {
+          throw new Error(`Network line: ${iceBefore}`);
+        }
+        await setIce('[{"urls":"stun:stun.example.test:3478"}]');
+        await waitText(host, 'ice-state', /^ICE servers: 1 · custom · STUN only, no TURN relay$/);
+        await host.check('#include-ice-link');
+        let parts = await joinLinkParts();
+        if (!String(parts.hash.iceServers).includes('stun:stun.example.test:3478') || /ice/i.test(parts.query)) {
+          throw new Error(`Invite link with the network setup: ${JSON.stringify(parts)}`);
+        }
+        await host.check('#ice-relay-only');
+        await waitText(host, 'ice-state', /^Relay-only policy requires a configured TURN server$/);
+        await waitText(host, 'status', /^ICE policy updated \(reconnect to apply\)$/);
+        if ((await joinLinkParts()).hash.icePolicy !== 'relay') throw new Error('The invite link does not ask for the relay only');
+        await setIce('[{"urls":"turn:turn.example.test:3478","username":"u","credential":"p"}]');
+        await waitText(host, 'ice-state', /^ICE servers: 1 · custom · TURN relay available · relay only$/);
+        await setIce('[{');
+        await waitText(host, 'ice-state', /^Invalid ICE servers JSON$/);
+        await host.uncheck('#ice-relay-only');
+        await host.uncheck('#include-ice-link');
+        await setIce('');
+        await waitText(host, 'ice-state', exactly(iceBefore));
+        parts = await joinLinkParts();
+        if (parts.hash.iceServers || parts.hash.icePolicy) throw new Error(`The network setup stayed in the invite link: ${JSON.stringify(parts)}`);
+        await waitText(host, 'state-p2p', /^p2p: connected$/);
+
+        console.log(`--- E2E (${label}): room controls on a fresh page, which then joins as a second device ---`);
+        await addSeat(host, 3);
+        await host.click('#copy-invite-package');
+        await waitText(host, 'status', /^Invite package copied$/);
+        const invite = await copied(host);
+        if (!invite.includes(`Room ID: ${roomId}\n`) || !invite.includes(`Room Auth Key: ${roomJoinKey}\n`) || !invite.includes('Passphrase: e2e-passphrase')) {
+          throw new Error(`Invite text: ${invite}`);
+        }
+        const thirdCtx = await newContext();
+        contexts.push(thirdCtx);
+        const third = await thirdCtx.newPage();
+        await third.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+        await openPanel(third);
+        await waitText(third, 'peer-state', /^Not connected$/);
+        await waitText(third, 'crypto-state', /^No passphrase on this device$/);
+        await third.click('#generate-room-id');
+        await third.click('#generate-room-join-key');
+        const made = await third.evaluate(() => ({
+          id: document.getElementById('room-id').value,
+          key: document.getElementById('room-join-key').value,
+          link: document.getElementById('join-link').value,
+        }));
+        const madeLink = made.link ? new URL(made.link) : null;
+        if (!/^[0-9a-f]{4}(?:-[0-9a-f]{4}){7}$/.test(made.id) || !/^[0-9a-f]{48}$/.test(made.key) || !madeLink
+          || madeLink.searchParams.get('roomId') !== made.id || new URLSearchParams(madeLink.hash.slice(1)).get('roomJoinKey') !== made.key) {
+          throw new Error(`Generated room values: ${JSON.stringify(made)}`);
+        }
+        await third.fill('#room-id', '');
+        await third.fill('#room-join-key', '');
+        await third.click('#launchpad-join');
+        await waitText(third, 'status', /^Enter the room ID first$/);
+        await third.fill('#room-id', made.id);
+        await third.click('#launchpad-join');
+        await waitText(third, 'status', /^Enter the join key first$/);
+        await third.fill('#invite-package-input', invite);
+        await third.click('#apply-invite-package');
+        await waitText(third, 'status', /^Invite package applied$/);
+        await waitText(third, 'invite-package-state', /^Invite read\.$/);
+        const filled = await third.evaluate(() => ['room-id', 'room-join-key', 'passphrase'].map((i) => document.getElementById(i).value));
+        if (filled.join() !== [roomId, roomJoinKey, 'e2e-passphrase'].join()) throw new Error(`Filled from the invite: ${JSON.stringify(filled)}`);
+        await third.click('#launchpad-join');
+        await waitLinkVerified(third);
+        await waitDevices(host, 2, 'Two devices');
+        await waitText(host, 'state-p2p', /^p2p: 2 of 2 connected$/);
+        await waitText(host, 'state-ready', /^peer: 1 of 2 ready$/);
+        await third.evaluate(() => document.getElementById('ready-download').click());
+        await waitText(host, 'state-ready', /^peer: 2 of 2 ready$/);
+        await waitText(host, 'state-crypto', /^crypto: passphrase \+ quantum-safe, verified$/);
+        await waitLines(host, 'peer-state', new RegExp(`^[^:]+: ${peerLine.source}`), 2);
+        await waitLines(host, 'crypto-state', new RegExp(`^[^:]+: ${cryptoLine.source}`), 2);
+        const named = await host.evaluate(() => ['peer-state', 'crypto-state'].map((i) => Array.from(
+          document.querySelectorAll(`#${i} .device-line > span[translate="no"]`), (s) => s.textContent)));
+        if (named[0].length !== 2 || new Set(named[0]).size !== 2 || named[0].join() !== named[1].join()) {
+          throw new Error(`Devices named in Connection details: ${JSON.stringify(named)}`);
+        }
+        await host.check('#enable-diagnostics');
+        const both = await statistics(host, 2);
+        if (both.devices.map((d) => d.device).join() !== '1,2'
+          || both.devices.some((d) => d.security !== 'verified' || !d.transportOpen || !d.peerReady || !d.quantumSafe)) {
+          throw new Error(`Statistics for two devices: ${JSON.stringify(both)}`);
+        }
+        await host.uncheck('#enable-diagnostics');
+        await third.evaluate(() => document.getElementById('disconnect').click());
+        await waitText(third, 'peer-state', /^Not connected$/);
+        await waitText(third, 'crypto-state', /^No passphrase on this device$/);
+        await waitDevices(host, 1, 'One device again');
+        await waitText(host, 'state-p2p', /^p2p: connected$/);
+        await waitLines(host, 'peer-state', new RegExp(`^${peerLine.source}`), 1);
+
+        console.log(`--- E2E (${label}): a file's fingerprint, copied whole, and the browser check ---`);
+        const sample = Buffer.from('Ephera fingerprint sample\n');
+        await host.setInputFiles('#fingerprint-file', { name: 'sample.txt', mimeType: 'text/plain', buffer: sample });
+        await host.waitForFunction(() => !document.getElementById('fingerprint-copy').hidden, null, { timeout: 10_000 });
+        await host.click('#fingerprint-copy');
+        await waitText(host, 'fingerprint-copy', /^Copied$/);
+        const fingerprint = await copied(host);
+        if (fingerprint !== crypto.createHash('sha256').update(sample).digest('hex')) throw new Error(`Copied fingerprint: ${fingerprint}`);
+        await waitText(host, 'fingerprint-copy', /^Copy$/, 5_000);
+        const check = await host.evaluate(() => {
+          const yes = (v) => (v ? 'Yes' : 'No');
+          return {
+            shown: ['secure', 'folder', 'webrtc', 'clipboard'].map((k) => document.getElementById(`preflight-${k}-state`).textContent),
+            real: [
+              yes(window.isSecureContext),
+              yes(window.isSecureContext && typeof window.showDirectoryPicker === 'function'),
+              yes(typeof RTCPeerConnection === 'function'),
+              yes(!!(navigator.clipboard && typeof navigator.clipboard.writeText === 'function')),
+            ],
+            summary: document.getElementById('preflight-summary').textContent,
+          };
+        });
+        const summary = check.real[1] === 'No' ? 'Ready (files arrive as downloads)'
+          : (check.real[3] === 'No' ? 'Core ok (clipboard limited)' : 'All core capabilities available');
+        if (check.shown.join() !== check.real.join() || check.summary !== summary) throw new Error(`Browser check: ${JSON.stringify(check)}`);
+
+        console.log(`--- E2E (${label}): the readouts in Hindi, and back ---`);
+        const readouts = ['state-signaling', 'state-p2p', 'state-ready', 'state-crypto', 'state-owner', 'peer-state', 'crypto-state',
+          'ice-state', 'room-authority', 'activity-count', 'preflight-summary', 'preflight-secure-state'];
+        const textsOf = (page) => page.evaluate((ids) => ids.map((i) => {
+          const el = document.getElementById(i).cloneNode(true);
+          for (const kept of el.querySelectorAll('[translate="no"]')) kept.remove();
+          return el.textContent;
+        }), readouts);
+        const english = await textsOf(host);
+        await host.click('#language-switch');
+        await host.waitForFunction(() => document.documentElement.lang === 'hi' && !document.documentElement.classList.contains('translating'), null, { timeout: 10_000 });
+        const hindi = await textsOf(host);
+        const left = hindi.map((t, i) => [readouts[i], t, t.split(owner[1]).join('').replace(/\b(?:crypto|p2p|ICE|TURN|STUN|ML-KEM-768|X25519|v\d+)\b/g, '')])
+          .filter(([, t, rest]) => !/[\u0900-\u097F]/.test(t) || /[A-Za-z]{2,}/.test(rest));
+        if (left.length) throw new Error(`Readouts left in English: ${JSON.stringify(left)}`);
+        await host.click('#language-switch');
+        await host.waitForFunction(() => document.documentElement.lang === 'en' && !document.documentElement.classList.contains('translating'), null, { timeout: 10_000 });
+        const back = await textsOf(host);
+        const changed = readouts.filter((id, i) => id !== 'activity-count' && back[i] !== english[i]);
+        if (changed.length) throw new Error(`Not the same in English again: ${JSON.stringify(changed.map((id) => [id, english[readouts.indexOf(id)], back[readouts.indexOf(id)]]))}`);
+      } finally {
+        await closePair(pair);
+        for (const ctx of contexts) {
+          try { await ctx.close(); } catch {}
+        }
+      }
+      console.log(`--- E2E (${label}) PASS: readouts true for one device and for two, statistics, priority, activity, network, room controls, fingerprint, browser check, Hindi ---`);
+    }
+
+    async function runHindiScenario() {
+      const label = 'hindi';
+      // Stage 42: the page in Hindi. The sender asks for it in the address; the receiver's
+      // browser is set to Hindi and gets it by itself. What people named and typed is never
+      // translated: a file called "Send" and a message "Send" arrive as they were. Changing
+      // the language in the middle of a session leaves the connection and the rows alone.
+      const hi = (await import(require('url').pathToFileURL(path.join(__dirname, '..', 'client', 'lang', 'hi.js')).href)).default;
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({
+        label,
+        hostExtra: '&lang=hi',
+        guestExtra: '&askEachBatch=1',
+        guestCtxOptions: { locale: 'hi-IN', acceptDownloads: true },
+      });
+      const errors = [];
+      for (const [who, page] of [['sender', sender], ['receiver', receiver]]) {
+        page.on('pageerror', (err) => errors.push(`${who}: ${err.message}`));
+        page.on('console', (msg) => { if (msg.type() === 'error') errors.push(`${who}: ${msg.text()}`); });
+      }
+      // Visible lines of plain English outside what people named or typed.
+      const englishLeft = (page) => page.evaluate(() => {
+        const left = [];
+        const walker = document.createTreeWalker(document.querySelector('main.app'), NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const el = node.parentElement;
+          if (el.closest('[translate="no"], script, style, textarea') || !el.checkVisibility()) continue;
+          if (/\b(?:the|to|and|of|is|are|your|this|with|from|for)\b/.test(node.data) && !/[\u0900-\u097F]/.test(node.data)) left.push(node.data.trim());
+        }
+        return left;
+      });
+      const pageState = (page) => page.evaluate(() => ({
+        lang: document.documentElement.lang,
+        translating: document.documentElement.classList.contains('translating'),
+        switchTo: document.getElementById('language-switch').textContent,
+        send: document.getElementById('send-message').textContent,
+      }));
+      const sendText = async (page, text) => {
+        await page.fill('#message-input', text);
+        await page.waitForFunction(() => !document.getElementById('send-message').disabled, null, { timeout: 10_000 });
+        await page.click('#send-message');
+      };
+      const received = (page, text) => page.waitForFunction(
+        (t) => (window.__epheraE2E.receivedMessages || []).includes(t),
+        text,
+        { timeout: 15_000 },
+      );
+      try {
+        console.log(`--- E2E (${label}): both pages are in Hindi, one by its address and one by its browser ---`);
+        for (const page of [sender, receiver]) {
+          await page.waitForFunction(() => !document.documentElement.classList.contains('translating'), null, { timeout: 10_000 });
+          const state = await pageState(page);
+          if (state.lang !== 'hi' || state.switchTo !== 'English' || state.send !== hi['Send message']) {
+            throw new Error(`Not in Hindi: ${JSON.stringify(state)}`);
+          }
+          const left = await englishLeft(page);
+          if (left.length) throw new Error(`English left on the page: ${JSON.stringify(left)}`);
+        }
+
+        console.log(`--- E2E (${label}): a file and a message called "Send" arrive as they were ---`);
+        await selectAndSend(sender, [{ name: 'Send', mimeType: 'application/octet-stream', buffer: Buffer.from('Send\n') }]);
+        let rows = await waitOfferRows(receiver, 'in', (r) => r.length === 1 && r[0].actions.length === 3, 'Offer in Hindi');
+        const wanted = [hi['Save to a folder'], hi.Download, hi.Decline];
+        if (rows[0].names.join() !== 'Send' || rows[0].title !== 'Send' || rows[0].actions.join() !== wanted.join()) {
+          throw new Error(`Offer in Hindi: ${JSON.stringify(rows[0])}`);
+        }
+        const download = receiver.waitForEvent('download', { timeout: 20_000 });
+        await clickOfferAction(receiver, 0, hi.Download);
+        const file = await download;
+        if (file.suggestedFilename() !== 'Send' || fs.readFileSync(await file.path(), 'utf8') !== 'Send\n') {
+          throw new Error(`Downloaded ${file.suggestedFilename()} is not the file that was sent`);
+        }
+        await sendText(sender, 'Send');
+        await received(receiver, 'Send');
+        const shown = await receiver.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-message')).map((m) => m.textContent));
+        if (!shown.includes('Send')) throw new Error(`Message shown as ${JSON.stringify(shown)}`);
+
+        console.log(`--- E2E (${label}): English and back again, and the connection is still there ---`);
+        await sender.click('#language-switch');
+        await sender.waitForFunction(() => document.documentElement.lang === 'en', null, { timeout: 5_000 });
+        let state = await pageState(sender);
+        if (state.switchTo !== 'हिन्दी' || state.send !== 'Send message') throw new Error(`Not back in English: ${JSON.stringify(state)}`);
+        const names = await sender.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-title')).map((t) => t.textContent));
+        if (!names.includes('Send')) throw new Error(`Row titles after switching: ${JSON.stringify(names)}`);
+        await sendText(sender, 'Sent in English');
+        await received(receiver, 'Sent in English');
+        await sender.click('#language-switch');
+        await sender.waitForFunction(() => document.documentElement.lang === 'hi', null, { timeout: 5_000 });
+        state = await pageState(sender);
+        if (state.switchTo !== 'English' || state.send !== hi['Send message']) throw new Error(`Not in Hindi again: ${JSON.stringify(state)}`);
+        const left = await englishLeft(sender);
+        if (left.length) throw new Error(`English left after switching back: ${JSON.stringify(left)}`);
+        await sendText(receiver, 'नमस्ते');
+        await received(sender, 'नमस्ते');
+
+        if (errors.length) throw new Error(`Errors on the page: ${JSON.stringify(errors)}`);
+        console.log(`--- E2E (${label}) PASS: Hindi throughout, names and messages kept, switching keeps the session ---`);
+      } finally {
+        await hostCtx.close();
+        await guestCtx.close();
+      }
+    }
+
     async function runPauseSpeedZipScenario() {
       const label = 'pause-speed-zip';
       const pair = await connectPair({ label, guestCtxOptions: { acceptDownloads: true } });
@@ -8061,6 +8489,8 @@ async function run() {
         expectedEngine: 'jsqr',
       });
       await runInvitePackageInvalidScenario();
+      await runAdvancedPanelScenario();
+      await runHindiScenario();
       return;
     }
 
@@ -8151,6 +8581,8 @@ async function run() {
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
       await runPauseSpeedZipScenario();
+      await runAdvancedPanelScenario();
+      await runHindiScenario();
       return;
     }
 
@@ -8306,6 +8738,8 @@ async function run() {
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
       await runPauseSpeedZipScenario();
+      await runAdvancedPanelScenario();
+      await runHindiScenario();
 
       if (PERF) {
         await runScenario({
@@ -8533,6 +8967,8 @@ async function run() {
     await runDisguisedFilesScenario();
     await runCaptureAndPrivacyToolsScenario();
     await runPauseSpeedZipScenario();
+    await runAdvancedPanelScenario();
+    await runHindiScenario();
 
     await runScenario({
       label: 'gc-sessions',
@@ -8606,6 +9042,7 @@ async function run() {
       await runConnectDisconnectCyclesScenario({ cycles: SOAK_CYCLES });
     }
   } finally {
+    writeTextProbe();
     try { await browser.close(); } catch {}
 
     try { if (sameOriginSignaling) await sameOriginSignaling.close(); } catch {}

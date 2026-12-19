@@ -41,6 +41,8 @@
   - Pass Stage 39 regressions (layout gate: the three steps beside their heading, three groups of promises, twelve fixes in the guide, and the new headings in the HTML a search engine reads; the comparison's seven columns and eight rows of Yes, No or Partly, folded to three rows on a phone until asked, never in the HTML; choosing a step of "What happens when you press Send")
   - Pass Stage 40 regressions (`client/test/spoken-code.test.js`: the word list, four words for every code and back, and only the screen's own form; WebRTC `capture-and-tools`: the same four words on both devices, a photo and a voice note made from a stand-in camera and microphone with no EXIF and every track stopped on closing, an Esc that closes a window not counted towards a quick exit, a photo blacked out and cropped and another made smaller checked pixel by pixel on arrival, plain names on arrival, a file's fingerprint checked with no transfer, and Esc twice leaving for a blank page without adding to the tab's history; the layout gate's camera and black-out windows and the fingerprint panel at every width, and three promises more)
   - Pass Stage 41 regressions (`client/test/pause-pace.test.js`: the shared timeline, a paused sender that sends nothing until resumed and then every byte, one cancelled while paused, and a paced megabyte that takes its time; `client/test/zip.test.js`: CRC-32, names told apart, and a zip read back record by record; WebRTC `pause-speed-zip`: a speed limit kept on either device, a pause on either device with nothing coming in and "Paused by" on the other, each file whole afterwards, no receipt lost to a long pause, and a batch arriving as one zip and nothing else; the layout gate's speed limit, zip choice and a paused transfer on both devices at every width)
+  - Pass Stage 42 regressions (`client/test/i18n.test.js`: the lookup order, places, parts, sentences and status lines, a name kept as it is, and the Hindi catalogue's places, script and NFC; `transport.start-over.test.js`: a refused setup tried again up to twice; WebRTC `hindi`: one device in Hindi by its address and one by its browser, no English sentence left, a file and a message named "Send" kept as they are, an offer answered in Hindi, and English and back with the session still working; the layout gate's Hindi runs at 320, 390 and 1280 px with every layout check, the switch both ways, and `?lang=en`; and at every width of the layout gate, in both languages and in DejaVu Sans, the dashboard's bar with the brand and every button on its first row and nothing in the connection pill cut off; WebRTC `advanced-panel`: every control under Advanced used on real pages, Connection details true for one device and for two, the live statistics with no address in them, copied and switched off, a file sent at priority 7, the activity list searched, filtered, copied, saved and cleared, the network line and the invite link's fragment, Generate, Check and join and Fill from pasted invite on a fresh page that then joins, a fingerprint copied whole, the browser check, and the readouts in Hindi; `invite-package.test.js`: "Passphrase: none" reads as no passphrase; `pq-link.test.js`: an X25519 key the browser fails to make is made again, up to four tries)
+  - Pass the language check: `E2E_TEXT_PROBE=<file> npm run e2e`, then `node scripts/lang-check.cjs <file>`, which lists every text the suite showed that would still read in English in Hindi (CI runs it on the fast and the full E2E)
   - Pass the zero-memory scan: `npm run scan` (since Stage 35 it also fails on any Cloudflare storage in `cloudflare/`)
   - Pass WebRTC E2E: `npm run e2e`
   - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
@@ -65,9 +67,9 @@ Branch protection should require this CI job check before merge:
 
 Upstream CI jobs validated by `required-checks`:
 
-- `fast-checks` (every push and pull request): `npm run scan`, `npm test`, `npm run e2e:fast`, `npm run e2e:mobile`, `npm run e2e:offline` (Chromium only)
+- `fast-checks` (every push and pull request): `npm run scan`, `npm test`, `npm run e2e:fast` and the language check on what it showed, `npm run e2e:mobile`, `npm run e2e:offline` (Chromium only)
 - `cloudflare` (every push and pull request): `npm --prefix cloudflare test`, on Node 22, which Wrangler needs
-- `full-e2e` (`main`, schedule, manual): `npm run e2e`
+- `full-e2e` (`main`, schedule, manual): `npm run e2e` and the language check on what it showed
 - `relay-required` (`main`, schedule, manual): `npm run gates:relay-local` -> includes `npm run e2e:relay:required`
 - `nightly-signaling-stress` (schedule, manual): `npm run test:server:stress-heavy`
 
@@ -132,5 +134,6 @@ NOTE:
 - Logical version name (Stage 39): v0.39.0-front-page-caught-up-frozen
 - Logical version name (Stage 40): v0.40.0-make-hide-leave-frozen
 - Logical version name (Stage 41): v0.41.0-pause-limit-zip-frozen
+- Logical version name (Stage 42): v0.42.0-hindi-frozen
 - This is a conceptual freeze marker, not a git tag yet
 - Git tagging will occur only when the full app is production-ready

@@ -11,7 +11,9 @@
  *   worked out here again from the parts;
  * - it changes the link's keys: with it, without it, and with another one, each differs;
  * - a changed ML-KEM ciphertext, a changed X25519 key or different nonces give another;
- * - X25519's all-zero point and wrong sizes are refused.
+ * - X25519's all-zero point and wrong sizes are refused;
+ * - a key the browser fails to make (WebKit on Linux, now and then) is made again, up to
+ *   four tries, and a browser that cannot make one at all is not asked twice.
  */
 
 import { makePqOffer, answerPqOffer, finishPqOffer, PQ_OFFER_BYTES, PQ_ANSWER_BYTES } from '../pq-link.js';
@@ -135,6 +137,35 @@ async function testBadInputIsRefused() {
   await rejects(() => finishPqOffer(state, answer.subarray(1), n), 'A short answer');
 }
 
+// The browser's key maker, failing with `name` the first `times` calls.
+async function withFailingKeys(name, times, fn) {
+  const subtle = globalThis.crypto.subtle;
+  const real = subtle.generateKey;
+  let calls = 0;
+  subtle.generateKey = (...args) => {
+    calls += 1;
+    return calls <= times ? Promise.reject(new DOMException('refused', name)) : real.apply(subtle, args);
+  };
+  try {
+    await fn();
+  } finally {
+    delete subtle.generateKey;
+  }
+  return calls;
+}
+
+async function testKeyFailureIsRetried() {
+  let x;
+  const calls = await withFailingKeys('OperationError', 3, async () => {
+    x = await exchange();
+  });
+  assert(calls === 5, 'Three refusals, then the offer\'s key and the answer\'s');
+  assert(same(x.offerer, x.answerer), 'A key made on a later try works like any other');
+
+  assert(await withFailingKeys('OperationError', 4, () => rejects(makePqOffer, 'Four refusals')) === 4, 'Four tries at most');
+  assert(await withFailingKeys('NotSupportedError', 1, () => rejects(makePqOffer, 'No X25519')) === 1, 'No X25519: one try');
+}
+
 export async function runPqLinkTest() {
   console.log('--- STARTING QUANTUM-SAFE LINK TEST (STAGE 37) ---');
 
@@ -143,6 +174,7 @@ export async function runPqLinkTest() {
   await testSecretChangesTheKeys();
   await testTamperingGivesAnotherSecret();
   await testBadInputIsRefused();
+  await testKeyFailureIsRetried();
 
   console.log('--- QUANTUM-SAFE LINK TEST (STAGE 37) PASSED ---');
 }

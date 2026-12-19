@@ -14,6 +14,21 @@
   // browsers, and they have to be shown what a person is shown.
   const root = document.documentElement;
   const params = new URLSearchParams(window.location.search);
+
+  // The language of the page (client/i18n.js, whose LANGUAGES this list matches): the one the
+  // address asks for (?lang=hi), or else the first of the device's own that the page has.
+  // In another language than English, the page's words stay out of sight until they read in
+  // it, and show after three seconds whatever happens. Nothing is remembered.
+  const LANGUAGES = ['en', 'hi'];
+  const language = [params.get('lang'), ...(navigator.languages || []), navigator.language]
+    .map((tag) => String(tag || '').toLowerCase().split('-')[0])
+    .find((code) => LANGUAGES.includes(code)) || 'en';
+  if (language !== 'en') {
+    root.lang = language;
+    root.classList.add('translating');
+    window.setTimeout(() => root.classList.remove('translating'), 3000);
+    hint({ rel: 'modulepreload', href: `lang/${language}.js` });
+  }
   const joinLink = params.get('autojoin') === '1' || Boolean(String(params.get('roomId') || '').trim());
   const opensDashboard = joinLink
     || params.get('dashboard') === '1'

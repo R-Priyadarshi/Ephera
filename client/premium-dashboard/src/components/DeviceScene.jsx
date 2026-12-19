@@ -135,7 +135,7 @@ function Rows({ rows, direction, limit }) {
       {listed.slice(first, first + limit).map((row) => (
         <li key={row.name} data-state={row.state}>
           <span className="scene-tag">{direction === 'out' ? 'OUT' : 'IN'}</span>
-          <span className="scene-name">{row.name}</span>
+          <span className="scene-name" translate="no">{row.name}</span>
           <span className="scene-status">
             {row.state === 'live' ? `${words.live} · ${row.percent}%` : words[row.state]}
           </span>

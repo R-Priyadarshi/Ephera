@@ -26,6 +26,9 @@ const LIVENESS_QUIET_MS = 3000;
 // Stage 36: how long a description for a QR code may wait for this device's addresses.
 const GATHER_WAIT_MS = 5000;
 
+// How long to wait before each new try at a description the browser refused (_startOver).
+const START_OVER_WAITS_MS = [250, 1000];
+
 /**
  * Whether the other device is still there, from the bytes received over each candidate
  * pair. More on any pair since the last sample, and it is. A pair the browser drops takes
@@ -205,8 +208,9 @@ class EpheraTransport {
         await this.pc.setLocalDescription(offer);
         return offer;
       } catch (err) {
-        if (!fresh || attempt > 1 || this.destroyed) throw err;
-        this._startOver();
+        if (!fresh || attempt >= START_OVER_WAITS_MS.length + 1 || this.destroyed) throw err;
+        await this._startOver(attempt);
+        if (this.destroyed) throw err;
       }
     }
   }
@@ -229,20 +233,23 @@ class EpheraTransport {
         await this.pc.setLocalDescription(answer);
         return answer;
       } catch (err) {
-        if (!fresh || attempt > 1 || this.destroyed) throw err;
-        this._startOver();
+        if (!fresh || attempt >= START_OVER_WAITS_MS.length + 1 || this.destroyed) throw err;
+        await this._startOver(attempt);
+        if (this.destroyed) throw err;
       }
     }
   }
 
-  // Chrome 159 on a CI runner once refused a description it had just made itself
-  // ("Fingerprint provided but no identity available"), for no reason a page can see.
-  // A peer connection that does that before it was ever used is replaced and the step
-  // made again, once, with every candidate the other device has sent so far. A connection
-  // in use (an ICE restart) is never replaced.
-  _startOver() {
+  // Chrome on a CI runner now and then refuses a description it has just made itself
+  // ("Fingerprint provided but no identity available"), for no reason a page can see, and
+  // once did so again at once on a new connection. A peer connection that does that before
+  // it was ever used is replaced and the step made again, after a short wait and then a
+  // longer one, with every candidate the other device has sent so far. A connection in use
+  // (an ICE restart) is never replaced.
+  async _startOver(attempt) {
     this._descriptionRetries += 1;
     this._closePeerConnection();
+    await new Promise((resolve) => setTimeout(resolve, START_OVER_WAITS_MS[attempt - 1]));
     this._pendingIce = this._remoteIce.slice();
   }
 

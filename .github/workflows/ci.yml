@@ -49,6 +49,11 @@ jobs:
 
       - name: Run fast E2E smoke suite
         run: npm run e2e:fast
+        env:
+          E2E_TEXT_PROBE: ${{ runner.temp }}/texts.json
+
+      - name: Check every text the suite showed reads in Hindi
+        run: node scripts/lang-check.cjs "$RUNNER_TEMP/texts.json" hi
 
       - name: Run mobile layout E2E gate
         run: npm run e2e:mobile
@@ -112,6 +117,11 @@ jobs:
 
       - name: Run full E2E matrix
         run: npm run e2e
+        env:
+          E2E_TEXT_PROBE: ${{ runner.temp }}/texts.json
+
+      - name: Check every text the suite showed reads in Hindi
+        run: node scripts/lang-check.cjs "$RUNNER_TEMP/texts.json" hi
 
   relay-required:
     name: relay-required

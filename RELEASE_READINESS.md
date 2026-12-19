@@ -96,7 +96,16 @@ the smoke test, and every job of `CI` passed.
 Stage 41 (pause, a speed limit, a batch downloaded as one zip, and a picture of a file's
 journey that shows any device sending to any device) follows on 2026-12-19. One message
 between devices is added, a pause notice over the connection, which an older device ignores;
-its gates are under "Gates", and it is deployed after this commit.
+its gates are under "Gates". It went live on 2026-12-19 (`9b34b78`): the live check passed (all
+63 files and the headers the same), and so did the smoke test. One job of `CI` failed at first:
+in the full E2E's connect-and-disconnect cycles, Chromium refused its own connection setup twice
+in a row, where the app tried again only once. Run again, every job passed, and Stage 42 tries
+up to twice.
+
+Stage 42 (the whole page in Hindi, chosen by the browser or the address, with a switch; a top
+bar that fits from the smallest phone up; and Advanced settings and diagnostics brought up to
+date) follows on 2026-12-19. No message between devices changes; its gates are under "Gates",
+and it is deployed after this commit.
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -485,6 +494,44 @@ the same check found Firefox reporting a failed connection when a room was made 
 search for nearby devices was still connecting; the search is now let finish connecting and
 then closed, and `nearby.test.js` checks it.
 
+Then, on Stage 42 (the whole page in Hindi, a top bar that fits, and Advanced brought up to
+date), these were run again and passed, on Node 22: the zero-memory scan; `npm test`, with the
+new tests of the translation, an invite that says "Passphrase: none", a connection setup
+refused twice, and an X25519 key the browser fails to make; the layout gate, with its new
+`hindi` step (the landing page with everything open, the switch both ways, the dashboard and
+the invite in Hindi at 320, 390 and 1280 px) and the top bar checked at every width in both
+languages, and again with DejaVu Sans; the fast E2E (60 scenario checks) and the full E2E (86
+scenario checks and the GC check), each with the new `advanced-panel` and `hindi`; every text
+those two showed in Hindi (9,100 and 12,142), checked for English left in it, and none was but
+names, numbers and what people typed; the cross-browser gate; the offline gate, all 9 pairings;
+the Cloudflare copy's tests and its remote E2E (10 fast, 59 full); the 100 MB performance check
+(peak heap growth about 1.1 MB on the sending page and 0.8 MB on the receiving one, back near
+the baseline after GC, peak `bufferedAmount` 2.9 MB); the soak; and the relay gate against a
+coturn container (88 scenario checks). The scan, `npm test`, the fast E2E and the layout gate
+passed on Node 20 too. A check written for this stage ran all 9 pairings of Chromium 149,
+Firefox 141 and WebKit 26.0: one page in Hindi by its address and the other by its browser's
+language, no English sentence left on either, a file and a message called "Send" kept as they
+were, an offer accepted in Hindi, and English and back in the middle of the session; Stage 41's
+check passed again in all 9. Found on the way: with the switch in it, the top bar took a third
+row at 320 px in DejaVu Sans, and from 561 to 700 px the connection's state was cut off; the
+bar now has two rows up to 860 px and shorter words below 700 px. Connection details and the
+live statistics had fallen behind the app: they spoke for one device of several, called a
+connection without a passphrase "plain" and one not yet connected "mismatch", wrote the network
+line four ways and left it blank after leaving, could come back a moment after being switched
+off, and were in English only; the device lines also missed the route once found and a pause on
+the other device. The browser check said "discard only" where files arrive as downloads, the
+invite-link tick box warned of web server logs, which never see the part after the #, and the
+copied invite said "plain mode". With several devices, one line came out half in English: a
+template for "{0} files" matched it before the one for "{0}: {1}". An entry that leaves an
+English phrase in a place now gives way to one that leaves none, and of the 17,088 texts the
+E2E showed, that line is the only one that reads differently. A device's random id could hold
+the word "a" and look like English to the language check; ids are now marked as names. And the
+offline gate found WebKit on Linux failing to make an X25519 key about once in 230 tries (13 in
+3,000, where Chromium and Firefox failed none), which left two such devices at "Not matching
+yet" after a reconnect, though their passphrases matched. Every X25519 key is now made through
+one function that tries again on that failure; in WebKit, 3,000 keys and 300 quantum-safe
+exchanges then all succeeded, 8 refusals made good.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -609,6 +656,12 @@ Also checked, outside the gates:
   in each format, with Pillow's JPEG, PNG, WebP and TIFF files, and with a real JPEG sent
   between two browsers. Photos and videos straight from an iPhone, a Pixel or a Samsung phone
   have not been tried.
+- **Hindi on real phones, and read by people who speak it** (Stage 42). Every text the test
+  suites showed was checked against the Hindi by machine; the layout was checked at three
+  widths in Chromium, and a session in Hindi ran between Chromium, Firefox and WebKit, all on
+  Linux with this machine's Devanagari fonts. How Android, iOS and Windows draw it with their
+  own fonts, and whether the wording reads naturally to everyone who uses it, have not been
+  seen.
 
 ## Still To Do
 

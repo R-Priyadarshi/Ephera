@@ -193,7 +193,7 @@ const manualChapters = [
       ['When the devices cannot connect directly', 'Strict firewalls, VPNs and some mobile carriers block direct connections. The public site then uses a small relay by itself, and the pill at the top says Connected through a relay. If even that fails, Ephera says so after a few seconds, and the room stays open so the other device can try again from a different network.'],
       ['ICE servers (JSON)', 'Accepts an RTCIceServer JSON array. Invalid JSON is rejected. A change applies to the next connection, not to one that is already open.'],
       ['Only connect through a TURN relay', 'Forces every connection through a relay, for networks where nothing else works. It needs a relay to be configured; without one it cannot connect. The public Ephera site has a small one with a monthly allowance.'],
-      ['Include this network setup in the invite link', 'Copies your network settings into the invite. Leave it off unless the other device really needs them, because those values travel in the part of the address that servers can log.'],
+      ['Include this network setup in the invite link', 'Copies your network settings into the invite. Leave it off unless the other device really needs them, because anyone who has the link can read them, a relay password too.'],
       ['Hide my address', 'On the first screen. Everything then goes through Ephera\'s relay, so the other device sees the relay\'s address in place of yours. It uses the relay\'s monthly allowance, and the relay\'s operator still sees both addresses.'],
       ['If the server link drops', 'Once the two devices are connected, losing the server does not interrupt a transfer. Ephera reconnects in the background.']
     ]

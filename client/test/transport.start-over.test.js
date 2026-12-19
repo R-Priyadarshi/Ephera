@@ -2,9 +2,9 @@
  * EPHERA — Starting over (Stage 33)
  *
  * A browser that refuses a description it has just made, on a peer connection never used,
- * gets a new peer connection and makes the step again, once, with every candidate the
- * other device has sent. A connection in use is never replaced, and an offer this browser
- * cannot read is not tried twice.
+ * gets a new peer connection and makes the step again, up to twice and after a wait, with
+ * every candidate the other device has sent. A connection in use is never replaced, and an
+ * offer this browser cannot read is not tried twice.
  */
 
 import { EpheraTransport } from '../transport.js';
@@ -123,10 +123,16 @@ async function testOfferMadeAgain() {
   t.destroy();
 }
 
-async function testOnlyOnce() {
-  const t = setup(2);
-  await rejects(t.handleOffer({ type: 'offer', sdp: 'offer' }), 'refused twice');
-  eq(FakePeerConnection.made.length, 2, 'tried twice, no more');
+async function testAtMostThreeTimes() {
+  const s = setup(2);
+  const answer = await s.handleOffer({ type: 'offer', sdp: 'offer' });
+  eq(answer.sdp, 'answer 3', 'refused twice, made the third time');
+  eq(s.takeDescriptionRetries(), 2, 'two retries');
+  s.destroy();
+
+  const t = setup(3);
+  await rejects(t.handleOffer({ type: 'offer', sdp: 'offer' }), 'refused three times');
+  eq(FakePeerConnection.made.length, 3, 'tried three times, no more');
 
   const u = setup(0);
   await rejects(u.handleOffer({ type: 'offer', sdp: 'unreadable' }), 'an unreadable offer');
@@ -142,10 +148,10 @@ export async function runTransportStartOverTest() {
   try {
     await testAnswerMadeAgain();
     await testOfferMadeAgain();
-    await testOnlyOnce();
+    await testAtMostThreeTimes();
   } finally {
     if (had) Object.defineProperty(globalThis, 'RTCPeerConnection', had);
     else delete globalThis.RTCPeerConnection;
   }
-  console.log('PASS: transport (a refused description is made again on a new connection, once)');
+  console.log('PASS: transport (a refused description is made again on a new connection, up to twice)');
 }

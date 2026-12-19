@@ -11,6 +11,7 @@
  * - Deterministic teardown: cleanup() releases every session resource.
  */
 
+import { LANGUAGES, englishText, language, setLanguage, translate } from './i18n.js';
 import { EpheraTransport, DEFAULT_ICE_SERVERS, LIVENESS_QUIET_MS } from './transport.js';
 import { EpheraSender, sanitizeMeta } from './sender.js';
 import {
@@ -443,15 +444,6 @@ function hasTurnIceServer(servers) {
   });
 }
 
-function formatIceState(servers, source) {
-  const list = Array.isArray(servers) ? servers : [];
-  const sourceLabel = source ? ` (${source})` : '';
-  const relayLabel = hasTurnIceServer(list)
-    ? 'TURN relay available'
-    : 'STUN only; TURN relay not configured';
-  return `ICE servers: ${list.length}${sourceLabel}; ${relayLabel}`;
-}
-
 function parseIceServersFromParams(params) {
   const raw = params.get('iceServers');
   if (raw) {
@@ -854,6 +846,8 @@ let securityPromptShown = false;
 let securityExpanded = false;
 
 let iceServersOverride = null;
+// What was typed under Network is not a list of ICE servers; the defaults stay in use.
+let iceServersInvalid = false;
 let runtimeIceServers = null;
 let iceRelayOnly = false;
 // Stage 37: this device's address is kept from the other one (each device decides for itself).
@@ -997,9 +991,6 @@ async function loadRuntimeConfig() {
       if (iceServersJsonInput && !iceServersJsonInput.value.trim()) {
         try { iceServersJsonInput.value = JSON.stringify(sanitized, null, 2); } catch {}
       }
-      setIceState(formatIceState(sanitized, 'server default'));
-    } else {
-      setIceState(formatIceState(DEFAULT_ICE_SERVERS, 'built-in default'));
     }
   }
 
@@ -1007,13 +998,9 @@ async function loadRuntimeConfig() {
     iceRelayOnly = true;
     if (iceRelayOnlyInput) iceRelayOnlyInput.checked = true;
     loaded = true;
-    if (!hasTurnIceServer(getIceServers())) {
-      setIceState('Relay-only policy requires a configured TURN server');
-    } else {
-      setIceState(`${formatIceState(getIceServers(), 'server default')}; relay-only policy`);
-    }
   }
 
+  renderIceState();
   if (loaded) updateJoinLink();
 }
 
@@ -1035,10 +1022,13 @@ function formatActivityTime(ts) {
   return `${hh}:${mm}:${ss}.${ms}`;
 }
 
+// One line of at most 220 characters. A long name is shortened in its middle first, so that
+// the line still says how it ended (and still reads in another language, client/i18n.js).
 function normalizeActivityMessage(message) {
   const s = typeof message === 'string' ? message.trim() : '';
   if (!s) return '';
-  const oneLine = s.replace(/\s+/g, ' ');
+  let oneLine = s.replace(/\s+/g, ' ');
+  if (oneLine.length > 220) oneLine = oneLine.replace(/\S{61,}/g, (run) => `${run.slice(0, 28)}…${run.slice(-28)}`);
   if (oneLine.length <= 220) return oneLine;
   return `${oneLine.slice(0, 217)}...`;
 }
@@ -1358,6 +1348,7 @@ function renderTransferLedger() {
     for (let j = 0; j < titles.length; j++) {
       const pill = document.createElement('span');
       pill.className = 'ledger-title-pill';
+      pill.translate = false;
       pill.textContent = titles[j];
       strip.appendChild(pill);
     }
@@ -1849,6 +1840,28 @@ function setIceState(text) {
   iceStateEl.textContent = text || '';
 }
 
+// The network line under Advanced: how many servers a connection asks and where they come
+// from, whether a relay is among them, and whether only a relay may be used (relay only, or
+// the address hidden).
+function renderIceState() {
+  if (iceServersInvalid) {
+    setIceState('Invalid ICE servers JSON');
+    return;
+  }
+  const servers = getIceServers();
+  const relay = hasTurnIceServer(servers);
+  if ((iceRelayOnly || hideAddress) && !relay) {
+    setIceState('Relay-only policy requires a configured TURN server');
+    return;
+  }
+  const source = iceServersOverride ? 'custom'
+    : (ICE_SERVERS ? 'from the invite link' : (runtimeIceServers ? 'server default' : 'built-in default'));
+  const parts = [`ICE servers: ${Array.isArray(servers) ? servers.length : 0}`, source, relay ? 'TURN relay available' : 'STUN only, no TURN relay'];
+  if (iceRelayOnly) parts.push('relay only');
+  if (hideAddress) parts.push('address hidden');
+  setIceState(parts.join(' · '));
+}
+
 function generateRoomId() {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -2031,7 +2044,7 @@ function buildInvitePackageText() {
     `Room ID: ${roomId}`,
     `Room Auth Key: ${roomJoinKey}`,
     `Join Link: ${joinLink}`,
-    `Passphrase: ${passphrase || '(not set - plain mode)'}`,
+    `Passphrase: ${passphrase || 'none'}`,
     'Note: verify passphrase out-of-band before transfer.',
   ];
   return lines.join('\n');
@@ -2788,32 +2801,53 @@ function sanitizeCandidateStats(c) {
   return Object.keys(out).length ? out : null;
 }
 
-async function collectDiagnosticsSnapshot(forTransport) {
-  const t = forTransport || null;
-  const pc = t && t.pc ? t.pc : null;
-  const ch = t && t.channel ? t.channel : null;
-
-  const snap = {
-    v: 1,
+// The live statistics: this page, then each device it is connected to, numbered in the order
+// of the device list. Never a name, an address or a port.
+async function collectDiagnosticsSnapshot(shown) {
+  const servers = getIceServers();
+  return {
+    v: 2,
     ts: new Date().toISOString(),
-    app: {
-      transportOpen: !!link.transportOpen,
-      peerReady: !!link.peerReady,
+    page: {
       isSecureContext: !!window.isSecureContext,
       hasDirectoryPicker: typeof window.showDirectoryPicker === 'function',
-      localCryptoMode: getLocalCryptoMode(),
-      peerCryptoMode: link.peerCryptoMode,
-      localProtocolVersion: BASE_CAPABILITIES.protocolVersion,
-      localMinProtocolVersion: BASE_CAPABILITIES.minSupported,
-      peerProtocolVersion: link.peerCapabilities ? link.peerCapabilities.protocolVersion : null,
-      peerMinProtocolVersion: link.peerCapabilities ? link.peerCapabilities.minSupported : null,
-      capabilitiesCompatible: !!link.capabilitiesCompatible,
-      compatibilityReason: link.compatibilityReason,
+      protocolVersion: BASE_CAPABILITIES.protocolVersion,
+      minProtocolVersion: BASE_CAPABILITIES.minSupported,
+      signaling: signalingState(),
+      withoutInternet: !!offline,
+      cryptoMode: getLocalCryptoMode(),
+      iceServersCount: Array.isArray(servers) ? servers.length : 0,
+      turnRelayConfigured: hasTurnIceServer(servers),
       iceRelayOnly: !!iceRelayOnly,
-      iceServersCount: Array.isArray(getIceServers()) ? getIceServers().length : 0,
-      turnRelayConfigured: hasTurnIceServer(getIceServers()),
-      route: link.connectionRoute || 'unknown',
+      addressHidden: !!hideAddress,
+      transfersPaused: !!transfersPaused,
+      sendLimitBytesPerSecond: sendPace.bytesPerSecond || null,
+      receiveLimitBytesPerSecond: receivePace.bytesPerSecond || null,
     },
+    devices: await Promise.all(shown.map((l, i) => linkSnapshot(l, i + 1))),
+  };
+}
+
+async function linkSnapshot(l, device) {
+  const t = l.transport || null;
+  const pc = t && t.pc ? t.pc : null;
+  const ch = t && t.channel ? t.channel : null;
+  const sec = l.getSecurityState();
+
+  const snap = {
+    device,
+    transportOpen: !!l.transportOpen,
+    peerReady: !!l.peerReady,
+    route: l.connectionRoute || 'unknown',
+    security: sec.key,
+    quantumSafe: !!l.pqActive,
+    passphraseVerified: !!l.passphraseVerified,
+    peerCryptoMode: l.peerCryptoMode,
+    peerProtocolVersion: l.peerCapabilities ? l.peerCapabilities.protocolVersion : null,
+    peerMinProtocolVersion: l.peerCapabilities ? l.peerCapabilities.minSupported : null,
+    capabilitiesCompatible: !!l.capabilitiesCompatible,
+    compatibilityReason: l.compatibilityReason,
+    pausedByPeer: !!l.peerPaused,
   };
 
   if (!pc) {
@@ -2909,11 +2943,13 @@ async function updateDiagnosticsNow() {
   if (diagnosticsInFlight) return;
   diagnosticsInFlight = true;
 
-  const t = link.transport;
+  const shown = diagnosedLinks();
+  const transports = shown.map((l) => l.transport);
   try {
-    const snap = await collectDiagnosticsSnapshot(t);
-    // Avoid rendering stats from a stale transport after reconnect.
-    if (t !== link.transport) return;
+    const snap = await collectDiagnosticsSnapshot(shown);
+    // Avoid rendering stats from a stale transport after reconnect, or after they were
+    // switched off while these were read.
+    if (!diagnosticsEnabled || shown.some((l, i) => l.transport !== transports[i])) return;
     const text = JSON.stringify(snap, null, 2);
     setDiagnosticsText(text);
   } catch {
@@ -2985,7 +3021,7 @@ function setStateChip(el, text, ok) {
 
 function setPreflightPill(el, ok) {
   if (!el) return;
-  el.textContent = ok ? 'PASS' : 'FAIL';
+  el.textContent = ok ? 'Yes' : 'No';
   el.classList.remove('preflight-pill-ok', 'preflight-pill-warn');
   el.classList.add(ok ? 'preflight-pill-ok' : 'preflight-pill-warn');
 }
@@ -3015,11 +3051,11 @@ function getPreflightState() {
     summary = 'Blocked: WebRTC unavailable';
     fix = 'WebRTC is required. Use a modern browser with WebRTC enabled.';
   } else if (!folderSaveCapable) {
-    summary = 'Transfer ok (discard only)';
+    summary = 'Ready (files arrive as downloads)';
     if (!secureContext) {
-      fix = 'Folder-save needs HTTPS secure context. Run `npm run dev:secure` or use HTTPS deployment.';
+      fix = 'Saving into a folder needs a secure page (HTTPS). Use Download when finished.';
     } else {
-      fix = 'Folder-save API unavailable in this browser. Use Chrome/Edge or keep using Ready (Discard).';
+      fix = 'This browser cannot save into a folder. Use Download when finished, or Chrome or Edge on a computer.';
     }
   } else if (!hasClipboard) {
     summary = 'Core ok (clipboard limited)';
@@ -3200,7 +3236,7 @@ function renderRoleOnboardingHint(gate) {
   } else if (role === 'peer' && !link.transportOpen) {
     text = 'Peer hint: joined room, waiting for owner offer.';
   } else if (role === 'owner' && link.transportOpen && !link.peerAcceptsFiles()) {
-    text = 'Owner hint: ask peer to click Ready (Discard) or Pick Receive Folder.';
+    text = 'Owner hint: ask the other device to choose how to receive files.';
   } else if (role === 'peer' && link.transportOpen && !link.peerAcceptsFiles()) {
     text = 'Peer hint: set your receive mode, then wait for owner send.';
   } else if ((role === 'owner' || role === 'peer') && link.transportOpen && (!link.peerCapabilities || !link.capabilitiesCompatible)) {
@@ -3235,17 +3271,29 @@ function renderRoleOnboardingHint(gate) {
   }
 }
 
+// "room owner: …" or "this device: …", where a device's id is kept as it is in every language.
+function authorityPart(label, peerId, inRoom) {
+  const part = document.createElement('span');
+  if (!peerId) {
+    part.textContent = `${label}: ${inRoom ? 'pending' : 'none'}`;
+    return part;
+  }
+  const id = document.createElement('span');
+  id.translate = false;
+  id.textContent = shortPeerId(peerId);
+  part.append(`${label}: `, id);
+  return part;
+}
+
 function renderRoomAuthority() {
   const inRoom = !!activeRoomId;
   const owner = isLocalRoomOwner();
   const role = inRoom
     ? (owner ? 'owner' : (localRoomRole === 'owner' || localRoomRole === 'peer' ? localRoomRole : 'pending'))
     : 'none';
-  const ownerText = roomOwnerPeerId ? shortPeerId(roomOwnerPeerId) : (inRoom ? 'pending' : 'none');
-  const localText = localPeerId ? shortPeerId(localPeerId) : (inRoom ? 'pending' : 'none');
-
   if (roomAuthorityEl) {
-    roomAuthorityEl.textContent = `Authority: role=${role} | owner=${ownerText} | peer=${localText}`;
+    roomAuthorityEl.replaceChildren(`role: ${role}`, ' · ', authorityPart('room owner', roomOwnerPeerId, inRoom),
+      ' · ', authorityPart('this device', localPeerId, inRoom));
   }
 
   const canControl = !!(inRoom && owner && ws && ws.readyState === WebSocket.OPEN);
@@ -3823,8 +3871,8 @@ function renderExperience(gate) {
   const guide = getGuide(g, security);
 
   // Guide
-  if (guideTitleEl && guideTitleEl.textContent !== guide.title) guideTitleEl.textContent = guide.title;
-  if (guideDetailEl && guideDetailEl.textContent !== guide.detail) guideDetailEl.textContent = guide.detail;
+  if (guideTitleEl && englishText(guideTitleEl) !== guide.title) guideTitleEl.textContent = guide.title;
+  if (guideDetailEl && englishText(guideDetailEl) !== guide.detail) guideDetailEl.textContent = guide.detail;
   // What a relay is gets a sentence only where one can be used.
   if (footerRelayEl) footerRelayEl.hidden = !hasTurnIceServer(getIceServers());
 
@@ -3964,7 +4012,7 @@ function renderExperience(gate) {
     else if (security.key === 'plain' || security.key === 'off') copy = 'No passphrase is set. Files still travel over WebRTC’s built-in encryption, but a passphrase adds protection that does not depend on the server.';
     else if (security.key === 'verified') copy = 'Both devices proved they hold the same passphrase. Every file is encrypted with it before it leaves this device.';
     else if (security.key === 'sealed') copy = 'No passphrase is set, yet every file is still encrypted on this device before it leaves, with keys the two devices agreed just now. Compare the security code to be sure nobody is in between, or add a passphrase.';
-    if (securityCopyEl.textContent !== copy) securityCopyEl.textContent = copy;
+    if (englishText(securityCopyEl) !== copy) securityCopyEl.textContent = copy;
   }
   // Stage 37: said only once every connected device has agreed the quantum-safe keys.
   if (securityPqEl) {
@@ -3980,7 +4028,7 @@ function renderExperience(gate) {
   if (readyDiscardBtn) readyDiscardBtn.setAttribute('aria-pressed', String(receiveState.ready && receiveState.mode === 'discard'));
   if (readyDownloadCopyEl) {
     const copy = `Works in every browser. Files are held in memory until complete, up to ${formatBytes(downloadBudget.limitBytes)} at a time.`;
-    if (readyDownloadCopyEl.textContent !== copy) readyDownloadCopyEl.textContent = copy;
+    if (englishText(readyDownloadCopyEl) !== copy) readyDownloadCopyEl.textContent = copy;
   }
   if (receiveCopyEl) {
     const pf = getPreflightState();
@@ -3990,7 +4038,7 @@ function renderExperience(gate) {
     const copy = pf.folderSaveCapable
       ? when
       : `${when} This browser cannot write straight into a folder, so files are downloaded when they finish.`;
-    if (receiveCopyEl.textContent !== copy) receiveCopyEl.textContent = copy;
+    if (englishText(receiveCopyEl) !== copy) receiveCopyEl.textContent = copy;
   }
 
   // Send card
@@ -4003,7 +4051,7 @@ function renderExperience(gate) {
     // Stage 34: and to how many, when it is more than one.
     const targets = multiDevice() ? sendTargets().length : 0;
     if (targets > 1) label += ` to ${targets} devices`;
-    if (sendFileBtn.textContent !== label) sendFileBtn.textContent = label;
+    if (englishText(sendFileBtn) !== label) sendFileBtn.textContent = label;
   }
 
   if (E2E_STATE) {
@@ -4027,31 +4075,61 @@ function resetRoomAuthority() {
   renderRoomAuthority();
 }
 
+// What the connection to the server is doing, for Connection details and the statistics.
+function signalingState() {
+  if (ws && ws.readyState === WebSocket.OPEN) return 'connected';
+  // Stage 36: the two devices swapped codes, and no server is asked.
+  if (offline) return 'not used';
+  return activeRoomId ? 'reconnecting' : 'offline';
+}
+
+// The connections Connection details and the live statistics speak for: each device's when
+// there are several (Stage 34), else the one there is.
+function diagnosedLinks() {
+  const seated = multiDevice() ? seatedLinks() : [];
+  return seated.length ? seated : [link];
+}
+
+// What encrypts a connection, as its chip says it. With several devices, the least protected
+// connection speaks for all of them.
+const CRYPTO_CHIPS = {
+  mismatch: [0, 'crypto: mismatch'],
+  'peer-missing': [0, 'crypto: mismatch'],
+  needed: [1, 'crypto: passphrase needed'],
+  code: [2, 'crypto: verifying'],
+  checking: [2, 'crypto: verifying'],
+  off: [3, 'crypto: not connected'],
+  plain: [4, 'crypto: plain'],
+  set: [5, 'crypto: passphrase set'],
+  sealed: [6, 'crypto: quantum-safe, verified'],
+  verified: [6, 'crypto: verified'],
+};
+
+function cryptoChipOf(l) {
+  const sec = l.getSecurityState();
+  const [rank, text] = CRYPTO_CHIPS[sec.key] || CRYPTO_CHIPS.off;
+  // Since Stage 37 the quantum-safe secret joins every key, the passphrase's too.
+  const chip = sec.key === 'verified' && l.pqActive ? 'crypto: passphrase + quantum-safe, verified' : text;
+  return { rank, chip, ok: sec.tone === 'ok' };
+}
+
 function renderStateStrip(gate) {
   const g = gate || getPageSendGate();
-  const signalingOpen = !!(ws && ws.readyState === WebSocket.OPEN);
-  const inRoom = !!activeRoomId;
+  const signaling = signalingState();
+  setStateChip(stateSignalingEl, `signaling: ${signaling}`, signaling === 'connected' || (signaling === 'not used' && anyLinkOpen()));
 
-  if (signalingOpen) {
-    setStateChip(stateSignalingEl, 'signaling: connected', true);
-  } else if (inRoom) {
-    setStateChip(stateSignalingEl, 'signaling: reconnecting', false);
+  const shown = diagnosedLinks();
+  const open = shown.filter((l) => l.transportOpen).length;
+  const ready = shown.filter((l) => l.peerReady).length;
+  if (shown.length > 1) {
+    setStateChip(stateP2PEl, `p2p: ${open} of ${shown.length} connected`, open === shown.length);
+    setStateChip(stateReadyEl, `peer: ${ready} of ${shown.length} ready`, ready === shown.length);
   } else {
-    setStateChip(stateSignalingEl, 'signaling: offline', false);
+    setStateChip(stateP2PEl, open ? 'p2p: connected' : 'p2p: down', open > 0);
+    setStateChip(stateReadyEl, ready ? 'peer: ready' : 'peer: not ready', ready > 0);
   }
-
-  setStateChip(stateP2PEl, link.transportOpen ? 'p2p: connected' : 'p2p: down', !!link.transportOpen);
-  setStateChip(stateReadyEl, link.peerReady ? 'peer: ready' : 'peer: not ready', !!link.peerReady);
-
-  const localMode = g && g.localMode ? g.localMode : getLocalCryptoMode();
-  const modeMatch = localMode === link.peerCryptoMode;
-  if (!modeMatch) {
-    setStateChip(stateCryptoEl, 'crypto: mismatch', false);
-  } else if (localMode === 'passphrase') {
-    setStateChip(stateCryptoEl, link.passphraseVerified ? 'crypto: verified' : 'crypto: verifying', !!link.passphraseVerified);
-  } else {
-    setStateChip(stateCryptoEl, 'crypto: plain', true);
-  }
+  const crypto = shown.map(cryptoChipOf).reduce((least, next) => (next.rank < least.rank ? next : least));
+  setStateChip(stateCryptoEl, crypto.chip, crypto.ok);
 
   renderProductMode(g);
   renderRoomAuthority();
@@ -4085,41 +4163,84 @@ function updateSendButton() {
   for (const l of links) l.maybeResumeInterrupted();
 }
 
-function setPeerState(text) {
-  peerStateEl.textContent = text || '';
+// Connection details: a line for each device, its parts joined by " · " so that each reads in
+// another language too. With several devices a line starts with the device's name, kept as
+// it is, or with its number while its name is not known yet.
+function setDeviceLines(el, lines) {
+  if (!el) return;
+  el.replaceChildren(...lines.map(({ name, number, text }) => {
+    const line = document.createElement('span');
+    line.className = 'device-line';
+    if (name || number) {
+      const label = document.createElement('span');
+      label.translate = !name;
+      label.textContent = name || `Device ${number}`;
+      line.append(label, ': ');
+    }
+    line.append(text);
+    return line;
+  }));
 }
 
-function setCryptoState(text) {
-  if (!cryptoStateEl) return;
-  cryptoStateEl.textContent = text || '';
+function peerLine(l) {
+  if (!l.transportOpen) return l.linkRecoveryActive ? 'Reconnecting…' : 'Not connected';
+  const parts = [l.peerReady ? 'Peer ready' : 'Peer not ready'];
+  if (!l.peerCapabilities) {
+    parts.push(l.compatibilityReason && l.compatibilityReason !== 'Protocol negotiation pending' ? 'protocol: failed' : 'protocol: pending');
+  } else {
+    parts.push(l.capabilitiesCompatible ? `protocol: v${l.peerCapabilities.protocolVersion}, compatible` : 'protocol: mismatch');
+  }
+  if (l.connectionRoute === 'direct') parts.push('route: direct');
+  else if (l.connectionRoute === 'relay') parts.push('route: relay');
+  if (l.peerPaused) parts.push('paused on its side');
+  if (l.peerMeaning) parts.push(`intent: ${l.peerMeaning}`);
+  return parts.join(' · ');
+}
+
+const CRYPTO_STATES = {
+  // Until the join code or the invite link a device came by is checked (Stage 33, Stage 38).
+  code: 'checking the join code…',
+  link: 'checking the invite link…',
+  verified: 'verified on both devices',
+  sealed: 'verified on both devices',
+  checking: 'verifying…',
+  mismatch: 'not matching yet',
+  'peer-missing': 'the other device has no passphrase',
+  needed: 'type the passphrase the other device uses',
+  plain: "only the browser's own encryption",
+};
+
+function cryptoLine(l) {
+  const here = !!getLocalPassphrase();
+  if (!l.transportOpen) return here ? 'Passphrase on this device' : 'No passphrase on this device';
+  // What the other device uses is known once it has said so.
+  const known = l.peerReady || !!l.peerCapabilities;
+  const there = l.peerCryptoMode === 'passphrase';
+  let passphrase = here ? 'Passphrase on this device' : 'No passphrase on this device';
+  if (known) {
+    if (here && there) passphrase = 'Passphrase on both devices';
+    else if (here || there) passphrase = here ? 'Passphrase on this device only' : 'Passphrase on the other device only';
+    else passphrase = 'No passphrase';
+  }
+  const parts = [passphrase];
+  if (l.pqActive) parts.push('quantum-safe keys (ML-KEM-768 with X25519)');
+  else if (l.peerCapabilities) parts.push('no quantum-safe keys');
+  const sec = l.getSecurityState();
+  const state = CRYPTO_STATES[sec.key === 'code' ? sec.held : sec.key];
+  if (state) parts.push(state);
+  return parts.join(' · ');
 }
 
 function renderPeerState() {
-  const parts = [];
-  parts.push(link.peerReady ? 'Peer ready' : 'Peer not ready');
-  if (!link.peerCapabilities) {
-    parts.push(link.compatibilityReason && link.compatibilityReason !== 'Protocol negotiation pending' ? 'proto=error' : 'proto=pending');
-  } else if (link.capabilitiesCompatible) {
-    parts.push(`proto=v${link.peerCapabilities.protocolVersion} ok`);
-  } else {
-    parts.push('proto=mismatch');
-  }
-  parts.push(`crypto=${link.peerCryptoMode}`);
-  if (link.peerMeaning) parts.push(`intent: ${link.peerMeaning}`);
-  setPeerState(parts.join(' | '));
-
-  const localMode = getLocalCryptoMode();
-  const match = localMode === link.peerCryptoMode ? 'match' : 'mismatch';
-  let extra = '';
-  if (match === 'mismatch') {
-    if (localMode === 'passphrase' && link.peerCryptoMode === 'none') extra = ' (peer must set passphrase)';
-    if (localMode === 'none' && link.peerCryptoMode === 'passphrase') extra = ' (set passphrase to match peer)';
-  } else if (localMode === 'none') {
-    extra = ' (plain mode)';
-  } else if (localMode === 'passphrase') {
-    extra = link.passphraseVerified ? ' (encrypted, verified)' : ' (encrypted, verifying...)';
-  }
-  setCryptoState(`Crypto: local=${localMode} / peer=${link.peerCryptoMode} (${match})${extra}`);
+  const shown = diagnosedLinks();
+  const several = shown.length > 1;
+  const lines = (describe) => shown.map((l, i) => ({
+    name: several && l.deviceName ? deviceLabel(l) : '',
+    number: several && !l.deviceName ? i + 1 : 0,
+    text: describe(l),
+  }));
+  setDeviceLines(peerStateEl, lines(peerLine));
+  setDeviceLines(cryptoStateEl, lines(cryptoLine));
   renderStateStrip();
 }
 
@@ -4316,6 +4437,7 @@ function addTransferRow({ direction, title, hidden = false, device = null }) {
 
   const name = document.createElement('span');
   name.className = 'transfer-title';
+  name.translate = false;
   name.textContent = title;
 
   const actions = document.createElement('div');
@@ -4447,6 +4569,7 @@ function addTransferRow({ direction, title, hidden = false, device = null }) {
       const label = document.createElement('span');
       label.textContent = 'Fingerprint';
       const code = document.createElement('code');
+      code.translate = false;
       const note = document.createElement('span');
       const copy = document.createElement('button');
       copy.type = 'button';
@@ -4535,6 +4658,7 @@ function addTransferRow({ direction, title, hidden = false, device = null }) {
       if (!body) {
         body = document.createElement('p');
         body.className = 'transfer-message';
+        body.translate = false;
         head.after(body);
       }
       body.textContent = text;
@@ -5907,7 +6031,7 @@ function createPeerLink() {
     connectionRoute = route;
     if (E2E_STATE) E2E_STATE.route = route;
     if (route) addActivity('conn', route === 'relay' ? 'Route: through a relay' : 'Route: direct');
-    renderExperience();
+    renderPeerState();
   }
 
   // A new connection has new certificates, and a new code.
@@ -5969,7 +6093,7 @@ function createPeerLink() {
     // Stage 38 the invite link it came by.
     const held = transportOpen ? heldSecret() : null;
     if (held) {
-      return { key: 'code', label: held.kind === 'code' ? 'Checking the join code…' : 'Checking the invite link…', tone: 'wait' };
+      return { key: 'code', held: held.kind, label: held.kind === 'code' ? 'Checking the join code…' : 'Checking the invite link…', tone: 'wait' };
     }
 
     const localMode = getLocalCryptoMode();
@@ -7165,6 +7289,7 @@ function createPeerLink() {
     peerPaused = paused;
     addActivity('transfer', `${deviceLabel(api)} ${paused ? 'paused' : 'continued'} its transfers`);
     refreshHolds();
+    renderPeerState();
     scheduleOverallRender({ now: true });
   }
 
@@ -10343,6 +10468,7 @@ function deviceRow(l) {
   text.className = 'device-text';
   const name = document.createElement('span');
   name.className = 'device-name';
+  name.translate = false;
   const meta = document.createElement('span');
   meta.className = 'device-meta';
   const state = document.createElement('span');
@@ -10351,7 +10477,9 @@ function deviceRow(l) {
   // sits between the two.
   const code = document.createElement('span');
   code.className = 'device-code';
-  code.append('Security code ', document.createElement('b'));
+  const digits = document.createElement('b');
+  digits.translate = false;
+  code.append('Security code ', digits);
   meta.append(state, code);
   text.append(name, meta);
   pick.append(box, text);
@@ -10970,7 +11098,7 @@ async function attemptSignalingReconnect() {
           // reached peer capacity. For initiators, attempt recreate once as a repair path.
           if (joinUnavailable && initiator && !triedCreate) {
             triedCreate = true;
-            addActivity('conn', 'Reconnect join unavailable; attempting room recreate');
+            addActivity('conn', 'Could not rejoin the room; making it again');
             try {
               socket.send(JSON.stringify({ type: 'create-room', roomId, roomJoinKey, ...(hostKey ? { hostKey } : null) }));
               return;
@@ -11312,6 +11440,7 @@ async function sendSelectedFile() {
 
   const all = entriesToSend(pendingOutboundEntries.slice());
   const weight = Number(sendWeightInput?.value || 1) || 1;
+  if (E2E_STATE) E2E_STATE.lastSendWeight = weight;
   setPendingOutboundEntries([], 'none');
   clearOutboundPickerValues();
   updateSendButton();
@@ -11654,6 +11783,7 @@ function buildOfferNames(files, from, to) {
     const item = document.createElement('li');
     const name = document.createElement('span');
     name.className = 'offer-name';
+    name.translate = false;
     name.textContent = files[i].label;
     const size = document.createElement('span');
     size.className = 'offer-size';
@@ -12261,8 +12391,6 @@ function cleanup() {
   if (transfersEl) transfersEl.textContent = '';
   updateSendButton();
   syncReceiveDestinationUI();
-  setPeerState('');
-  setCryptoState('');
   if (passphraseInput) {
     passphraseInput.value = '';
     passphraseInput.type = 'password';
@@ -12279,8 +12407,10 @@ function cleanup() {
   if (includePassphraseLinkInput) includePassphraseLinkInput.checked = false;
   if (includeIceLinkInput) includeIceLinkInput.checked = false;
   iceServersOverride = null;
+  iceServersInvalid = false;
   if (iceServersJsonInput) iceServersJsonInput.value = '';
-  setIceState('');
+  renderIceState();
+  renderPeerState();
   setStatus('');
   if (E2E_STATE) E2E_STATE.lastInboundOutcome = '';
   if (E2E_STATE) E2E_STATE.invitePackageParseState = '';
@@ -12367,7 +12497,8 @@ if (copyActivityBtn) {
 
     try {
       const ok = await copyText(text);
-      setStatus(ok ? `Copied ${visible.length} activity line(s)` : 'Copy failed');
+      const n = visible.length;
+      setStatus(ok ? (n === 1 ? 'Copied 1 activity line' : `Copied ${n} activity lines`) : 'Copy failed');
     } catch {
       setStatus('Copy failed');
     }
@@ -12390,7 +12521,8 @@ if (downloadActivityTxtBtn) {
 
     const filename = `${buildActivityFileBaseName()}.txt`;
     const ok = downloadTextFile(filename, `${text}\n`, 'text/plain;charset=utf-8');
-    setStatus(ok ? `Downloaded ${visible.length} activity line(s) as TXT` : 'Download failed');
+    const n = visible.length;
+    setStatus(ok ? (n === 1 ? 'Downloaded 1 activity line as TXT' : `Downloaded ${n} activity lines as TXT`) : 'Download failed');
   };
 }
 
@@ -12410,7 +12542,8 @@ if (downloadActivityJsonBtn) {
 
     const filename = `${buildActivityFileBaseName()}.json`;
     const ok = downloadTextFile(filename, `${text}\n`, 'application/json;charset=utf-8');
-    setStatus(ok ? `Downloaded ${visible.length} activity line(s) as JSON` : 'Download failed');
+    const n = visible.length;
+    setStatus(ok ? (n === 1 ? 'Downloaded 1 activity line as JSON' : `Downloaded ${n} activity lines as JSON`) : 'Download failed');
   };
 }
 
@@ -12550,9 +12683,9 @@ async function handleSendDrop(event) {
   setPendingOutboundEntries(entries, source);
   updateSendButton();
 
-  const batchLabel = source === 'folder' ? 'folder payload(s)' : 'file payload(s)';
-  addActivity('transfer', `Payloads staged via drop: ${entries.length} ${batchLabel}`);
-  setStatus(`Staged ${entries.length} ${batchLabel} via drop`);
+  const added = `${source === 'folder' ? 'Added a folder by dropping' : 'Added by dropping'}: ${countOf(entries.length, 'file')}`;
+  addActivity('transfer', added);
+  setStatus(added);
 }
 
 // Stage 32: a message travels like a small file marked as text and is shown on the other
@@ -12740,6 +12873,7 @@ function renderNearby(state) {
     button.dataset.id = peer.id;
     button.disabled = busy;
     const name = document.createElement('span');
+    name.translate = false;
     name.textContent = peer.name;
     const kind = document.createElement('span');
     kind.className = 'nearby-device-kind';
@@ -12970,8 +13104,8 @@ async function createRoom({ generatePassphrase = true, joinCode = true, linkKey 
     joinRoomBtn.disabled = true;
     disconnectBtn.disabled = false;
     setStatus(autoGenerated
-      ? 'Waiting for peer (passphrase + room key generated; share link)'
-      : 'Waiting for peer (signaling room created)');
+      ? 'Room made. Share the invite, then wait for the other device to connect.'
+      : 'Room made. Waiting for the other device to connect.');
     if (E2E_STATE) E2E_STATE.signaling = 'room-created';
     // There is now an invite to show: fetch what draws its QR code, so that pressing
     // "Show QR code" does not have to wait for it.
@@ -13124,6 +13258,24 @@ disconnectBtn.onclick = async () => {
   cleanup();
 };
 sendFileBtn.onclick = sendSelectedFile;
+
+/* ---------- Language (Stage 42, client/i18n.js) ----------
+ *
+ * The button names the other language in itself. The choice lasts as long as the page, and
+ * the room, the files and everything else on it carry on as they were.
+ */
+const languageSwitchBtn = document.getElementById('language-switch');
+const otherLanguage = () => (language() === 'hi' ? 'en' : 'hi');
+
+function showLanguageSwitch() {
+  if (!languageSwitchBtn) return;
+  languageSwitchBtn.lang = otherLanguage();
+  languageSwitchBtn.textContent = LANGUAGES[otherLanguage()];
+}
+
+if (languageSwitchBtn) languageSwitchBtn.onclick = () => setLanguage(otherLanguage());
+window.addEventListener('ephera:language', showLanguageSwitch);
+showLanguageSwitch();
 
 /* ---------- Quick exit (Stage 40) ----------
  *
@@ -13351,14 +13503,14 @@ if (launchpadJoinBtn) {
 
     const roomId = roomIdInput ? roomIdInput.value.trim() : '';
     if (!roomId) {
-      setStatus('Enter Room ID from invite package');
+      setStatus('Enter the room ID first');
       try { if (roomIdInput) roomIdInput.focus(); } catch {}
       return;
     }
 
     const roomKey = sanitizeRoomJoinKey(roomJoinKeyInput ? roomJoinKeyInput.value : '');
     if (!roomKey) {
-      setStatus('Enter Room Auth Key from invite package');
+      setStatus('Enter the join key first');
       try { if (roomJoinKeyInput) roomJoinKeyInput.focus(); } catch {}
       return;
     }
@@ -13511,7 +13663,7 @@ if (shareJoinLinkBtn) {
     }
 
     try {
-      await navigator.share({ title: 'Ephera', text: 'Ephera join link', url: link });
+      await navigator.share({ title: 'Ephera', text: translate('Ephera join link'), url: link });
       setStatus('Shared');
     } catch (err) {
       if (err && err.name === 'AbortError') {
@@ -13565,7 +13717,7 @@ if (sharePassphraseBtn) {
     }
 
     try {
-      await navigator.share({ title: 'Ephera passphrase', text: p });
+      await navigator.share({ title: translate('Ephera passphrase'), text: p });
       setStatus('Shared');
     } catch (err) {
       if (err && err.name === 'AbortError') {
@@ -13638,6 +13790,7 @@ if (hideAddressInput) {
   hideAddressInput.onchange = () => {
     hideAddress = !!hideAddressInput.checked;
     addActivity('conn', hideAddress ? 'Address hidden from the other device: relay only' : 'Address no longer hidden');
+    renderIceState();
     if (E2E_STATE) E2E_STATE.hideAddress = hideAddress;
   };
 }
@@ -13645,12 +13798,7 @@ if (hideAddressInput) {
 if (iceRelayOnlyInput) {
   iceRelayOnlyInput.onchange = () => {
     iceRelayOnly = !!iceRelayOnlyInput.checked;
-    const servers = getIceServers();
-    if (iceRelayOnly && !hasTurnIceServer(servers)) {
-      setIceState('Relay-only policy requires a configured TURN server');
-    } else {
-      setIceState(`${formatIceState(servers)}${iceRelayOnly ? '; relay-only policy' : ''}`);
-    }
+    renderIceState();
     updateJoinLink();
     if (ws || link.transport) setStatus('ICE policy updated (reconnect to apply)');
   };
@@ -13684,33 +13832,15 @@ function onIceServersChanged() {
   if (!iceServersJsonInput) return;
 
   const raw = iceServersJsonInput.value.trim();
-  if (!raw) {
-    iceServersOverride = null;
-    const servers = ICE_SERVERS || runtimeIceServers || DEFAULT_ICE_SERVERS;
-    if (iceRelayOnly && !hasTurnIceServer(servers)) {
-      setIceState('Relay-only policy requires a configured TURN server');
-    } else {
-      setIceState(`${formatIceState(servers, ICE_SERVERS || runtimeIceServers ? 'default' : 'built-in default')}${iceRelayOnly ? '; relay-only policy' : ''}`);
-    }
-    updateJoinLink();
-    return;
+  iceServersOverride = null;
+  iceServersInvalid = false;
+  if (raw) {
+    try {
+      iceServersOverride = sanitizeIceServers(JSON.parse(raw));
+    } catch {}
+    iceServersInvalid = !iceServersOverride;
   }
-
-  try {
-    const parsed = JSON.parse(raw);
-    const sanitized = sanitizeIceServers(parsed);
-    if (!sanitized) throw new Error('invalid');
-    iceServersOverride = sanitized;
-    if (iceRelayOnly && !hasTurnIceServer(sanitized)) {
-      setIceState('Relay-only policy requires a configured TURN server');
-    } else {
-      setIceState(`${formatIceState(sanitized, 'custom')}${iceRelayOnly ? '; relay-only policy' : ''}`);
-    }
-  } catch {
-    iceServersOverride = null;
-    setIceState('Invalid ICE servers JSON');
-  }
-
+  renderIceState();
   updateJoinLink();
 }
 
@@ -13739,7 +13869,7 @@ async function chooseReceiveFolder() {
   renderPreflight();
   const pf = getPreflightState();
   if (!pf.folderSaveCapable) {
-    setStatus(pf.fix || 'Folder-save unavailable in this environment. Use Ready (Discard).');
+    setStatus(pf.fix || 'This browser cannot save into a folder. Use Download when finished.');
     return false;
   }
 
@@ -13881,6 +14011,7 @@ joinCodesSupported().then((ok) => {
 renderTransferLedger();
 
 // Initialize send gating + status strip before any user interaction.
+renderIceState();
 updateSendButton();
 addActivity('conn', 'App ready');
 

@@ -2,6 +2,76 @@
 
 ## 2026-12-19
 
+### Hindi, and Advanced brought up to date (Stage 42)
+
+- **The whole page in Hindi.** The app, the landing page and the guide: every button, status,
+  warning and hint, the tab's title, notifications, and what a screen reader hears. A browser
+  set to Hindi gets it by itself; `?lang=hi` or `?lang=en` in the address asks for one or the
+  other. A switch in the top bar, हिन्दी or English, changes it at any moment without
+  reloading, and leaves the connection and the transfers as they were. Nothing remembers the
+  choice: the next visit goes by the browser again.
+- **What people named and typed is never translated.** File names, device names, messages,
+  the security code and its four words stay as they were, so a file called "Send" arrives as
+  "Send", and both screens read out the same four words whatever their language.
+- The Hindi is fetched only by those who read it, from the site itself, and drawn with the
+  device's own fonts. An English visit fetches only the small part that does the
+  translating, about 4 KB.
+- Plain, everyday Hindi, with the words people already use for these things (फ़ाइल, डिवाइस,
+  लिंक, कोड). Where the guide names a browser's own menu item, it gives the English name the
+  menu may show and the Hindi one beside it.
+- What is copied for another program stays in English: the invite text, the activity export
+  and the diagnostics.
+- **The top bar, from the smallest phone to a small tablet.** With the switch in it, every
+  button stays on one row beside the logo, and up to 860 px the connection's state has a row
+  of its own, so that it is never cut off, as it could be on a small tablet before. Below
+  700 px the logo stands for the name and two buttons say it shorter, About and Leave, which
+  leaves room for Install app where the browser offers it.
+- **Advanced settings and diagnostics, up to date.** Connection details had fallen behind the
+  app. With several devices it spoke for one of them; it called a connection without a
+  passphrase "plain", though since Stage 37 such a connection is encrypted with quantum-safe
+  keys; and it said "mismatch" before anything had connected. Now each device has a line of
+  its own, with its name when there are several: ready or not, the protocol, direct or through
+  a relay, paused on its side; and what encrypts it: the passphrase on each side, the
+  quantum-safe keys (ML-KEM-768 with X25519), and whether both devices have checked them. The
+  chips count the devices ("p2p: 2 of 3 connected"), and the encryption chip speaks for the
+  least protected one. With nothing connected, the lines say so.
+- **The live statistics cover every connected device**, numbered as in the list of devices,
+  with what encrypts each one and whether it paused its transfers, and this page's own state:
+  the server connection (or none, without internet), a pause, speed limits, a hidden address,
+  relay only. Still no name, address or port. Switched off while being read, they could come
+  back a moment later; not any more.
+- **The network line** says how many servers there are, where they come from (your own list,
+  the invite link, the server or the built-in one), whether a TURN relay is among them, and
+  relay only or a hidden address. It was written four ways in four places, lost where the
+  servers came from when relay only was ticked, and went blank after leaving a room.
+- The browser check said "Transfer ok (discard only)" in every browser that cannot save into a
+  folder, every phone among them. Those browsers save what arrives as downloads, and it now
+  says so.
+- The tick box that puts the network setup in the invite link warned that it could then
+  appear in web server logs. It goes after the # in the address, a part browsers never send;
+  the warning now says what is true, that anyone with the link can read it, a relay password
+  too. The guide says the same.
+- The copied invite says "Passphrase: none" where it said "(not set - plain mode)"; older pages
+  read "none" as no passphrase too. "Check and join" asks for the room ID and the join key by
+  the names their fields have, not for a "Room Auth Key". Copy and Save say "1 activity line"
+  or "3 activity lines", not "line(s)". Connection details, the network line and the browser
+  check read in Hindi too.
+- Some messages still named buttons that are long gone ("Ready (Discard)", "Pick Receive
+  Folder") or a developer's command; they now say what to do on the page as it is. Others read
+  like a log ("Payloads staged via drop", "PASS"); they are plain words now, and "Latest:"
+  before the newest step is part of the page instead of the style sheet. A very long file
+  name in the activity list is shortened in its middle, so the line still says how it ended.
+- A connection whose setup the browser refuses is now tried again up to twice, waiting a
+  little longer each time; before, it was tried again once. A busy machine once made
+  Chromium refuse twice in a row.
+- WebKit on Linux (GNOME Web and other browsers built on it) fails to make an X25519 key
+  about once in 230 tries, for no reason a page can see. In the quantum-safe exchange that
+  left two such devices stuck after "Not matching yet", though their passphrases matched; for
+  a join code the check failed; and a page could take the browser for one without join codes
+  until it was reloaded. Every X25519 key is now made through one function that tries again
+  on that failure, up to four times. Measured in WebKit: 3,000 keys and 300 exchanges, none
+  failed, where 8 tries were refused.
+
 ### Pause, a speed limit, and a batch as one zip (Stage 41)
 
 - **Pause.** Beside the line at the top while files move. It holds everything this device

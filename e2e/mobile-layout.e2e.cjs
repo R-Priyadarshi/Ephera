@@ -565,6 +565,35 @@ async function assertPreloader(page, width, releaseLanding) {
   }, `preloader ${width}px: page was not fully released`);
 }
 
+// The dashboard's bar: up to 860px the brand and every button share the first row and the
+// connection pill has the second to itself; wider, it is all one row. Nothing in the pill is
+// cut off.
+async function readTopBar(page) {
+  return page.evaluate(() => {
+    const bar = document.querySelector('.topbar');
+    const boxes = [...bar.children]
+      .filter((el) => el.getClientRects().length)
+      .map((el) => el.getBoundingClientRect())
+      .sort((a, b) => a.top - b.top);
+    let rows = 0;
+    let bottom = -Infinity;
+    for (const box of boxes) {
+      if (box.top >= bottom - 1) rows += 1;
+      bottom = Math.max(bottom, box.bottom);
+    }
+    const cut = [...bar.querySelectorAll('.conn-label, .conn-meta')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1)
+      .map((el) => el.textContent);
+    return { rows, cut };
+  });
+}
+
+async function assertTopBar(page, width, label) {
+  const { rows, cut } = await readTopBar(page);
+  assert.strictEqual(rows, width <= 860 ? 2 : 1, `${label}: the bar has ${rows} rows`);
+  assert.deepStrictEqual(cut, [], `${label}: cut off in the bar`);
+}
+
 async function runViewport(browser, baseUrl, width) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, acceptDownloads: true });
   await context.addInitScript(watchVisit);
@@ -625,6 +654,7 @@ async function runViewport(browser, baseUrl, width) {
     ], `dashboard start ${width}px`);
     await assertHidden(page, ['#invite-card', '#security-card', '#transfer-controls', '#disconnect'], `dashboard start ${width}px`);
     assertLayout(await readLayout(page, 'dashboard'), `dashboard start ${width}px`);
+    await assertTopBar(page, width, `dashboard start ${width}px`);
     // With the server there, connecting without internet (Stage 36) comes after both choices,
     // and the page as a whole stays short. (Where Create a room ends depends on the font: at
     // 320px, DejaVu Sans puts it below a 900px screen, as it did before Stage 36.)
@@ -652,6 +682,7 @@ async function runViewport(browser, baseUrl, width) {
     await assertVisible(page, ['#invite-card', '#copy-join-link', '#security-card', '#passphrase', '#disconnect', '#clear-invite-qr'], `dashboard invite ${width}px`);
     await assertHidden(page, ['#room-controls', '#transfer-controls', '#show-invite-qr'], `dashboard invite ${width}px`);
     assertLayout(await readLayout(page, 'dashboard'), `dashboard invite ${width}px`);
+    await assertTopBar(page, width, `dashboard invite ${width}px`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-invite-${width}.png`), fullPage: true });
 
     // 3. A second device at the same width joins from the link and is asked for the passphrase.
@@ -1594,7 +1625,7 @@ async function runInstallableApp(browser, baseUrl) {
   }
 
   // The dashboard's button: not on phones, and never while a room is open.
-  for (const [width, shown] of [[390, false], [768, true], [1280, true]]) {
+  for (const [width, shown] of [[390, false], [640, true], [768, true], [1280, true]]) {
     // eslint-disable-next-line no-await-in-loop
     const context = await browser.newContext({ viewport: { width, height: 800 } });
     // eslint-disable-next-line no-await-in-loop
@@ -1641,6 +1672,112 @@ async function runInstallableApp(browser, baseUrl) {
   console.log('PASS installable as an app');
 }
 
+// Stage 42: the landing page and the dashboard in Hindi. A browser set to Hindi gets it by
+// itself, ?lang=en keeps English, and the switch in the bar changes it either way. Hindi
+// lines run longer than English ones, so every layout check is made again.
+const HINDI_VIEWPORTS = [320, 390, 1280];
+const DEVANAGARI = /[\u0900-\u097F]/;
+
+async function runHindi(browser, baseUrl, width) {
+  const hi = (await import(require('url').pathToFileURL(path.join(ROOT, 'client', 'lang', 'hi.js')).href)).default;
+  const label = `hindi ${width}px`;
+  const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'hi-IN' });
+  await context.addInitScript(watchVisit);
+  const page = await context.newPage();
+  const consoleErrors = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(error.message));
+  const requests = watchRequests(page, baseUrl);
+  const language = () => page.evaluate(() => ({
+    lang: document.documentElement.lang,
+    translating: document.documentElement.classList.contains('translating'),
+    hero: document.querySelector('#hero h1').textContent,
+  }));
+  // Visible lines of plain English outside what is the same in every language.
+  const englishLeft = (selector) => page.evaluate((within) => {
+    const left = [];
+    const walker = document.createTreeWalker(document.querySelector(within), NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const el = node.parentElement;
+      if (el.closest('[translate="no"], script, style, textarea, svg') || !el.checkVisibility()) continue;
+      if (/\b(?:the|to|and|of|is|are|your|this|with|from|for)\b/.test(node.data) && !/[\u0900-\u097F]/.test(node.data)) left.push(node.data.trim());
+    }
+    return left;
+  }, selector);
+  // After a change, the page translates what was added before the next frame is drawn.
+  const settled = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+  const checkLayout = async (what, mode) => {
+    const report = await readLayout(page, mode);
+    if (width < 900) {
+      assertLayout(report, `${label}, ${what}`);
+    } else {
+      assert.strictEqual(report.documentWidth, report.viewportWidth, `${label}, ${what}: document is ${report.documentWidth}px wide`);
+      assert.deepStrictEqual(report.outOfBounds, [], `${label}, ${what}: elements outside viewport`);
+      assert.deepStrictEqual(report.overlapPairs, [], `${label}, ${what}: sibling collisions`);
+    }
+    if (mode === 'landing') assert.deepStrictEqual(await readLandingText(page), [], `${label}, ${what}: text outside its card or squeezed`);
+  };
+
+  try {
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await waitForLanding(page);
+    await page.waitForFunction(() => !document.documentElement.classList.contains('translating'));
+    await page.evaluate(() => document.fonts.ready);
+    let now = await language();
+    assert(now.lang === 'hi' && DEVANAGARI.test(now.hero), `${label}: the page is not in Hindi: ${JSON.stringify(now)}`);
+    await checkLayout('landing', 'landing');
+    await page.evaluate(() => document.querySelectorAll('#landing-react-root details').forEach((details) => { details.open = true; }));
+    await settled();
+    await checkLayout('landing, everything open', 'landing');
+    assert.deepStrictEqual(await englishLeft('#landing-react-root'), [], `${label}: English left on the landing page`);
+    if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `hindi-landing-${width}.png`), fullPage: true });
+
+    // The switch in the bar: to English and back, with nothing reloaded.
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    const toggle = page.locator('.landing-nav-shell button[translate="no"]');
+    assert.strictEqual((await toggle.innerText()).trim(), 'English', `${label}: the switch`);
+    await toggle.click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    now = await language();
+    assert(!DEVANAGARI.test(now.hero) && (await toggle.innerText()).trim() === 'हिन्दी', `${label}: not back in English: ${JSON.stringify(now)}`);
+    await toggle.click();
+    await page.waitForFunction(() => document.documentElement.lang === 'hi');
+    await settled();
+    assert(DEVANAGARI.test((await language()).hero), `${label}: not in Hindi again`);
+
+    await page.locator('#hero').getByRole('button', { name: hi['Start a transfer'] }).click();
+    await page.locator('.app-shell-dashboard').waitFor({ state: 'visible' });
+    await settled();
+    await checkLayout('dashboard start', 'dashboard');
+    await assertTopBar(page, width, `${label}, dashboard start`);
+    assert.deepStrictEqual(await englishLeft('main.app'), [], `${label}: English left on the dashboard`);
+    await page.locator('#launchpad-host').click();
+    await page.locator('#invite-card').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.querySelector('#join-link').value.length > 20);
+    await settled();
+    await checkLayout('dashboard invite', 'dashboard');
+    await assertTopBar(page, width, `${label}, dashboard invite`);
+    assert.deepStrictEqual(await englishLeft('main.app'), [], `${label}: English left on the invite`);
+    if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `hindi-dashboard-${width}.png`), fullPage: true });
+
+    // ?lang=en wins over the browser's language.
+    const english = await context.newPage();
+    await english.goto(`${baseUrl}?lang=en`, { waitUntil: 'domcontentloaded' });
+    await waitForLanding(english);
+    const plain = await english.evaluate(() => ({ lang: document.documentElement.lang, hero: document.querySelector('#hero h1').textContent }));
+    assert(plain.lang === 'en' && !DEVANAGARI.test(plain.hero), `${label}: ?lang=en is not English: ${JSON.stringify(plain)}`);
+
+    assert.deepStrictEqual(await readFontProblems(page), [], `${label}: fonts`);
+    assert.deepStrictEqual(requests.outside(), [], `${label}: requests that left the site`);
+    assert.deepStrictEqual(consoleErrors, [], `${label}: console errors`);
+    console.log(`PASS ${label}: landing and dashboard in Hindi, the switch, ?lang=en`);
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   const port = await getFreePort();
   const app = spawn(process.execPath, [path.join(ROOT, 'server', 'serve.js')], {
@@ -1666,6 +1803,10 @@ async function run() {
     }
 
     const base = `http://127.0.0.1:${port}/`;
+    for (const width of HINDI_VIEWPORTS) {
+      // eslint-disable-next-line no-await-in-loop
+      await runHindi(browser, base, width);
+    }
     await runIntroAtSize(browser, base, { width: 1440, height: 900 });
     await runIntroAtSize(browser, base, { width: 320, height: 568 });
     await runReducedMotion(browser, base);

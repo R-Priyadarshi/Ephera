@@ -10,7 +10,7 @@
  */
 
 import { lvCat } from './cpace.js';
-import { compareBytes, concatBytes } from './crypto.js';
+import { compareBytes, concatBytes, newX25519Key } from './crypto.js';
 
 const SECRET_DIGITS = 5;
 // The digits after the room number: the secret and the check digit.
@@ -101,7 +101,7 @@ let support = null;
 function joinCodesSupported() {
   if (!support) {
     support = Promise.resolve()
-      .then(() => crypto.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']))
+      .then(newX25519Key)
       .then(() => true, () => false);
   }
   return support;
