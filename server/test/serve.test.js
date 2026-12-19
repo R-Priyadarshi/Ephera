@@ -88,6 +88,7 @@ async function startAppServer(extraEnv = null) {
       TURN_AUTH_SECRET: '',
       TURN_TTL_SECONDS: '',
       ENFORCE_SAME_ORIGIN: '',
+      RELAY: '',
       ...(extraEnv && typeof extraEnv === 'object' ? extraEnv : {}),
     },
   });
@@ -577,6 +578,34 @@ async function testDisableSameOriginPolicyOverride() {
   }
 }
 
+// Stage 43: /relay is served next to /signal, and RELAY=off takes it away along with the
+// relay flag in /runtime-config.
+async function relayAnswer(port) {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/relay?s=${'A'.repeat(22)}&t=${'B'.repeat(32)}`);
+    ws.once('unexpected-response', (_req, res) => { resolve(res.statusCode); ws.terminate(); });
+    ws.once('open', () => { resolve(101); ws.terminate(); });
+    ws.once('error', () => resolve(0));
+  });
+}
+
+async function testRelaySwitch() {
+  const on = await startAppServer();
+  try {
+    assert.strictEqual(JSON.parse((await httpGet(on.port, '/runtime-config')).body).relay, true);
+    assert.strictEqual(await relayAnswer(on.port), 403, 'an unknown ticket is refused');
+  } finally {
+    await on.stop();
+  }
+  const off = await startAppServer({ RELAY: 'off' });
+  try {
+    assert.ok(!('relay' in JSON.parse((await httpGet(off.port, '/runtime-config')).body)));
+    assert.strictEqual(await relayAnswer(off.port), 404, 'no relay');
+  } finally {
+    await off.stop();
+  }
+}
+
 async function testHealthAndRuntimeConfigEndpoints() {
   const app = await startAppServer({
     ICE_SERVERS_JSON: JSON.stringify([
@@ -619,6 +648,8 @@ async function testHealthAndRuntimeConfigEndpoints() {
 
     const runtimeObj = JSON.parse(runtime.body || '{}');
     assert.strictEqual(runtimeObj.v, 1);
+    // Stage 43: Ephera's own relay is on unless RELAY=off.
+    assert.strictEqual(runtimeObj.relay, true);
     assert.strictEqual(runtimeObj.icePolicy, 'relay');
     assert.ok(Array.isArray(runtimeObj.iceServers));
     assert.strictEqual(runtimeObj.iceServers.length, 2);
@@ -730,6 +761,10 @@ async function testInvalidDynamicTurnEnvFailsFast() {
   });
 
   await assertStartFails({
+    RELAY: 'maybe',
+  });
+
+  await assertStartFails({
     SHUTDOWN_GRACE_MS: 'not-a-number',
   });
 }
@@ -744,6 +779,7 @@ async function runServeTestSuite() {
   await testRefusedWebSocketCannotStopAppServer();
   await testDisableSameOriginPolicyOverride();
   await testHealthAndRuntimeConfigEndpoints();
+  await testRelaySwitch();
   await testRuntimeConfigDynamicTurnCredentials();
   await testInvalidDynamicTurnEnvFailsFast();
   await testSameOriginSignalingOverAppServer();

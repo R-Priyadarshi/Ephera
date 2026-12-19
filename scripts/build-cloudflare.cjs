@@ -46,7 +46,7 @@ function headersFile(files) {
 }
 
 // The paths the app server answers itself. Pages runs _worker.js for these only.
-const WORKER_PATHS = ['/signal', '/healthz', '/readyz', '/runtime-config'];
+const WORKER_PATHS = ['/signal', '/relay', '/healthz', '/readyz', '/runtime-config'];
 const PAGES_WORKER = `// Pages runs this only for ${WORKER_PATHS.join(', ')} (_routes.json), and
 // passes each to the Worker that keeps the rooms. Everything else is a file.
 export default { fetch: (request, env) => env.ROOMS.fetch(request) };

@@ -4,7 +4,8 @@ This is a **file-by-file map** of what exists in this repo (excluding `node_modu
 
 Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - WebRTC DataChannel moves bytes directly between two peers.
-- A signaling server exists only to exchange SDP/ICE so peers can connect.
+- A signaling server exists to exchange SDP/ICE so peers can connect, and (Stage 43) to relay
+  the sealed messages of two peers that cannot reach each other directly.
 - The engine is designed to be **zero-memory**: no disk writes, no DB/cache, no transfer history.
 
 ## Top-Level
@@ -57,10 +58,11 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `cloudflare/`
   - Stage 35: the copy of the app server that runs the public site on Cloudflare's free plan.
     `pages/` is the site on Cloudflare Pages (`wrangler.jsonc`; `dist/`, built by
-    `scripts/build-cloudflare.cjs`), which passes `/signal`, `/healthz`, `/readyz` and
-    `/runtime-config` to `worker/`: `worker.js` answers them and runs every room in one
-    Durable Object, in memory, with `server/signaling-core.js`, and `wrangler.jsonc`
-    configures it with every log off. `npm --prefix cloudflare run deploy` builds and deploys
+    `scripts/build-cloudflare.cjs`), which passes `/signal`, `/relay`, `/healthz`, `/readyz`
+    and `/runtime-config` to `worker/`: `worker.js` answers them, runs every room in one
+    Durable Object, in memory, with `server/signaling-core.js`, and each relay session in a
+    `RelayPipe` object of its own (Stage 43), and `wrangler.jsonc` configures it with every log
+    off. `npm --prefix cloudflare run deploy` builds and deploys
     both. `test/worker.test.cjs` runs them beside the app server and compares the two;
     `test/e2e.cjs` runs the browser suite against them.
 - `scripts/build-cloudflare.cjs`
@@ -183,6 +185,12 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/pq-link.js`
   - Stage 37: the quantum-safe offer and answer (ML-KEM-768 and X25519) and the secret both
     devices derive from them.
+- `client/relay.js`
+  - Stage 43: `RelayChannel`, a data channel through Ephera's relay. The two devices make a
+    quantum-safe secret over it (with `client/pq-link.js`), the first committing to its half
+    first, and seal every frame with AES-256-GCM under a counter; the exchange stands in for
+    the DTLS fingerprints in the security code and the passphrase proof. Also the ticket check
+    and the relay's own rules, the same as the server's.
 - `client/sha256.js`, `client/fingerprint-worker.js`
   - Stage 37: SHA-256 a slice at a time, and the worker that fingerprints files off the page.
 - `client/alerts.js`
@@ -355,6 +363,10 @@ All tests here run against the real engine stack using loopback transports (fast
 - `client/test/mlkem.test.js`
   - Stage 37: NIST's ACVP vectors for ML-KEM-768 (`client/test/fixtures/mlkem768-acvp.json`)
     and the FIPS 202 examples for SHA-3.
+- `client/test/relay.test.js`
+  - Stage 43: two channels through a stand-in relay: the exchange, every frame size, records
+    changed, dropped, reordered or repeated, a broken commitment, two sessions joined, ping,
+    drain and close; the transport on the relay; liveness with the relay's longer quiet.
 - `client/test/pq-link.test.js`, `client/test/fingerprint.test.js`
   - Stage 37: both devices get one secret, tampering gives two; SHA-256 against FIPS 180-4 and
     WebCrypto however it is split; a sealed fingerprint opens only for its file, connection
@@ -375,7 +387,15 @@ All tests here run against the real engine stack using loopback transports (fast
     Object on Cloudflare (`cloudflare/worker/worker.js`), where pings are `{"type":"ping"}` messages.
 - `server/runtime-config.js`, `server/security-headers.js`
   - Stage 35: the ICE/TURN settings behind `/runtime-config`, and the headers every response
-    carries, shared by `server/serve.js` and the Cloudflare copy.
+    carries, shared by `server/serve.js` and the Cloudflare copy. Stage 43: `RELAY` (on unless
+    `off`), told to the page as `relay: true`.
+- `server/relay-desk.js`
+  - Stage 43: who may use Ephera's relay. Hands out a session's two tickets, each good once for
+    60 seconds, admits them, and counts the messages relayed in a UTC day against
+    `RELAY_MESSAGES_PER_DAY`. In memory, with the rooms; shared with the Cloudflare copy.
+- `server/relay.js`
+  - Stage 43: the relay on the app server, at `/relay`: joins the two sockets of one session
+    and passes binary messages between them, nothing else, and reports what passed to the desk.
 - `server/signaling.js`
   - Puts `server/signaling-core.js` on a `ws` WebSocketServer (Stage 35). Before, the module itself:
     - Validates message shapes + room IDs
@@ -432,6 +452,9 @@ All tests here run against the real engine stack using loopback transports (fast
 
 - `server/test/signaling.test.js`
   - Exercises signaling behaviors: relay, room/full/collision semantics, TTL, payload caps, per-IP controls, room-op throttle, and owner-op abuse throttle.
+- `server/test/relay.test.js`
+  - Stage 43: the desk's tickets, expiry, waiting cap and daily allowance at UTC midnight; relay
+    requests and refusals through the rooms; the pipe's messages both ways and every refusal.
 - `server/test/serve.test.js`
   - Verifies static/security headers, path guards, app-server health/readiness/runtime-config endpoints, and same-origin WS signaling.
   - `testHostileStaticPathsNeverCrashServer`: NUL bytes, broken encodings, traversal, private paths, wrong methods.

@@ -7,12 +7,19 @@
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
-  // Every room lives in one object, in memory. Cloudflare's free plan offers only objects
-  // with SQLite storage; Ephera never writes to it.
+  // Every room lives in one object, in memory, and each relay session (Stage 43) in one of
+  // its own. Cloudflare's free plan offers only objects with SQLite storage; Ephera never
+  // writes to it.
   "durable_objects": {
-    "bindings": [{ "name": "SIGNALING", "class_name": "Signaling" }]
+    "bindings": [
+      { "name": "SIGNALING", "class_name": "Signaling" },
+      { "name": "RELAY_PIPE", "class_name": "RelayPipe" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Signaling"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Signaling"] },
+    { "tag": "v2", "new_sqlite_classes": ["RelayPipe"] }
+  ],
   // Its own address only sends visitors on to the site (worker.js).
   "workers_dev": true,
   "preview_urls": false,

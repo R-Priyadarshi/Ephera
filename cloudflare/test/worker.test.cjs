@@ -17,10 +17,20 @@ const path = require('path');
 const WebSocket = require('../../server/node_modules/ws');
 const { listStaticFiles } = require('../../server/static');
 const { SECURITY_HEADERS, STRICT_TRANSPORT_SECURITY } = require('../../server/security-headers');
+const {
+  RELAY_CLOSE_LIMIT,
+  RELAY_CLOSE_PEER_GONE,
+  RELAY_CLOSE_REFUSED,
+  RELAY_MAX_MESSAGE_BYTES,
+  RELAY_READY,
+  RELAY_REPORT_EVERY,
+} = require('../../server/relay-desk');
 const { sleep, startSite, startNode, stop } = require('./servers.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const PING_MS = 1200;
+// Today's relay allowance in these tests: one report to the rooms passes, the next is over.
+const RELAY_ALLOWANCE = Math.floor(RELAY_REPORT_EVERY * 1.5);
 const ICE = JSON.stringify([{ urls: 'stun:stun.example.org:3478' }, { urls: ['turn:turn.example.org:3478'], username: 'u', credential: 'c' }]);
 
 function securityHeadersOf(res) {
@@ -169,6 +179,99 @@ async function checkRooms(cf) {
   c.ws.close();
 }
 
+// Stage 43: Ephera's relay through the site, as on the app server (server/test/relay.test.js):
+// each session its own object, the tickets checked by the rooms that handed them out.
+function openRelay(cf, ticket) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${cf.base.replace('http', 'ws')}/relay?s=${ticket.session}&t=${ticket.token}`);
+    const pipe = { ws, got: [], closed: null };
+    ws.on('message', (data, isBinary) => pipe.got.push(isBinary ? Buffer.from(data) : String(data)));
+    ws.on('close', (code) => { pipe.closed = code; });
+    ws.once('open', () => resolve(pipe));
+    ws.once('unexpected-response', (_req, res) => reject(new Error(`HTTP ${res.statusCode}`)));
+    ws.once('error', reject);
+  });
+}
+
+// Run locally, workerd ends the connection of a socket its Durable Object closed about ten
+// seconds later (Cloudflare itself, within a few tens of milliseconds), and ws reports the
+// close only once the connection has ended.
+const RELAY_CLOSED_MS = 15_000;
+// Long enough for workerd to put a quiet Durable Object to sleep.
+const PIPE_ASLEEP_MS = 12_000;
+
+async function waitFor(check, label, ms = 10_000) {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out: ${label}`);
+    await sleep(20);
+  }
+}
+
+async function relaySession(cf, host, guest, guestId) {
+  host.ws.send(JSON.stringify({ type: 'relay', to: guestId }));
+  const a = await take(host, 'relay');
+  const b = await take(guest, 'relay');
+  assert.deepStrictEqual([a.role, b.role, a.session], ['a', 'b', b.session]);
+  return { a, b };
+}
+
+async function checkRelay(cf) {
+  const host = await open(cf);
+  const guest = await open(cf);
+  host.ws.send(JSON.stringify({ type: 'create-room', roomId: 'cloudflare-relay' }));
+  const created = await take(host, 'room-created');
+  guest.ws.send(JSON.stringify({ type: 'join-room', roomId: 'cloudflare-relay', roomJoinKey: created.roomJoinKey }));
+  const joined = await take(guest, 'room-joined');
+  await take(host, 'peer-joined');
+
+  // Passed on as it is, both ways; text ends the session for both.
+  let { a, b } = await relaySession(cf, host, guest, joined.peerId);
+  assert.strictEqual((await fetch(`${cf.base}/relay?s=${a.session}&t=${a.token}`)).status, 404, 'not a socket');
+  await assert.rejects(openRelay(cf, { session: a.session, token: 'x'.repeat(32) }), /HTTP 403/, 'unknown ticket');
+  const A = await openRelay(cf, a);
+  await assert.rejects(openRelay(cf, a), /HTTP 403/, 'a ticket shown twice');
+  const B = await openRelay(cf, b);
+  await waitFor(() => A.got[0] === RELAY_READY && B.got[0] === RELAY_READY, 'ready');
+  A.ws.send(Buffer.from([1, 2, 3]));
+  B.ws.send(Buffer.alloc(RELAY_MAX_MESSAGE_BYTES, 7));
+  await waitFor(() => A.got.length === 2 && B.got.length === 2, 'both ways');
+  assert.deepStrictEqual([...B.got[1]], [1, 2, 3]);
+  assert.strictEqual(A.got[1].length, RELAY_MAX_MESSAGE_BYTES);
+  A.ws.send('text');
+  await waitFor(() => A.closed !== null && B.closed !== null, 'text refused', RELAY_CLOSED_MS);
+  assert.deepStrictEqual([A.closed, B.closed], [RELAY_CLOSE_REFUSED, RELAY_CLOSE_REFUSED]);
+
+  // One device leaves: the other hears it has gone.
+  ({ a, b } = await relaySession(cf, host, guest, joined.peerId));
+  const C = await openRelay(cf, a);
+  const D = await openRelay(cf, b);
+  await waitFor(() => C.got.length && D.got.length, 'ready again');
+  D.ws.close();
+  await waitFor(() => C.closed !== null, 'peer gone', RELAY_CLOSED_MS);
+  assert.strictEqual(C.closed, RELAY_CLOSE_PEER_GONE);
+
+  // Today's allowance: past it, the session ends and no new one starts. What was passed
+  // before the session went quiet still counts after the pipe has been put to sleep: only
+  // with it does the second report go past the allowance.
+  ({ a, b } = await relaySession(cf, host, guest, joined.peerId));
+  const E = await openRelay(cf, a);
+  const F = await openRelay(cf, b);
+  await waitFor(() => E.got.length && F.got.length, 'ready for the allowance');
+  const beforeQuiet = RELAY_REPORT_EVERY - 100;
+  for (let i = 0; i < beforeQuiet; i += 1) E.ws.send(Buffer.from([i & 0xff]));
+  await waitFor(() => F.got.length === 1 + beforeQuiet, 'passed before the quiet');
+  await sleep(PIPE_ASLEEP_MS);
+  for (let i = 0; i < RELAY_REPORT_EVERY + 100; i += 1) F.ws.send(Buffer.from([i & 0xff]));
+  await waitFor(() => E.closed !== null && F.closed !== null, 'allowance spent', 30_000);
+  assert.deepStrictEqual([E.closed, F.closed], [RELAY_CLOSE_LIMIT, RELAY_CLOSE_LIMIT]);
+  host.ws.send(JSON.stringify({ type: 'relay', to: joined.peerId }));
+  assert.strictEqual((await take(host, 'relay-unavailable')).reason, 'limit');
+  assert.strictEqual((await take(guest, 'relay-unavailable')).reason, 'limit');
+  host.ws.close();
+  guest.ws.close();
+}
+
 async function checkRefusals(cf) {
   const stranger = await open(cf, { origin: 'https://elsewhere.example' });
   assert.strictEqual(await closedWith(stranger), 1008, 'another site');
@@ -225,7 +328,7 @@ async function checkBadSettings() {
 async function main() {
   console.log('--- STARTING CLOUDFLARE WORKER TESTS ---');
   execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-cloudflare.cjs'), '--worktree'], { stdio: 'inherit' });
-  const cf = await startSite({ ICE_SERVERS_JSON: ICE, PING_INTERVAL_MS: String(PING_MS) });
+  const cf = await startSite({ ICE_SERVERS_JSON: ICE, PING_INTERVAL_MS: String(PING_MS), RELAY_MESSAGES_PER_DAY: String(RELAY_ALLOWANCE) });
   const node = await startNode({ ICE_SERVERS_JSON: ICE });
   try {
     const count = await checkFiles(cf, node);
@@ -235,6 +338,8 @@ async function main() {
     console.log('  same answers to /healthz, /readyz, /runtime-config; nothing else served');
     await checkRooms(cf);
     console.log('  rooms, signals, refusals and departures over /signal');
+    await checkRelay(cf);
+    console.log('  the relay: tickets once each, messages both ways as they are, text, departures, the allowance');
     await checkRefusals(cf);
     console.log('  another site, a message too large and a flood are refused with the same codes');
     await checkPings(cf);

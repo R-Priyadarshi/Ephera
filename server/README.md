@@ -112,6 +112,16 @@ two dev runners):
 - Client join-link secret hygiene:
   - Join links carry `roomJoinKey` (and optional passphrase) in URL fragment (`#...`), not query params
   - URL fragments are not sent to HTTP/WebSocket servers, reducing accidental secret exposure in access logs
+- Ephera's relay (Stage 43), at `/relay`; `RELAY=off` turns it off:
+  - The device that made a room asks for a session with one of its devices (`relay`); each of
+    the two gets a ticket, good once, for 60 seconds
+  - Joins the two sockets that show one session's tickets and passes binary messages between
+    them, nothing else; text, a message over 128 KB or one before both are there ends it
+  - The devices seal everything before it leaves (`client/relay.js`), so it sees only how much
+    passes and when
+  - `RELAY_MESSAGES_PER_DAY` caps the messages in a UTC day (default: no cap); past it, sessions
+    end with code 4002, and a new request is answered `relay-unavailable` (`limit`) to both
+    devices
 - `TRUST_PROXY=N` (optional): number of trusted reverse proxies in front of the server
   - Default is `0`: per-IP controls use the connecting socket's address
   - With `N`, the client address is the Nth entry from the right of `X-Forwarded-For`, so entries a
@@ -128,7 +138,8 @@ two dev runners):
 ## What This Server Does NOT Do
 
 - ❌ Store files or file metadata
-- ❌ Relay file bytes
+- ❌ Read or keep file bytes: when two devices cannot connect directly, its relay passes their
+  sealed messages on and holds none
 - ❌ Log signaling content
 - ❌ Persist rooms across restarts
 - ❌ Authenticate users

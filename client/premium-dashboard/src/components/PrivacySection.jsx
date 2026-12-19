@@ -20,7 +20,7 @@ const groups = [
     icon: 'vanish',
     items: [
       ['Nothing stored', 'No upload, no account, no history, and no copy on a server. Nothing is kept in the browser either.'],
-      ['The server only introduces', 'It helps the two browsers find each other and steps aside. It never receives a file, a file name or the passphrase.'],
+      ['Sealed from the server', 'It helps the two browsers find each other. Where a network blocks a direct route, it carries sealed pieces it cannot open, and it never learns a file name or the passphrase.'],
       ['Seen once', 'Send a photo or a message to be seen once: it is shown, never saved, and gone when it is closed.'],
       ['Clears itself', 'A page left unused for ten minutes warns you, then leaves the room and clears everything. Never during a transfer.'],
       ['Quick exit', 'One press, or Esc twice, leaves the room and blanks the tab at once, and Back does not bring it back.']

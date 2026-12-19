@@ -71,8 +71,8 @@
 - Each peer's protocol capabilities, readiness, and whether it uses a passphrase
 
 **What they cannot observe:**
-- File bytes, if they stay a passive relay
-- File names, types or sizes: metadata travels peer-to-peer only (and encrypted in passphrase mode)
+- File bytes, names, types or sizes, if it stays passive: they travel between the devices, and
+  through Ephera's relay only sealed (1.8), and encrypted again in passphrase mode
 - The passphrase: it is never sent to the server. In an invite link it lives in the URL fragment,
   which browsers do not transmit
 - A join code's secret digits (Stage 33): the server hands out and sees only the room number at
@@ -125,7 +125,7 @@
 - WebRTC DTLS handshake metadata
 - IP addresses of peers (unless a TURN relay is used)
 - Traffic volume and timing patterns
-- That a STUN request went to the configured STUN server (by default a public Google one)
+- That a STUN request went to the configured STUN server (by default Cloudflare's public one)
 
 **What they cannot observe:**
 - Payload content (DTLS encrypted)
@@ -145,8 +145,8 @@
 
 ### 1.5 TURN Relay Operator (only if a relay is configured)
 
-TURN is optional and off by default. The public deployment has had one since 2026-11-27 (see
-`RELEASE_READINESS.md`).
+TURN is optional and off by default. The public site used one from 2026-11-27 until Stage 43,
+which replaced it with Ephera's own relay (1.8); a person can still set their own.
 
 **What they can observe:**
 - Both peers' IP addresses, and traffic volume and timing
@@ -160,7 +160,8 @@ between the two devices" property for reachability on networks that block direct
 
 **Hide my address (Stage 37):** a person can choose the relay so that the other device learns the
 relay's address in place of theirs. The relay operator still sees both addresses; the hiding is
-from the other device.
+from the other device. Without a TURN server of their own, the hiding goes through Ephera's relay
+(1.8).
 
 **What the page says (Stage 28):** "Connected through a relay" when the candidate pair in use
 has a relay candidate at either end, "Connected directly" when both ends are the devices' own
@@ -223,6 +224,39 @@ sender the header is ignored (Stage 32). Where many people still share one addre
 a proxy that is not trusted), one of them flooding cannot get the others disconnected: only sockets
 that sent more than an equal share of the address's budget are closed. What sharing an address
 still allows is using up its connection slots. See `docs/DEPLOYMENT.md`.
+
+### 1.8 Ephera's Relay (Stage 43)
+
+When two devices find no direct route within a few seconds, or one of them hides its address
+and has no TURN server of its own, their connection runs through Ephera's relay: two WebSockets
+that the server joins, passing each message from one to the other (`server/relay.js`, and the
+`RelayPipe` Durable Object on Cloudflare). Only the device that made the room asks the rooms for
+it, so the two devices are never on different routes.
+
+**What it can observe:**
+- Both devices' IP addresses, as the rooms already do
+- How many messages pass, how large they are, and when
+- That two devices of one room are connected through it
+
+**What it cannot do:**
+- Read anything. Before a message leaves a device it is sealed with AES-256-GCM, under keys from
+  an ML-KEM-768 and X25519 exchange between the two devices that the relay only carries
+  (`client/relay.js`). File contents, names, sizes, messages and fingerprints are all inside.
+- Change, drop, repeat or reorder a message unnoticed. Each is numbered in its nonce, in each
+  direction, so any of these fails to open and the connection ends.
+- Sit in the middle unseen. The security code is computed from the exchange itself, in place of
+  the DTLS fingerprints, and in passphrase mode the passphrase proof is bound to it too. The
+  device that starts the exchange commits to its part before it sees the other's, so a relay
+  that answers each device with keys of its own cannot choose them to make the two codes match:
+  it has one chance in about a trillion (2^40), and the two screens show different codes.
+- Keep anything. A message is held only while it is passed on; nothing is logged or stored. A
+  ticket is good once, for 60 seconds, for one of the two devices it was given to; text, an
+  oversized message or a message before both devices are there closes the session.
+
+**Limits:** the relay passes a set number of messages in a UTC day (50,000 on the public site,
+about 2.7 GB of files), so that on Cloudflare's free plan the rooms always keep their share.
+Past it, sessions end and new ones are refused until 00:00 UTC, and both devices say so. The
+count lives in the rooms' memory, so a restart of the server starts it again.
 
 ---
 
@@ -389,7 +423,7 @@ exchanged sealed under a key of their own from the same link secret.
 | A room with no passphrase | Encrypted by Ephera all the same ("No passphrase, still encrypted"). The exchange is not authenticated: a server that also swaps the DTLS fingerprints can sit in between, and the security code on both screens is what shows it |
 | Claim a file matched when it did not | A fingerprint is sealed with a key only the other device of this connection has, and bound to its file; one that does not open, or another file's, is dropped |
 | Learn the files from the fingerprints | They travel on the data channel only, sealed; the server never sees them |
-| Learn this device's address as the other device, with Hide my address on | Only relay candidates are gathered and no STUN server is asked; with no relay, nothing is started |
+| Learn this device's address as the other device, with Hide my address on | With a TURN server, only relay candidates are gathered and no STUN server is asked. Without one, the device connects through Ephera's relay and sends no description or candidate at all (Stage 43). With neither, nothing is started |
 | Read who made a file, on what and when | Removed before sending, when ticked (the default): device and software, names, dates and editing history from photos, videos, PDFs and Office files, and pictures inside them |
 | Read them from a file that cannot be cleaned without breaking it | Signed, password-protected and old binary Office files are sent as they are, and the summary says so before anything is sent |
 
@@ -507,8 +541,8 @@ against a malicious signaling server, which plain mode already has to trust (1.3
 A file's metadata may state the run it belongs to and how many files and bytes that run has, so
 that the receiver can show how far the whole batch has got. Both devices keep counters and file
 ids for it, in RAM, cleared with the session. The totals go where the file's name and size go:
-peer-to-peer only, and encrypted with them when there is a passphrase. The signaling server
-never sees them.
+between the devices only, sealed through Ephera's relay, and encrypted with them when there is a
+passphrase. The server never sees them.
 
 | The other device… | Result |
 |-------------------|--------|
@@ -625,12 +659,12 @@ connect by swapping QR codes (Stage 36)
 
 | Guarantee | Mechanism |
 |-----------|-----------|
-| No server-side file storage | Server only handles signaling; bytes never touch it |
+| No server-side file storage | The server keeps nothing. File bytes reach it only through Ephera's relay, sealed, and only on their way (Stage 43) |
 | No server-side logging of content | No logging code exists; the zero-memory scan fails on disk writes |
-| No file metadata on the server | Names, types and sizes travel peer-to-peer only |
+| No file metadata on the server | Names, types and sizes travel between the devices only; through Ephera's relay they are sealed |
 | No recovery after session end | RAM-only state; no persistence layer |
-| No admin access to content | Content never reaches the server |
-| End-to-end encryption | WebRTC DTLS (browser-enforced) + passphrase encryption (AES-256-GCM per chunk), verified before sending |
+| No admin access to content | Content reaches the server only sealed, through Ephera's relay, which cannot open it |
+| End-to-end encryption | WebRTC DTLS (browser-enforced), or through Ephera's relay AES-256-GCM under keys from the devices' own exchange, + passphrase encryption (AES-256-GCM per chunk), verified before sending |
 | No silent downgrade | Mode mismatch or unverified passphrase blocks sending |
 | Keys bound to the connection | Fresh nonces from both devices and the direction go into every passphrase key; echoed or replayed frames do not open (Stage 25) |
 | A file is whole or absent | The receiver compares what arrived with the size the sender stated (authenticated in passphrase mode) and keeps nothing on a mismatch |
@@ -645,12 +679,12 @@ connect by swapping QR codes (Stage 36)
 |---------------|--------|
 | Prevention of receiver saving data locally | Outside Ephera's control |
 | Protection against compromised browser/extensions | Endpoint security is user responsibility |
-| Anonymity of IP addresses | Direct P2P exposes IPs to the other peer; a TURN relay hides them from the peer but not from the relay |
+| Anonymity of IP addresses | Direct P2P exposes IPs to the other peer; a relay, TURN or Ephera's, hides them from the peer but not from the relay |
 | Protection against traffic analysis | Byte counts and timing visible to network observers |
 | Protection against physical memory forensics | Requires OS/hardware-level protection |
 | Secrecy against an active MITM in plain mode | Without a passphrase, a malicious signaling server could interpose |
 | Strength of a weak hand-typed passphrase | Key stretching slows guessing; it does not prevent it |
-| Connectivity on every network | Strict NATs and firewalls need a TURN relay; the public site's relay has a small monthly quota |
+| Connectivity on every network | Where there is no direct route, Ephera's relay carries the connection up to a daily allowance shared by everyone; past it, until 00:00 UTC, only a direct route or a TURN server of one's own will do |
 | Guaranteed delivery | A dropped connection is retried for 2 minutes; after that the transfer is abandoned |
 | Resume after a reload, a closed tab, or more than 10 minutes | What a paused transfer needs lives in the tab's memory only |
 | Constant memory in download mode | The file is held (bounded) until it can be handed to the browser |
@@ -671,13 +705,13 @@ connect by swapping QR codes (Stage 36)
 │  │   Browser   │          │   Browser   │   files, metadata,    │
 │  └──────┬──────┘          └──────┬──────┘   receipts, ACKs)     │
 │         │                        │                              │
-│         │    Signaling Only      │                              │
+│         │  Signaling, relay      │                              │
 │         └──────────┬─────────────┘                              │
 │                    ▼                                            │
 │           ┌───────────────┐                                     │
 │           │   Signaling   │  (Room IDs, join keys, SDP, ICE,    │
 │           │    Server     │   capabilities, readiness)          │
-│           │   (RAM only)  │  (No file bytes, no metadata)       │
+│           │   (RAM only)  │  (Relayed bytes sealed)             │
 │           └───────────────┘  (No logs)                          │
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘

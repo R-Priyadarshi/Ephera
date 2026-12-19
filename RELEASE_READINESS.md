@@ -110,7 +110,14 @@ same), and so did the smoke test. One job of `CI` failed: the layout gate found 
 three rows at 320 px. GitHub's runner has no font for Hindi and drew the switch's "हिन्दी" as a
 box per letter, 76 px wide where a phone's font takes 50. On this machine with only the DejaVu
 fonts the gate failed the same way, and with Noto Sans Devanagari added it passed. Every phone
-and computer has a font for Hindi, so the runner now installs Android's before the layout gate.
+and computer has a font for Hindi, so the runner now installs Android's before the layout gate,
+and with it every job of `CI` passed (`45c0c40`).
+
+Stage 43 (Ephera's own relay, for two devices that cannot reach each other directly, sealed so
+that it cannot read what it carries; Hide my address with no TURN server of one's own; and
+Cloudflare's STUN server in place of Google's) follows on 2026-12-19. Every frame between
+devices stays as it was; what is new passes between a device and the rooms (asking for the
+relay, and its ticket) and between a device and the relay. Its gates are under "Gates".
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -537,6 +544,41 @@ yet" after a reconnect, though their passphrases matched. Every X25519 key is no
 one function that tries again on that failure; in WebKit, 3,000 keys and 300 quantum-safe
 exchanges then all succeeded, 8 refusals made good.
 
+Then, on Stage 43 (Ephera's own relay), these were run again and passed, on Node 22: the
+zero-memory scan; `npm test`, with the new tests of the relay's channel (its exchange, the
+commitment, a record changed, dropped, repeated or reordered, and two sessions joined by a relay
+in the middle, where nothing opens), of the desk and the relay on the server (tickets, the
+waiting cap, the day's allowance, text refused, a message too large), and of `/relay` and
+`/runtime-config` with and without `RELAY`; the layout gate, and again with DejaVu Sans; the
+fast E2E (63 scenario checks) and the full E2E (90 scenario checks and the GC check), each with
+the new `relay-fallback` (no direct route: the relay after the wait, and an 8 MiB file cut off
+partway, finished on the relay with a new security code and the same fingerprint) and
+`hide-address-ephera-relay` from either device (the device that hides sends no offer, answer or
+candidate), and the full one with `relay-limit` (the day's allowance spent: the next two devices
+are both told at once, and the host keeps its room); every text those two showed in Hindi
+(9,239 and 12,331), checked for English left in it; the cross-browser gate, 9 pairings, 3 of
+them with the address hidden and through Ephera's relay; the offline gate, all 9 pairings; the
+Cloudflare copy's tests, with the relay pipe's own, and its remote E2E (11 fast, 62 full); the
+100 MB performance check (peak heap growth about 1.4 MB on the sending page and 0.9 MB on the
+receiving one, back near the baseline after GC, peak `bufferedAmount` 3.1 MB); the soak; and the
+relay gate against a coturn container (92 scenario checks). The scan, `npm test`, the fast E2E
+and the layout gate passed on Node 20 too, and the checks of Stages 41 and 42 again in all 9
+pairings of Chromium, Firefox and WebKit. On a preview of its own, the site's `stage43` branch
+with a Worker of its own (`ephera-preview`), the smoke test passed, and the fallback, the drop
+and a hidden address from either device went through the relay on Cloudflare. Found on the
+way: the relay's count for the day lived in the pipe's memory, and Cloudflare may put a quiet
+pipe to sleep, which lost it; the count now goes with each socket, and a test that lets the pipe
+fall asleep shows the allowance still ends. A device whose relay was refused waited out its own
+deadline after the other had given up; both now stop at once. The footer and the landing page
+still said that Ephera's server never receives a file; they now say what it does. With the
+relay's sentence always shown, the start page at 320 px in DejaVu Sans was 2,872 px tall (as the
+live site, with its TURN server, already was); the footer now says it all in two paragraphs, at
+2,786 px. A test that needed a device that never connects asked only for a relay; Ephera's relay
+now connects it, and on Node 20 did so before the test let go, so that test runs on a server
+without the relay. Run locally, workerd ends a connection its Durable Object closed about ten
+seconds later; Cloudflare itself does in about 50 ms, and Chromium reports the close after
+about 2 s, once the connection has ended.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -731,9 +773,10 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
   does, while the page is in view.
 - **Cloudflare's free plan** (Stage 35) takes 100,000 requests a day that run code, of which a
   visit makes about three (files are free; whether Pages passing one on to the Worker counts
-  twice, Cloudflare does not say), and 100,000 Durable Object requests, where an incoming
-  WebSocket message counts as one twentieth. Past either, connecting fails until midnight
-  UTC; the page still loads. Files never pass through it.
+  twice, Cloudflare does not say), and 100,000 Durable Object requests, of which its billing
+  counts an incoming WebSocket message as one twentieth (whether the free plan's limit does,
+  it does not say). Past either, connecting fails until midnight UTC; the page still loads.
+  Files pass through it only on Ephera's relay, sealed (Stage 43).
 
 - **The host's upload is shared** (Stage 34): it sends each device its own copy, so the
   devices it sends to divide its upload speed between them.
@@ -765,12 +808,18 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
   moving the site would mean installing it again. On iPhone and iPad it is added by hand from
   Safari's Share menu. The page offers "Install app" only where the browser offers it, and not
   on phones or, on the landing page, between 768 and 1023 px.
-- **The public site's relay is small.** Since 2026-11-27 it uses Metered's free TURN plan
-  (500 MB of relayed data a month), set through `ICE_SERVERS_JSON` on Render. It was checked with
-  relay-only connections: they work with its credentials and fail with wrong ones. Most connections
-  go direct and use none of it. Once the month's quota is used up, two devices behind strict NATs
-  or firewalls cannot connect until it renews; the app says so and the room stays open. A
-  session that does use it says "Connected through a relay" (Stage 28).
+- **Ephera's relay has a daily allowance.** Since Stage 43 the public site carries a connection
+  that finds no direct route through its own relay, up to 50,000 messages a UTC day shared by
+  everyone, about 2.7 GB of files, so that on Cloudflare's free plan the rooms keep their share
+  of requests even if every WebSocket message counts whole. Most connections go direct and use
+  none of it. Once the day's allowance is used up, two devices with no direct route cannot
+  connect until 00:00 UTC; both say so and the room stays open. A session that uses it says
+  "Connected through a relay" (Stage 28). The count lives in the rooms' memory, so a deploy
+  starts it again.
+- **Someone could spend the relay's day on purpose**, by relaying junk between two pages of
+  their own. Tickets go only to two devices in one room and rooms are limited per address, but
+  a determined client can still use up the allowance. The worst case is a relay that stops until
+  00:00 UTC; the rooms are not affected.
 - **A weak hand-typed passphrase can be guessed offline** by someone inside the channel who
   recorded a proof. Generated passphrases (the default) are out of reach. Closing this for typed
   ones needs a password-authenticated key exchange.
@@ -778,10 +827,9 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
   holding its seat in the room for up to a minute; the invite works again once the server notices.
 - **Sharing an address still means sharing its connection slots.** One client cannot get others
   disconnected any more, but 64 sockets from one address is the cap for everybody behind it.
-- **TURN credentials are handed to any caller of `/runtime-config`** when a relay is configured.
-  Credentials made from `TURN_AUTH_SECRET` are short-lived. The fixed ones on the public site are
-  not, so anyone could use up its monthly quota; the plan has no card on file, so the worst case
-  is a relay that stops until the quota renews.
+- **TURN credentials are handed to any caller of `/runtime-config`** when a TURN server is
+  configured. Credentials made from `TURN_AUTH_SECRET` are short-lived; fixed ones are not. The
+  public site has had none since Stage 43.
 - **Download mode holds the whole file in the tab's memory**, within a hard budget (a quarter of
   device memory, 256 MiB to 2 GiB). Larger files need a browser with folder access. This is the one
   deliberate exception to stream-only receiving (`docs/ARCHITECTURE_FREEZE_STAGE_23.0.md`).

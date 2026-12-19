@@ -12,7 +12,8 @@
  */
 
 import { LANGUAGES, englishText, language, setLanguage, translate } from './i18n.js';
-import { EpheraTransport, DEFAULT_ICE_SERVERS, LIVENESS_QUIET_MS } from './transport.js';
+import { EpheraTransport, DEFAULT_ICE_SERVERS } from './transport.js';
+import { readRelayTicket, RELAY_CLOSE_LIMIT } from './relay.js';
 import { EpheraSender, sanitizeMeta } from './sender.js';
 import {
   EpheraReceiver,
@@ -304,6 +305,18 @@ const SIGNALING_URL = (() => {
 
   const host = location.host || `${location.hostname || 'localhost'}:8080`;
   return `${proto}://${host}/signal`;
+})();
+
+// Stage 43: Ephera's relay is on the same server as the rooms that hand out its tickets.
+const RELAY_URL = (() => {
+  try {
+    const url = new URL(SIGNALING_URL);
+    url.pathname = '/relay';
+    url.search = '';
+    return url.href;
+  } catch {
+    return '';
+  }
 })();
 
 // The Cloudflare copy pings each socket with a message, as a Worker cannot send a WebSocket
@@ -852,6 +865,9 @@ let runtimeIceServers = null;
 let iceRelayOnly = false;
 // Stage 37: this device's address is kept from the other one (each device decides for itself).
 let hideAddress = false;
+// Stage 43: the server has a relay of Ephera's own (runtime-config), for devices that cannot
+// reach each other directly (client/relay.js).
+let relayAvailable = false;
 
 let diagnosticsEnabled = false;
 let diagnosticsTimer = null;
@@ -977,6 +993,7 @@ async function loadRuntimeConfig() {
     return;
   }
   if (!cfg || typeof cfg !== 'object') return;
+  relayAvailable = cfg.relay === true && !!RELAY_URL;
 
   // What the invite link brought takes precedence over the server's defaults.
   const hasIcePolicyParam = LINK_HAS_ICE_POLICY;
@@ -1851,12 +1868,16 @@ function renderIceState() {
   const servers = getIceServers();
   const relay = hasTurnIceServer(servers);
   if ((iceRelayOnly || hideAddress) && !relay) {
-    setIceState('Relay-only policy requires a configured TURN server');
+    setIceState(relayAvailable
+      ? 'No TURN server: connections go through Ephera’s relay'
+      : 'Relay-only policy requires a configured TURN server');
     return;
   }
   const source = iceServersOverride ? 'custom'
     : (ICE_SERVERS ? 'from the invite link' : (runtimeIceServers ? 'server default' : 'built-in default'));
-  const parts = [`ICE servers: ${Array.isArray(servers) ? servers.length : 0}`, source, relay ? 'TURN relay available' : 'STUN only, no TURN relay'];
+  let through = relay ? 'TURN relay available' : 'STUN only, no TURN relay';
+  if (!relay && relayAvailable) through = 'Ephera’s relay when there is no direct route';
+  const parts = [`ICE servers: ${Array.isArray(servers) ? servers.length : 0}`, source, through];
   if (iceRelayOnly) parts.push('relay only');
   if (hideAddress) parts.push('address hidden');
   setIceState(parts.join(' · '));
@@ -1939,10 +1960,16 @@ function connectionIceServers() {
   return hideAddress ? relaysOnly(getIceServers()) : getIceServers();
 }
 
+// Stage 43: a device that hides its address, or takes only relays, and has no TURN server
+// connects through Ephera's relay from the start.
+function startsOnEpheraRelay() {
+  return relayAvailable && (iceRelayOnly || hideAddress) && !relaysOnly(getIceServers());
+}
+
 // A hidden address needs a relay. Without one nothing is started, rather than a direct
 // connection that would give the address away.
 function hidingNeedsRelay() {
-  if (!hideAddress || connectionIceServers()) return false;
+  if (!hideAddress || relayAvailable || connectionIceServers()) return false;
   showNotice({
     tone: 'warn',
     title: 'No relay to hide your address behind',
@@ -2818,6 +2845,7 @@ async function collectDiagnosticsSnapshot(shown) {
       cryptoMode: getLocalCryptoMode(),
       iceServersCount: Array.isArray(servers) ? servers.length : 0,
       turnRelayConfigured: hasTurnIceServer(servers),
+      epheraRelay: !!relayAvailable,
       iceRelayOnly: !!iceRelayOnly,
       addressHidden: !!hideAddress,
       transfersPaused: !!transfersPaused,
@@ -2851,7 +2879,7 @@ async function linkSnapshot(l, device) {
   };
 
   if (!pc) {
-    snap.note = 'no RTCPeerConnection';
+    snap.note = t && t.relay ? 'through Ephera’s relay' : 'no RTCPeerConnection';
     if (ch) {
       snap.channel = {
         readyState: ch.readyState,
@@ -3650,27 +3678,20 @@ function hasLiveTransfers() {
 const ROUTE_PROBE_DELAYS_MS = [1500, 3500];
 const ROUTE_RECHECK_MS = 15000;
 
-// Stage 32: a code both screens show while the connection runs straight between them. It is
-// worked out from the two devices' connection certificates, so whoever introduced them
-// cannot sit in between without the codes differing. Forty bits: a middleman has to give the
-// joining device a certificate before it learns that device's, so it can only search one
-// side, for one particular code in about a trillion.
+// Stage 32: a code both screens show while two devices are connected. It is worked out from
+// the certificates of their connection (transport.js certificates), so whoever introduced
+// them cannot sit in between without the codes differing. Forty bits: on a direct connection
+// a middleman has to give the joining device a certificate before it learns that device's,
+// so it can only search one side, for one particular code in about a trillion; through
+// Ephera's relay (Stage 43) a commitment leaves it no side to search (client/relay.js).
 const SECURITY_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-
-function readCertificateFingerprint(description) {
-  const sdp = description && typeof description.sdp === 'string' ? description.sdp : '';
-  const match = sdp.match(/^a=fingerprint:(\S+) ([0-9A-Fa-f:]+)\s*$/m);
-  return match ? `${match[1].toLowerCase()} ${match[2].toUpperCase()}` : '';
-}
 
 // `code` is what people compare by eye. `digest` is all 256 bits, for the QR code that a
 // camera compares (Stage 38): no certificate search gets anywhere near that.
-async function deriveSecurityCode(pc) {
-  const local = readCertificateFingerprint(pc && pc.localDescription);
-  const remote = readCertificateFingerprint(pc && pc.remoteDescription);
-  if (!local || !remote) return { code: '', digest: '' };
+async function deriveSecurityCode(certificates) {
+  if (!certificates) return { code: '', digest: '' };
   // Sorted, so that both devices hash the same text.
-  const material = _enc.encode(`ephera-security-code-v1\n${[local, remote].sort().join('\n')}`);
+  const material = _enc.encode(`ephera-security-code-v1\n${[certificates.local, certificates.remote].sort().join('\n')}`);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', material));
   let bits = 0;
   let held = 0;
@@ -3874,7 +3895,7 @@ function renderExperience(gate) {
   if (guideTitleEl && englishText(guideTitleEl) !== guide.title) guideTitleEl.textContent = guide.title;
   if (guideDetailEl && englishText(guideDetailEl) !== guide.detail) guideDetailEl.textContent = guide.detail;
   // What a relay is gets a sentence only where one can be used.
-  if (footerRelayEl) footerRelayEl.hidden = !hasTurnIceServer(getIceServers());
+  if (footerRelayEl) footerRelayEl.hidden = !relayAvailable && !hasTurnIceServer(getIceServers());
 
   // Stepper
   const steps = [
@@ -5771,6 +5792,10 @@ function createPeerLink() {
   // Bumped whenever the peer link is built or torn down, for work tied to one transport.
   let linkEpoch = 0;
   let connectDeadlineTimer = null;
+  // Stage 43: when the device that made the room stops waiting for a direct route
+  // (requestRelay), and whether Ephera's relay has carried all it may today.
+  let relayFallbackTimer = null;
+  let relayLimitReached = false;
 
   // Allow multiple concurrent outbound transfers (Stage 3/4 engine supports this).
   const activeSenders = new Set();
@@ -6007,22 +6032,25 @@ function createPeerLink() {
     const probed = transport;
     const token = routeProbeToken;
     const pc = probed && probed.pc ? probed.pc : null;
-    if (!pc || typeof pc.getStats !== 'function') return;
-
-    let route = '';
-    try {
-      const report = await pc.getStats();
-      const byId = new Map();
-      report.forEach((v) => {
-        if (v && typeof v.id === 'string') byId.set(v.id, v);
-      });
-      route = readConnectionRoute(byId);
-      if (E2E_STATE) {
-        E2E_STATE.remoteCandidateTypes = [...new Set([...byId.values()]
-          .filter((v) => v.type === 'remote-candidate').map((v) => v.candidateType))].sort();
+    // Through Ephera's relay there is no candidate pair to read (Stage 43).
+    const epheraRelay = !!(probed && probed.relay);
+    let route = 'relay';
+    if (!epheraRelay) {
+      if (!pc || typeof pc.getStats !== 'function') return;
+      try {
+        const report = await pc.getStats();
+        const byId = new Map();
+        report.forEach((v) => {
+          if (v && typeof v.id === 'string') byId.set(v.id, v);
+        });
+        route = readConnectionRoute(byId);
+        if (E2E_STATE) {
+          E2E_STATE.remoteCandidateTypes = [...new Set([...byId.values()]
+            .filter((v) => v.type === 'remote-candidate').map((v) => v.candidateType))].sort();
+        }
+      } catch {
+        return;
       }
-    } catch {
-      return;
     }
 
     // The connection this was read from is gone.
@@ -6030,7 +6058,8 @@ function createPeerLink() {
     if (route === connectionRoute) return;
     connectionRoute = route;
     if (E2E_STATE) E2E_STATE.route = route;
-    if (route) addActivity('conn', route === 'relay' ? 'Route: through a relay' : 'Route: direct');
+    if (route === 'relay') addActivity('conn', epheraRelay ? 'Route: through Ephera’s relay' : 'Route: through a relay');
+    else if (route) addActivity('conn', 'Route: direct');
     renderPeerState();
   }
 
@@ -6041,7 +6070,7 @@ function createPeerLink() {
       setSecurityCode('');
       return;
     }
-    deriveSecurityCode(t.pc)
+    deriveSecurityCode(t.certificates())
       .then(({ code, digest }) => { if (epoch === securityCodeEpoch) setSecurityCode(code, digest); })
       .catch(() => {});
   }
@@ -6399,10 +6428,8 @@ function createPeerLink() {
     const held = heldSecret();
     const feature = held && held.kind === 'link' ? FEATURE_LINK_KEY : FEATURE_CODE;
     if (!held || !(peerStarted || peerSupportsFeature(peerCapabilities, feature))) return;
-    const { pc } = transport;
-    const localCert = readCertificateFingerprint(pc && pc.localDescription);
-    const peerCert = readCertificateFingerprint(pc && pc.remoteDescription);
-    if (!localCert || !peerCert) return;
+    const certificates = transport.certificates();
+    if (!certificates) return;
 
     const byLink = held.kind === 'link';
     const exchange = {
@@ -6412,8 +6439,8 @@ function createPeerLink() {
         code: held.secret,
         localNonce: localLinkNonce,
         peerNonce: peerLinkNonce,
-        localCert,
-        peerCert,
+        localCert: certificates.local,
+        peerCert: certificates.remote,
         link: byLink,
       })),
       key: null,
@@ -7130,10 +7157,14 @@ function createPeerLink() {
     transport = withoutServer
       ? new EpheraTransport(null, [])
       : new EpheraTransport({
-        sendCandidate: (candidate) => sendSignal({ candidate }, peerId),
+        sendCandidate: (candidate) => {
+          if (!E2E_NO_DIRECT) sendSignal({ candidate }, peerId);
+        },
       }, connectionIceServers() || undefined, getRtcConfig() || undefined);
     transport.onOpen = () => {
       transportOpen = true;
+      if (transport.relay) relayLimitReached = false;
+      if (E2E_STATE) E2E_STATE.epheraRelay = transport.relay;
       if (E2E_STATE && transport.pc) {
         const config = transport.pc.getConfiguration();
         E2E_STATE.connectionConfig = {
@@ -7151,7 +7182,7 @@ function createPeerLink() {
         addActivity('transfer', 'Connection back; interrupted transfers continue once both devices are verified');
       }
       if (recovered) scheduleOfferReaskCheck();
-      setStatus('P2P connected');
+      setStatus(transport.relay ? 'Connected through Ephera’s relay' : 'P2P connected');
       sendLocalCapabilities('transport open', peerId);
       // Announce our crypto mode right away (ready or not) so each side can
       // tell the person whether a passphrase is still missing.
@@ -7207,6 +7238,72 @@ function createPeerLink() {
       addActivity('warn', 'No connection before the deadline; giving up on this attempt');
       handleTransportEnded();
     }, E2E_CONNECT_DEADLINE_MS || CONNECT_DEADLINE_MS);
+    // Stage 43: the device that made the room moves to Ephera's relay when no direct route
+    // has opened by then.
+    if (isInitiator && !offline && relayAvailable && transport && !transport.relay) {
+      relayFallbackTimer = setTimeout(() => {
+        relayFallbackTimer = null;
+        requestRelay('no direct route yet');
+      }, E2E_RELAY_FALLBACK_MS || RELAY_FALLBACK_MS);
+    }
+  }
+
+  // Stage 43: the device that made the room stops trying to reach the other one directly and
+  // asks the rooms for Ephera's relay. Its own attempt ends first, so the two devices can
+  // never be left on different routes; the other device follows the ticket it is given.
+  function requestRelay(reason) {
+    if (relayFallbackTimer) {
+      clearTimeout(relayFallbackTimer);
+      relayFallbackTimer = null;
+    }
+    if (!isInitiator || offline || !relayAvailable || !transport || transportOpen || transport.relay) return;
+    if (!requestRelaySession(peerId)) return;
+    transport.awaitRelay();
+    addActivity('conn', `Connecting through Ephera’s relay: ${reason}`);
+    setStatus('Connecting through Ephera’s relay…');
+    if (E2E_STATE) E2E_STATE.relayRequests = (E2E_STATE.relayRequests || 0) + 1;
+  }
+
+  // The other device cannot reach this one directly, or must not: it asks the device that
+  // made the room to move to the relay, since only that one asks the rooms for it.
+  function askForRelay(reason) {
+    if (isInitiator || offline || !relayAvailable || !transport || transportOpen || transport.relay) return;
+    transport.awaitRelay();
+    sendSignal({ relay: true }, peerId);
+    addActivity('conn', `Connecting through Ephera’s relay: ${reason}`);
+    setStatus('Connecting through Ephera’s relay…');
+  }
+
+  // A ticket for Ephera's relay. The device that made the room takes the one it asked for, if
+  // it is still waiting for it. The other device takes its ticket whatever it was doing: the
+  // first device has already let go of everything else.
+  function useRelayTicket(ticket) {
+    if (offline) return;
+    if (ticket.role === 'a') {
+      if (!transport || transportOpen || !transport.relay || transport.channel) return;
+    } else {
+      if (transport && transportOpen) {
+        addActivity('conn', 'The other device offered a new connection; replacing the old one');
+        beginLinkRecovery({ wasOpen: true });
+      }
+      if (!transport) createTransport();
+    }
+    try {
+      transport.openRelay(RELAY_URL, ticket);
+    } catch {
+      handleTransportEnded();
+    }
+  }
+
+  // The rooms could not give these two devices a relay session: today's allowance is spent
+  // ('limit'), the relay is off or busy, or the other device has gone. The device that made
+  // the room has already let go of its direct attempt, so the attempt ends on both devices
+  // rather than leaving the other one to wait for its deadline.
+  function relayUnavailable(reason) {
+    if (reason === 'limit') relayLimitReached = true;
+    addActivity('warn', reason === 'limit' ? 'Ephera’s relay has carried all it can today' : 'Ephera’s relay is not available right now');
+    if (!transport || transportOpen || transport.channel || (isInitiator && !transport.relay)) return;
+    handleTransportEnded();
   }
 
   /* ---------- Without the server (Stage 36) ---------- */
@@ -7310,6 +7407,10 @@ function createPeerLink() {
       clearTimeout(connectDeadlineTimer);
       connectDeadlineTimer = null;
     }
+    if (relayFallbackTimer) {
+      clearTimeout(relayFallbackTimer);
+      relayFallbackTimer = null;
+    }
     connectSlow = false;
   }
 
@@ -7383,9 +7484,14 @@ function createPeerLink() {
    */
   function handleTransportEnded() {
     if (transport && transport.wentSilent) {
-      addActivity('conn', `Nothing heard from the other device for ${LIVENESS_QUIET_MS / 1000} seconds`);
+      addActivity('conn', `Nothing heard from the other device for ${transport.quietMs / 1000} seconds`);
       if (E2E_STATE) E2E_STATE.silentDrops = (E2E_STATE.silentDrops || 0) + 1;
     }
+    if (transport && transport.relay && transport.channel && transport.channel.closeCode === RELAY_CLOSE_LIMIT) {
+      relayLimitReached = true;
+      addActivity('warn', 'Ephera’s relay has carried all it can today');
+    }
+    const failedText = relayLimitReached ? RELAY_LIMIT_TEXT : CONNECT_FAILED_TEXT;
     const wasOpen = transportOpen;
     const hadLiveTransfers = hasLiveTransfers();
     const hadOwnTransfers = ownLiveTransfers > 0 || hasUnconfirmedOutbound();
@@ -7412,7 +7518,7 @@ function createPeerLink() {
       showNotice({
         tone: 'warn',
         title: 'Could not connect to the other device',
-        text: `${CONNECT_FAILED_TEXT} The room is still open, so they can try the same invite again.`,
+        text: `${failedText} The room is still open, so they can try the same invite again.`,
       });
       return;
     }
@@ -7426,7 +7532,7 @@ function createPeerLink() {
     } : {
       tone: 'warn',
       title: `Could not connect to ${deviceLabel(api, 'the new device')}`,
-      text: CONNECT_FAILED_TEXT,
+      text: failedText,
     })) return;
 
     if (wasOpen) {
@@ -7441,7 +7547,7 @@ function createPeerLink() {
       showNotice({
         tone: 'warn',
         title: 'Could not connect to the other device',
-        text: CONNECT_FAILED_TEXT,
+        text: failedText,
       });
     }
   }
@@ -7584,6 +7690,10 @@ function createPeerLink() {
 
   async function startConnection() {
     createTransport();
+    if (startsOnEpheraRelay()) {
+      requestRelay(hideAddress ? 'your address is hidden' : 'relays only');
+      return;
+    }
     const offer = await transport.createOffer();
     noteDescriptionRetry();
     sendSignal({ sdp: offer }, peerId);
@@ -7605,16 +7715,24 @@ function createPeerLink() {
       handleAppSignal(payload.app);
     }
 
+    // Stage 43: the other device asks to move to Ephera's relay (askForRelay).
+    if (payload.relay === true) requestRelay('the other device asked for it');
+
     if (payload.sdp) {
       if (payload.sdp.type === 'offer') {
         // The other device started over after a drop: the old connection is gone even if
-        // this side has not noticed yet (Stage 26).
-        if (transport && isFreshConnectionOffer(payload.sdp)) {
+        // this side has not noticed yet (Stage 26). An offer is always a new connection to a
+        // device on the relay.
+        if (transport && (transport.relay || isFreshConnectionOffer(payload.sdp))) {
           addActivity('conn', 'The other device offered a new connection; replacing the old one');
           if (transportOpen) beginLinkRecovery({ wasOpen: true });
           else resetPeerLink();
         }
         if (!transport) createTransport();
+        if (startsOnEpheraRelay()) {
+          askForRelay(hideAddress ? 'your address is hidden' : 'relays only');
+          return;
+        }
         const answer = await transport.handleOffer(payload.sdp);
         noteDescriptionRetry();
         sendSignal({ sdp: answer }, peerId);
@@ -7758,8 +7876,15 @@ function createPeerLink() {
       if (state === 'failed') handleTransportEnded();
       return;
     }
+    // Stage 43: an attempt that failed before it opened goes on through Ephera's relay.
+    if (!transportOpen) {
+      if (state === 'failed') {
+        if (isInitiator) requestRelay('no direct route');
+        else askForRelay('no direct route');
+      }
+      return;
+    }
     if (!isInitiator) return;
-    if (!transportOpen) return;
 
     // Attempt ICE restart if the connection looks unhealthy.
     if (state === 'failed') {
@@ -10190,6 +10315,8 @@ function createPeerLink() {
     describeOffer,
     describeAnswer,
     acceptAnswer,
+    useRelayTicket,
+    relayUnavailable,
     sendAppFrame,
     letGoodbyeLeave,
     get activeSenders() { return activeSenders; },
@@ -10780,6 +10907,19 @@ async function handleRoomMessage(msg) {
     return true;
   }
 
+  // Stage 43: a ticket for Ephera's relay, or why there is none.
+  if (msg.type === 'relay' || msg.type === 'relay-unavailable') {
+    const l = linkOfPeer(msg.peer);
+    if (!l) return true;
+    if (msg.type === 'relay-unavailable') {
+      l.relayUnavailable(msg.reason);
+    } else {
+      const ticket = readRelayTicket(msg);
+      if (ticket) l.useRelayTicket(ticket);
+    }
+    return true;
+  }
+
   if (msg.type === 'signal') {
     const l = linkOfPeer(msg.from);
     if (!l) return true;
@@ -11314,6 +11454,13 @@ function sendApp(type, payload, to = null) {
   sendSignal({ app: { type, payload } }, to);
 }
 
+// Stage 43: asks the rooms for a relay session with the device `to` (client/relay.js).
+function requestRelaySession(to) {
+  if (offline || !ws || ws.readyState !== WebSocket.OPEN || !to) return false;
+  ws.send(JSON.stringify({ type: 'relay', to }));
+  return true;
+}
+
 // How long a connection attempt may stay without an open channel. Network failures are
 // reported by the transport itself; this covers the case where nothing happens at all,
 // such as an offer that is never answered.
@@ -11328,6 +11475,19 @@ const E2E_CONNECT_DEADLINE_MS = (() => {
 })();
 
 const CONNECT_FAILED_TEXT = 'The two browsers could not find a direct route to each other. A strict firewall, a VPN or a mobile carrier is usually what blocks it. Try a different network on one of the devices, or turn the VPN off.';
+const RELAY_LIMIT_TEXT = 'The two browsers could not find a direct route to each other, and Ephera’s relay has carried all it can for today. It is back at midnight UTC. Until then, try a different network on one of the devices, or turn the VPN off.';
+
+// Stage 43: how long the device that made the room waits for a direct route before it moves
+// to Ephera's relay. Most direct connections open within a few seconds.
+const RELAY_FALLBACK_MS = 8000;
+// Test-only: no direct route at all, and a shorter wait for one.
+const E2E_NO_DIRECT = IS_E2E && PARAMS.get('noDirect') === '1';
+const E2E_RELAY_FALLBACK_MS = (() => {
+  if (!IS_E2E) return 0;
+  const raw = Number(PARAMS.get('relayFallbackMs') || 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(RELAY_FALLBACK_MS, Math.max(500, Math.floor(raw)));
+})();
 
 function handlePeerProtocolError(reason, l) {
   const hadLiveTransfers = hasLiveTransfers();

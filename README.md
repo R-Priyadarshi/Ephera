@@ -9,7 +9,7 @@ Ephera sends files **directly from one browser to another**. Nothing is uploaded
 The old address, https://ephera.onrender.com, sends every visitor on to it.
 
 - Files travel over a WebRTC DataChannel between the two devices
-- The server only introduces the two browsers (signaling) and never receives a file
+- The server introduces the two browsers (signaling). Where they cannot reach each other directly, its relay passes on what they send, sealed on the devices so that it cannot read it, and keeps nothing
 - No accounts, no server-side storage, no transfer history, no payload logs
 - Optional passphrase adds AES-256-GCM encryption on top of WebRTC's own, verified on both devices before anything is sent
 - Quantum-safe: every key also takes a secret the two devices agree with ML-KEM-768 and X25519, so a recording made today stays sealed even against a future quantum computer, with or without a passphrase
@@ -35,7 +35,7 @@ Every hour the public [`live-check`](https://github.com/R-Priyadarshi/Ephera/act
 node scripts/verify-live.cjs https://ephera.pages.dev
 ```
 
-It sees what any visitor is served. What the server runs cannot be seen from outside, which is why files and messages never pass through it and the passphrase does not depend on it.
+It sees what any visitor is served. What the server runs cannot be seen from outside, which is why files and messages reach it only sealed, when its relay carries them, and the passphrase does not depend on it.
 
 See `ZERO_MEMORY_MANIFESTO.md` for the non-negotiable constraints, and `docs/ARCHITECTURE_FREEZE_STAGE_23.0.md` for the one bounded exception to stream-only receiving.
 
@@ -84,7 +84,7 @@ Notes:
 - Signaling is same-origin by default (example: `ws://localhost:3000`).
 - To override signaling in the client, open `http://localhost:3000?signalPort=8080` (or `?signalUrl=ws://host:port`).
 - ICE servers can be overridden in the client URL:
-  - `?stun=stun:stun.l.google.com:19302`
+  - `?stun=stun:stun.cloudflare.com:3478`
   - `?turn=turn:turn.example.com:3478&turnUser=USER&turnPass=PASS`
 - Or paste `iceServers` JSON under **Advanced → Network (STUN and TURN)** (in-memory only).
 - **Save to a folder** needs the File System Access API over HTTPS (Chrome and Edge on a computer). Where it is missing, the choice is not shown and **Download when finished** takes its place. Download mode holds the file in the tab's memory until it is complete, within a hard budget shown on the button.
@@ -117,6 +117,8 @@ Environment variables:
 - `TLS_KEY_PATH` + `TLS_CERT_PATH` (optional: serve HTTPS + WSS directly)
 - `ICE_SERVERS_JSON` (optional JSON array of `RTCIceServer` defaults served to clients at `/runtime-config`)
 - `ICE_TRANSPORT_POLICY` (optional: `relay` or `all`; default `all`)
+- `RELAY` (Ephera's relay at `/relay`, Stage 43: `on`, the default, or `off`)
+- `RELAY_MESSAGES_PER_DAY` (optional: how many messages the relay may pass in a UTC day; default no limit)
 - `TURN_URLS_JSON` (optional JSON array of `turn:` / `turns:` URLs for dynamic TURN auth)
 - `TURN_AUTH_SECRET` (optional shared TURN REST secret; must be set with `TURN_URLS_JSON`, min length `16`, must not be `change-me-secret`)
 - `TURN_TTL_SECONDS` (optional dynamic TURN credential TTL, range `30..86400`, default `600`)

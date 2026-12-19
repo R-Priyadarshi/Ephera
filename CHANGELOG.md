@@ -2,6 +2,33 @@
 
 ## 2026-12-19
 
+### Ephera's own relay (Stage 43)
+
+- **Two devices connect wherever they are.** When they cannot reach each other directly,
+  behind a strict firewall, a VPN or some mobile carriers, Ephera's own relay carries the
+  connection: after eight seconds without a direct route, or at once when the attempt fails.
+  The site used to lean on a small TURN plan with a monthly quota.
+- **Sealed so that the relay cannot read it.** Every message is encrypted on the device before
+  it leaves, with keys from the two devices' own quantum-safe exchange, which the relay only
+  carries. A message changed, dropped, repeated or reordered on the way ends the connection.
+  The security code is made from that exchange, and the device that starts it commits to its
+  half first, so a relay in the middle cannot make the two codes match.
+- **Hide my address needs nothing more.** Without a TURN server of one's own, a device that
+  hides its address goes straight to Ephera's relay and sends the other device no address at
+  all, whichever of the two made the room.
+- A drop partway through a file is picked up again on the relay, from where it stopped, as it
+  is on a direct connection.
+- **A daily allowance, said plainly.** On Cloudflare's free plan the relay passes about 2.7 GB a
+  day, shared by everyone. When that is used up, both devices say so at once, and that it is
+  back at midnight UTC.
+- The browsers find their route with Cloudflare's STUN server, in place of Google's.
+- The zero-memory rule now reads: no server may read, keep or inspect file bytes. The relay
+  passes sealed messages on and holds none.
+- The page says what the server does now: it introduces the two devices and, where there is no
+  direct route, carries sealed pieces it cannot open. The footer and the landing page used to
+  say that it never receives a file.
+- In Hindi too.
+
 ### Hindi, and Advanced brought up to date (Stage 42)
 
 - **The whole page in Hindi.** The app, the landing page and the guide: every button, status,

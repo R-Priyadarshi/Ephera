@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 
-// What happens when someone presses Send, in four steps, as the app does it: the server only
-// introduces (client/app.js, signalling), keys are agreed over the connection itself
+// What happens when someone presses Send, in four steps, as the app does it: the server
+// introduces the two (client/app.js, signalling), keys are agreed over the connection itself
 // (client/pq-link.js, client/crypto.js), the file crosses in sealed pieces (client/sender.js),
-// and the receiver checks each one and answers with a receipt.
+// through Ephera's relay where there is no direct route (client/relay.js), and the receiver
+// checks each one and answers with a receipt.
 const STEPS = [
   {
     title: 'The server introduces them',
-    text: "The two browsers find each other through Ephera's server. It passes on how to connect and nothing else: never a file, a file name or the passphrase.",
+    text: "The two browsers find each other through Ephera's server. It passes on how to connect, and never learns a file name or the passphrase.",
     server: 'Introducing',
     sender: 'Joining',
     receiver: 'Joining'
@@ -24,7 +25,7 @@ const STEPS = [
   {
     title: 'The file goes straight across',
     text: 'In small pieces, each sealed with AES\u2011256\u2011GCM. If the two networks need a relay, it carries sealed pieces it cannot open.',
-    server: 'Sees nothing',
+    server: 'Reads nothing',
     sender: 'Sending',
     receiver: 'Receiving',
     link: 'Sealed pieces'

@@ -1,9 +1,10 @@
 /**
- * EPHERA — What /runtime-config tells the page: the STUN and TURN servers to use.
+ * EPHERA — What /runtime-config tells the page: the STUN and TURN servers to use, and
+ * whether the server runs Ephera's own relay (Stage 43).
  *
  * Shared by the app server (server/serve.js) and the Cloudflare Worker (cloudflare/worker/worker.js),
  * which read the same settings: ICE_SERVERS_JSON, TURN_URLS_JSON with TURN_AUTH_SECRET and
- * TURN_TTL_SECONDS, and ICE_TRANSPORT_POLICY.
+ * TURN_TTL_SECONDS, ICE_TRANSPORT_POLICY, and RELAY.
  */
 
 const crypto = require('crypto');
@@ -136,6 +137,14 @@ function buildDynamicTurnServer(turnConfig) {
  * setting that cannot be used: the app server then refuses to start, and the Worker says
  * it is not ready, so a bad value shows when it is deployed instead of to a visitor.
  */
+// RELAY: "on" (the default) or "off".
+function relayEnabled(settings = {}) {
+  const value = typeof settings.RELAY === 'string' ? settings.RELAY.trim().toLowerCase() : '';
+  if (!value || value === 'on') return true;
+  if (value === 'off') return false;
+  throw invalid('RELAY');
+}
+
 function createRuntimeConfig(settings = {}) {
   const text = (name) => (typeof settings[name] === 'string' ? settings[name].trim() : '');
   const iceServersJson = text('ICE_SERVERS_JSON');
@@ -143,7 +152,7 @@ function createRuntimeConfig(settings = {}) {
   const turnUrlsJson = text('TURN_URLS_JSON');
   const turnAuthSecret = text('TURN_AUTH_SECRET');
   const turnTtlSeconds = text('TURN_TTL_SECONDS');
-  const configBase = { v: 1 };
+  const configBase = { v: 1, ...(relayEnabled(settings) ? { relay: true } : {}) };
   let staticIceServers = null;
   let dynamicTurn = null;
   let icePolicy = null;
@@ -214,4 +223,5 @@ function createRuntimeConfig(settings = {}) {
 
 module.exports = {
   createRuntimeConfig,
+  relayEnabled,
 };

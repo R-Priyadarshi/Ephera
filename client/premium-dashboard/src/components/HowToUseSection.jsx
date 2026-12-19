@@ -190,11 +190,11 @@ const manualChapters = [
     intro: 'Most people never need these settings. They live under Advanced, in Network.',
     items: [
       ['Built-in STUN', 'Helps the two browsers discover a direct route through ordinary routers. It only exchanges addresses and never sees a file.'],
-      ['When the devices cannot connect directly', 'Strict firewalls, VPNs and some mobile carriers block direct connections. The public site then uses a small relay by itself, and the pill at the top says Connected through a relay. If even that fails, Ephera says so after a few seconds, and the room stays open so the other device can try again from a different network.'],
+      ['When the devices cannot connect directly', 'Strict firewalls, VPNs and some mobile carriers block direct connections. After a few seconds Ephera then carries the connection through its own relay, sealed so that the relay cannot read it, and the pill at the top says Connected through a relay. If even that fails, Ephera says so, and the room stays open so the other device can try again from a different network.'],
       ['ICE servers (JSON)', 'Accepts an RTCIceServer JSON array. Invalid JSON is rejected. A change applies to the next connection, not to one that is already open.'],
-      ['Only connect through a TURN relay', 'Forces every connection through a relay, for networks where nothing else works. It needs a relay to be configured; without one it cannot connect. The public Ephera site has a small one with a monthly allowance.'],
+      ['Only connect through a relay', 'Forces every connection through a relay: a TURN server you add here, or else Ephera\'s own relay.'],
       ['Include this network setup in the invite link', 'Copies your network settings into the invite. Leave it off unless the other device really needs them, because anyone who has the link can read them, a relay password too.'],
-      ['Hide my address', 'On the first screen. Everything then goes through Ephera\'s relay, so the other device sees the relay\'s address in place of yours. It uses the relay\'s monthly allowance, and the relay\'s operator still sees both addresses.'],
+      ['Hide my address', 'On the first screen. Everything then goes through Ephera\'s relay, so the other device sees the relay\'s address in place of yours. The relay cannot read what it carries, though like the rooms it sees the addresses of both devices.'],
       ['If the server link drops', 'Once the two devices are connected, losing the server does not interrupt a transfer. Ephera reconnects in the background.']
     ]
   },
@@ -253,7 +253,7 @@ const fixes = [
   ['The join code did not match', 'The code typed was not the one shown, so nothing was sent and the room closed. Create a room again for a new code.'],
   ['The passphrases do not match', 'Both boxes must hold exactly the same text, every dash included. Press Show on both devices and compare.'],
   ['The camera does not start', 'Allow camera access when the browser asks, keep the whole code in view, or use QR from a picture or paste the invite instead.'],
-  ['It never connects', 'Turn off any VPN and try a different network on one of the devices. The public site has a small relay for networks that block direct connections; when its monthly allowance is used up, such networks cannot connect until it renews.'],
+  ['It never connects', 'Turn off any VPN and try a different network on one of the devices. Where networks block direct connections, Ephera\'s own relay carries the connection; it has a daily allowance, and on a day that is used up, such networks cannot connect until midnight UTC.'],
   ['Too large for download mode', 'Download mode holds the file in memory and has a limit. Remove finished downloads to free space, or switch to Save to a folder.'],
   ['The invite link did not match', 'The link was changed on the way, or someone tried to get in between. Nothing was sent. Ask for a new invite and open it again.'],
   ['A file is marked Careful', 'It is named like a document, photo or video but is a program. Save it only if you trust the person who sent it.'],
@@ -268,7 +268,7 @@ const glossary = [
   ['Signaling', 'The introduction service that helps two browsers find each other.'],
   ['P2P', 'Peer to peer: one browser talks directly to the other.'],
   ['STUN', 'A helper that lets browsers discover a direct route through routers.'],
-  ['TURN', 'An optional relay for networks that block direct routes.'],
+  ['TURN', 'A relay of your own, tried before Ephera\'s on networks that block direct routes.'],
   ['Passphrase', 'The shared secret that encrypts files on top of the connection.'],
   ['Security code', 'Eight characters both screens show. The same on both means nobody is in between.'],
   ['Fingerprint', 'A short code worked out from a file\'s bytes. The same on both devices means the file arrived intact.'],

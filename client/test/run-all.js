@@ -32,6 +32,7 @@ import { runAlertsTest } from './alerts.test.js';
 import { runOfflineCodeTest } from './offline-code.test.js';
 import { runMlkemTest } from './mlkem.test.js';
 import { runPqLinkTest } from './pq-link.test.js';
+import { runRelayTest } from './relay.test.js';
 import { runFingerprintTest } from './fingerprint.test.js';
 import { runPdfDetailsTest } from './pdf-details.test.js';
 import { runOfficeDetailsTest } from './office-details.test.js';
@@ -78,6 +79,7 @@ async function main() {
   await runOfflineCodeTest();
   await runMlkemTest();
   await runPqLinkTest();
+  await runRelayTest();
   await runFingerprintTest();
   await runPdfDetailsTest();
   await runOfficeDetailsTest();

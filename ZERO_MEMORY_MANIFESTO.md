@@ -51,7 +51,8 @@ Ephera will **NEVER**:
 - Treat files as products to be managed
 - Build features around file organization or libraries
 - Create server-side file processing pipelines
-- Route file bytes through servers when peer-to-peer is possible
+- Route file bytes through servers when peer-to-peer is possible, unless the person asks to hide
+  their address
 - Prioritize convenience over the transport-only principle
 
 **Ephera exists only while information is in motion. When motion stops, Ephera disappears.**
@@ -91,8 +92,11 @@ Ephera will **NEVER**:
 ### Architecture
 
 - **Prefer WebRTC peer-to-peer** for all data transfer
-- **Servers exist only for signaling** and connection coordination
-- **No server may receive, relay, or inspect file bytes**
+- **Servers exist only for signaling, connection coordination, and the relay**
+- **No server may read, keep, or inspect file bytes.** Where two devices cannot reach each other
+  directly, or one hides its address, Ephera's relay (Stage 43) passes their connection on: each
+  message is sealed end to end before it leaves a device, held only while it is passed on, and
+  cannot be read, changed, dropped or replayed without the connection ending
 - **End-to-end encryption is mandatory**, not optional
 - **Wherever the server runs, it keeps nothing.** On Cloudflare (Stage 35) every room lives in
   one Durable Object's memory; its storage, the cache and every storage binding stay unused,

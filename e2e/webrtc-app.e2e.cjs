@@ -4115,12 +4115,16 @@ async function run() {
     }
 
     // If the other device drops out before a channel exists, the host keeps
-    // its room, so the invite it already shared still works.
+    // its room, so the invite it already shared still works. The device that drops out will
+    // only connect through a relay, and this server runs without Ephera's, so it never can.
     async function runHostKeepsRoomAfterEarlyLeaveScenario() {
       const label = 'host-keeps-room-after-early-leave';
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
       const roomJoinKey = generateRoomJoinKey(label);
       const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
+      const port = await getFreePort();
+      const server = await startAppServer(port, { RELAY: 'off' });
+      const base = `http://127.0.0.1:${port}`;
 
       const hostCtx = await newContext();
       const firstCtx = await newContext();
@@ -4131,12 +4135,12 @@ async function run() {
 
       try {
         console.log(`--- E2E (${label}): host creates the room ---`);
-        await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await host.goto(`${base}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
         await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
         const linkBefore = await host.evaluate(() => document.getElementById('join-link').value);
 
         console.log(`--- E2E (${label}): a device joins but can never connect (relay-only, no relay), then leaves ---`);
-        await first.goto(`${appBaseUrl}/index.html?e2e=1&role=join&icePolicy=relay&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await first.goto(`${base}/index.html?e2e=1&role=join&icePolicy=relay&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
         await first.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-joined', null, { timeout: 10_000 });
         // The host has started negotiating with it.
         await host.waitForFunction(() => document.getElementById('product-signal-label').textContent.includes('Connecting'), null, { timeout: 10_000 });
@@ -4161,7 +4165,7 @@ async function run() {
         }
 
         console.log(`--- E2E (${label}): a second device uses the same invite and connects ---`);
-        await second.goto(`${appBaseUrl}/index.html?e2e=1&role=join&autoReady=1&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
+        await second.goto(`${base}/index.html?e2e=1&role=join&autoReady=1&roomId=${encodeURIComponent(roomId)}${secretHash}`, { waitUntil: 'domcontentloaded' });
         await Promise.all([
           host.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
           second.waitForFunction(() => window.__epheraE2E.transportOpen === true, null, { timeout: 20_000 }),
@@ -4178,6 +4182,8 @@ async function run() {
         try { await hostCtx.close(); } catch {}
         try { await firstCtx.close(); } catch {}
         try { await secondCtx.close(); } catch {}
+        try { server.proc.kill('SIGINT'); } catch {}
+        await Promise.race([server.exited, sleep(3000)]);
       }
       console.log(`--- E2E (${label}) PASS: the invite survived an early drop-out ---`);
     }
@@ -4776,7 +4782,7 @@ async function run() {
     }
 
     // A host and a guest connected in one room with the same passphrase.
-    async function connectPair({ label, hostExtra = '', guestExtra = '', hostHash = '', guestHash = '', hostCtxOptions = null, guestCtxOptions = null, initScript = null, verify = true }) {
+    async function connectPair({ label, hostExtra = '', guestExtra = '', hostHash = '', guestHash = '', hostCtxOptions = null, guestCtxOptions = null, initScript = null, verify = true, base = appBaseUrl }) {
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
       const roomJoinKey = generateRoomJoinKey(label);
       const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
@@ -4788,9 +4794,9 @@ async function run() {
       }
       const host = await hostCtx.newPage();
       const guest = await guestCtx.newPage();
-      await host.goto(`${appBaseUrl}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${hostExtra}${secretHash}${hostHash}`, { waitUntil: 'domcontentloaded' });
+      await host.goto(`${base}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${hostExtra}${secretHash}${hostHash}`, { waitUntil: 'domcontentloaded' });
       await host.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.signaling === 'room-created', null, { timeout: 10_000 });
-      await guest.goto(`${appBaseUrl}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${guestExtra}${secretHash}${guestHash}`, { waitUntil: 'domcontentloaded' });
+      await guest.goto(`${base}/index.html?e2e=1&role=join&roomId=${encodeURIComponent(roomId)}${guestExtra}${secretHash}${guestHash}`, { waitUntil: 'domcontentloaded' });
       if (verify) await waitLinkVerified(host, guest);
       return { host, guest, hostCtx, guestCtx, roomId, roomJoinKey };
     }
@@ -5640,10 +5646,12 @@ async function run() {
     // connection gives the address away; without internet it is refused the same way.
     async function runHideAddressWithoutRelayScenario() {
       const label = 'hide-address-no-relay';
+      const port = await getFreePort();
+      const server = await startAppServer(port, { RELAY: 'off' });
       const ctx = await newContext();
       const page = await ctx.newPage();
       try {
-        await page.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+        await page.goto(`http://127.0.0.1:${port}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
         await page.evaluate(() => {
           const box = document.getElementById('hide-address');
           box.checked = true;
@@ -5666,8 +5674,174 @@ async function run() {
         }
       } finally {
         try { await ctx.close(); } catch {}
+        try { server.proc.kill('SIGINT'); } catch {}
+        await Promise.race([server.exited, sleep(3000)]);
       }
       console.log(`--- E2E (${label}) PASS: no relay, no room and no connection ---`);
+    }
+
+    // Stage 43: what a device sends the other one through the rooms, by kind, so a test can
+    // tell whether it ever gave out a description or an address.
+    function watchRouteSignals(page) {
+      const sent = [];
+      page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
+        let msg = null;
+        try { msg = JSON.parse(String(payload)); } catch { return; }
+        if (msg && msg.type === 'signal' && msg.payload) {
+          if (msg.payload.sdp) sent.push('description');
+          if (msg.payload.candidate) sent.push('candidate');
+        }
+      }));
+      return sent;
+    }
+
+    // Both devices of a pair connected through Ephera's relay, checked, and showing a code
+    // other than `old`.
+    function waitOnEpheraRelay(pages, old = '') {
+      return Promise.all(pages.map((page) => page.waitForFunction((was) => {
+        const s = window.__epheraE2E;
+        return s.transportOpen === true && s.passphraseVerified === true && s.epheraRelay === true
+          && s.route === 'relay' && !!s.securityCode && s.securityCode !== was;
+      }, old, { timeout: 25_000 })));
+    }
+
+    async function sameSecurityCode(label, pages) {
+      const codes = await Promise.all(pages.map((page) => page.evaluate(() => window.__epheraE2E.securityCode)));
+      if (codes.some((code) => code !== codes[0])) throw new Error(`${label}: the devices show different codes: ${codes.join(' / ')}`);
+      return codes[0];
+    }
+
+    // Stage 43: two devices with no direct route meet on Ephera's relay, show the same code
+    // and send a file sealed end to end. The link drops partway; the room brings them back,
+    // again on the relay, and the file continues from where the receiver had got to.
+    async function runRelayFallbackScenario() {
+      const label = 'relay-fallback';
+      const noDirect = '&noDirect=1&relayFallbackMs=1500';
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, hostExtra: noDirect, guestExtra: `${noDirect}&recvDelayMs=6`, verify: false });
+      const name = 'relayed.bin';
+      const body = crypto.randomBytes(8 * MIB);
+      try {
+        await waitOnEpheraRelay([sender, receiver]);
+        const first = await sameSecurityCode(label, [sender, receiver]);
+        const asked = await sender.evaluate(() => window.__epheraE2E.relayRequests || 0);
+        if (asked !== 1) throw new Error(`${label}: the device that made the room asked for the relay ${asked} times`);
+
+        await installFakeFolderPicker(receiver);
+        await receiver.evaluate(() => document.getElementById('pick-receive-folder').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await sendOneFile(sender, name, body);
+        await receiver.waitForFunction((n) => (window.__epheraE2E.recvBytes || 0) >= n, 2 * MIB, { timeout: 40_000 });
+        await receiver.evaluate(() => window.__epheraE2E.dropLink());
+
+        await waitOnEpheraRelay([sender, receiver], first);
+        await sameSecurityCode(label, [sender, receiver]);
+        await sender.waitForFunction(() => (window.__epheraE2E.deliveredSavedCount || 0) === 1, null, { timeout: 60_000 });
+        const after = await Promise.all([sender, receiver].map((page) => resumeState(page)));
+        if (after[0].resumedOut !== 1 || after[1].resumedIn !== 1 || after[0].outOffset !== after[1].inOffset || after[0].outOffset < MIB) {
+          throw new Error(`${label}: the file did not continue where it stopped: ${JSON.stringify(after.map((s) => [s.resumedOut, s.resumedIn, s.outOffset, s.inOffset]))}`);
+        }
+        const saved = await receiver.evaluate((n) => window.__epheraFakeFs.sha256(n), name);
+        if (saved !== sha256Hex(body)) throw new Error(`${label}: the saved file differs from the one sent`);
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: on the relay with one code, through a drop and back ---`);
+    }
+
+    // Stage 43: hiding an address with no TURN server goes through Ephera's relay, and the
+    // hiding device never sends the other one a description or an address: once as the
+    // device that made the room, once as the one that joined.
+    async function runHideAddressOnEpheraRelayScenario() {
+      for (const hiding of ['host', 'guest']) {
+        const label = `hide-address-ephera-relay-${hiding}`;
+        const hostCtx = await newContext();
+        const guestCtx = await newContext({ acceptDownloads: true });
+        const host = await hostCtx.newPage();
+        const guest = await guestCtx.newPage();
+        const hider = hiding === 'host' ? host : guest;
+        const sent = watchRouteSignals(hider);
+        const hide = (page) => page.evaluate(() => {
+          const box = document.getElementById('hide-address');
+          box.checked = true;
+          box.dispatchEvent(new Event('change'));
+        });
+        try {
+          await host.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+          if (hiding === 'host') await hide(host);
+          await host.evaluate(() => document.getElementById('launchpad-host').click());
+          await host.waitForFunction(() => window.__epheraE2E.signaling === 'room-created', null, { timeout: 20_000 });
+          const room = await host.evaluate(() => ({
+            roomId: document.getElementById('room-id').value,
+            roomJoinKey: document.getElementById('room-join-key').value,
+            passphrase: document.getElementById('passphrase').value,
+          }));
+          await guest.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+          if (hiding === 'guest') await hide(guest);
+          await guest.evaluate((r) => {
+            document.getElementById('room-id').value = r.roomId;
+            document.getElementById('room-join-key').value = r.roomJoinKey;
+            document.getElementById('passphrase').value = r.passphrase;
+            document.getElementById('join-room').click();
+          }, room);
+          await waitOnEpheraRelay([host, guest]);
+          await sameSecurityCode(label, [host, guest]);
+
+          await guest.evaluate(() => document.getElementById('ready-download').click());
+          await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+          const body = crypto.randomBytes(300_000);
+          await selectAndSend(host, [{ name: 'hidden.bin', mimeType: 'application/octet-stream', buffer: body }]);
+          await expectFingerprintsMatch(label, [['host', host], ['guest', guest]], body);
+          await hider.waitForFunction(
+            () => document.getElementById('product-signal-label').textContent === 'Connected, your address hidden',
+            null,
+            { timeout: 15_000 }
+          );
+          if (sent.length) throw new Error(`${label}: the hiding device sent ${sent.join(', ')}`);
+        } finally {
+          try { await hostCtx.close(); } catch {}
+          try { await guestCtx.close(); } catch {}
+        }
+        console.log(`--- E2E (${label}) PASS: through Ephera's relay, and nothing of its address sent ---`);
+      }
+    }
+
+    // Stage 43: when the day's allowance is spent, an attempt that needs the relay ends on
+    // both devices at once, and both say why and when it is back.
+    async function runRelayLimitScenario() {
+      const label = 'relay-limit';
+      const port = await getFreePort();
+      const server = await startAppServer(port, { RELAY_MESSAGES_PER_DAY: '1' });
+      const base = `http://127.0.0.1:${port}`;
+      const noDirect = '&noDirect=1&relayFallbackMs=1500';
+      try {
+        // The first pair uses up the allowance; it is counted when their session ends.
+        const spent = await connectPair({ label: `${label}-spend`, hostExtra: noDirect, guestExtra: noDirect, verify: false, base });
+        await waitOnEpheraRelay([spent.host, spent.guest]);
+        await spent.hostCtx.close();
+        await spent.guestCtx.close();
+
+        const late = await connectPair({ label, hostExtra: noDirect, guestExtra: noDirect, verify: false, base });
+        try {
+          const told = (page) => page.waitForFunction(() => {
+            const notice = document.getElementById('notice');
+            return !notice.hidden && document.getElementById('notice-title').textContent === 'Could not connect to the other device'
+              && notice.textContent.includes('carried all it can for today') && notice.textContent.includes('midnight UTC');
+          }, null, { timeout: 15_000 });
+          const started = Date.now();
+          await Promise.all([told(late.host), told(late.guest)]);
+          if (Date.now() - started > 10_000) throw new Error(`${label}: the devices were told only after ${Date.now() - started} ms`);
+          const kept = await late.host.evaluate(() => window.__epheraE2E.signalingConnected === true && !!document.getElementById('join-link').value);
+          if (!kept) throw new Error(`${label}: the host lost its room`);
+        } finally {
+          try { await late.hostCtx.close(); } catch {}
+          try { await late.guestCtx.close(); } catch {}
+        }
+      } finally {
+        try { server.proc.kill('SIGINT'); } catch {}
+        await Promise.race([server.exited, sleep(3000)]);
+      }
+      console.log(`--- E2E (${label}) PASS: both devices told the relay is spent until midnight UTC ---`);
     }
 
     // Stage 37: the hiding device uses only the relay, and the other device is never told
@@ -7964,19 +8138,23 @@ async function run() {
         }
 
         console.log(`--- E2E (${label}): network settings, and what the line under them says ---`);
+        // Without a TURN server, the line names what is left when there is no direct route:
+        // Ephera's relay where the server runs one (Stage 43), and otherwise nothing.
+        const epheraRelay = await host.evaluate(async () => (await (await fetch('/runtime-config', { cache: 'no-store' })).json()).relay === true);
+        const noTurn = epheraRelay ? 'Ephera’s relay when there is no direct route' : 'STUN only, no TURN relay';
         const iceBefore = await read(host, 'ice-state');
-        if (!/^ICE servers: \d+ · (?:server default|built-in default) · (?:TURN relay available|STUN only, no TURN relay)$/.test(iceBefore)) {
+        if (!new RegExp(`^ICE servers: \\d+ · (?:server default|built-in default) · (?:TURN relay available|${noTurn})$`).test(iceBefore)) {
           throw new Error(`Network line: ${iceBefore}`);
         }
         await setIce('[{"urls":"stun:stun.example.test:3478"}]');
-        await waitText(host, 'ice-state', /^ICE servers: 1 · custom · STUN only, no TURN relay$/);
+        await waitText(host, 'ice-state', exactly(`ICE servers: 1 · custom · ${noTurn}`));
         await host.check('#include-ice-link');
         let parts = await joinLinkParts();
         if (!String(parts.hash.iceServers).includes('stun:stun.example.test:3478') || /ice/i.test(parts.query)) {
           throw new Error(`Invite link with the network setup: ${JSON.stringify(parts)}`);
         }
         await host.check('#ice-relay-only');
-        await waitText(host, 'ice-state', /^Relay-only policy requires a configured TURN server$/);
+        await waitText(host, 'ice-state', exactly(epheraRelay ? 'No TURN server: connections go through Ephera’s relay' : 'Relay-only policy requires a configured TURN server'));
         await waitText(host, 'status', /^ICE policy updated \(reconnect to apply\)$/);
         if ((await joinLinkParts()).hash.icePolicy !== 'relay') throw new Error('The invite link does not ask for the relay only');
         await setIce('[{"urls":"turn:turn.example.test:3478","username":"u","credential":"p"}]');
@@ -8098,7 +8276,7 @@ async function run() {
         await host.click('#language-switch');
         await host.waitForFunction(() => document.documentElement.lang === 'hi' && !document.documentElement.classList.contains('translating'), null, { timeout: 10_000 });
         const hindi = await textsOf(host);
-        const left = hindi.map((t, i) => [readouts[i], t, t.split(owner[1]).join('').replace(/\b(?:crypto|p2p|ICE|TURN|STUN|ML-KEM-768|X25519|v\d+)\b/g, '')])
+        const left = hindi.map((t, i) => [readouts[i], t, t.split(owner[1]).join('').replace(/\b(?:crypto|p2p|ICE|TURN|STUN|ML-KEM-768|X25519|Ephera|v\d+)\b/g, '')])
           .filter(([, t, rest]) => !/[\u0900-\u097F]/.test(t) || /[A-Za-z]{2,}/.test(rest));
         if (left.length) throw new Error(`Readouts left in English: ${JSON.stringify(left)}`);
         await host.click('#language-switch');
@@ -8490,6 +8668,7 @@ async function run() {
       });
       await runInvitePackageInvalidScenario();
       await runAdvancedPanelScenario();
+      await runRelayFallbackScenario();
       await runHindiScenario();
       return;
     }
@@ -8573,6 +8752,8 @@ async function run() {
       await runQuantumSafeScenario();
       await runCleanEveryFileScenario();
       await runHideAddressWithoutRelayScenario();
+      await runRelayFallbackScenario();
+      await runHideAddressOnEpheraRelayScenario();
       await runAlertsScenario();
       await runInviteLinkCheckScenario();
       await runScanCheckScenario();
@@ -8740,6 +8921,8 @@ async function run() {
       await runPauseSpeedZipScenario();
       await runAdvancedPanelScenario();
       await runHindiScenario();
+      await runRelayFallbackScenario();
+      await runHideAddressOnEpheraRelayScenario();
 
       if (PERF) {
         await runScenario({
@@ -8959,6 +9142,9 @@ async function run() {
     await runQuantumSafeScenario();
     await runCleanEveryFileScenario();
     await runHideAddressWithoutRelayScenario();
+    await runRelayFallbackScenario();
+    await runHideAddressOnEpheraRelayScenario();
+    await runRelayLimitScenario();
     await runAlertsScenario();
     await runInviteLinkCheckScenario();
     await runScanCheckScenario();

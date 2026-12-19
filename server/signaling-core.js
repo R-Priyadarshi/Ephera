@@ -455,6 +455,8 @@ function attachSignaling(wss, options = {}) {
   );
 
   const rooms = createRoomStore({ waitingTtlMs });
+  // Stage 43: tickets for Ephera's relay (relay-desk.js), when this server has one.
+  const relayDesk = options.relayDesk || null;
   const ipConnectionCounts = new Map();
   const ipMessageRates = new Map();
   const ipRoomOps = new Map();
@@ -487,6 +489,7 @@ function attachSignaling(wss, options = {}) {
     }
 
     const leavingPeerId = room.peerIds.get(socket) || null;
+    if (relayDesk) relayDesk.forgetPeer(leavingPeerId);
     for (const peer of roomAudience(room, socket)) {
       safeSend(peer, { type: 'peer-left', roomId, peerId: leavingPeerId });
     }
@@ -1236,6 +1239,50 @@ function attachSignaling(wss, options = {}) {
               payload, // opaque relay only
             });
           }
+          break;
+        }
+
+        // Stage 43: the device that offers a connection asks for Ephera's relay when the two
+        // cannot reach each other directly, or when an address is to stay hidden. Between the
+        // same two devices a signal may pass between: the owner and one guest. Each gets a
+        // ticket for the same session; the relay joins the two sockets that show them.
+        case 'relay': {
+          const room = state.currentRoomId ? rooms.getRoom(state.currentRoomId) : null;
+          if (!room) {
+            safeSend(socket, { type: 'error', message: 'Not in a room' });
+            return;
+          }
+          const to = typeof message.to === 'string' ? message.to : '';
+          const fromOwner = !!(room.ownerPeerId && room.ownerPeerId === state.peerId);
+          let target = null;
+          for (const [peer, peerId] of room.peerIds) {
+            if (to && peerId === to && peer !== socket && (fromOwner || peerId === room.ownerPeerId)) target = peer;
+          }
+          if (!target || target.readyState !== 1) {
+            safeSend(socket, { type: 'relay-unavailable', roomId: room.id, peer: to, reason: 'gone' });
+            return;
+          }
+          // Both devices hear why there is no relay, so that neither waits for one.
+          const unavailable = (reason) => {
+            safeSend(socket, { type: 'relay-unavailable', roomId: room.id, peer: to, reason });
+            safeSend(target, { type: 'relay-unavailable', roomId: room.id, peer: state.peerId, reason });
+          };
+          if (!relayDesk) {
+            unavailable('off');
+            return;
+          }
+          if (!consumeRoomOpBudget(clientIp).ok) {
+            unavailable('busy');
+            return;
+          }
+          const issued = relayDesk.issue(state.peerId, to);
+          if (!issued) {
+            unavailable(relayDesk.open() ? 'busy' : 'limit');
+            return;
+          }
+          const ticket = { type: 'relay', roomId: room.id, session: issued.session };
+          safeSend(socket, { ...ticket, peer: to, role: 'a', token: issued.a });
+          safeSend(target, { ...ticket, peer: state.peerId, role: 'b', token: issued.b });
           break;
         }
 

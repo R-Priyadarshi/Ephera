@@ -11,12 +11,27 @@
  * app server (server/signaling-core.js). It keeps them in memory only and never touches the
  * storage Cloudflare gives it: when the last socket closes, Cloudflare drops the object and
  * nothing of it remains.
+ *
+ * Stage 43: /relay, Ephera's own relay, is one more object per relay session (RelayPipe),
+ * made where the first of its two devices reaches Cloudflare. It joins the two sockets whose
+ * tickets the rooms handed out (server/relay-desk.js) and passes each sealed message on as
+ * it is, like server/relay.js on the app server. It too keeps nothing.
  */
 
 import { DurableObject } from 'cloudflare:workers';
 import { EventEmitter } from 'node:events';
 import { attachSignaling } from '../../server/signaling-core.js';
-import { createRuntimeConfig } from '../../server/runtime-config.js';
+import { createRuntimeConfig, relayEnabled } from '../../server/runtime-config.js';
+import {
+  createRelayDesk,
+  isRelaySession,
+  RELAY_CLOSE_LIMIT,
+  RELAY_CLOSE_PEER_GONE,
+  RELAY_CLOSE_REFUSED,
+  RELAY_MAX_MESSAGE_BYTES,
+  RELAY_READY,
+  RELAY_REPORT_EVERY,
+} from '../../server/relay-desk.js';
 import { SECURITY_HEADERS, STRICT_TRANSPORT_SECURITY } from '../../server/security-headers.js';
 
 const OPEN = 1;
@@ -99,19 +114,56 @@ function positiveNumber(value) {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
+// What the relay may pass in a UTC day. Cloudflare's free plan allows 100,000 Durable Object
+// requests a day, rooms and relay together, past which connecting fails until 00:00 UTC.
+// Cloudflare bills 20 incoming WebSocket messages as one request but does not say that the
+// free plan counts them so; this allowance leaves the rooms half of the day's requests even
+// if every message counts as one. A transfer takes about 18 messages a megabyte (64 KB frames
+// and an acknowledgement every eight), so this is about 2.7 GB a day.
+const RELAY_MESSAGES_PER_DAY = 50_000;
+
+// RELAY=off turns the relay off; a value that cannot be read leaves it off (and /readyz
+// fails, through createRuntimeConfig).
+function relayOn(env) {
+  try {
+    return relayEnabled(env);
+  } catch {
+    return false;
+  }
+}
+
+function rooms(env) {
+  return env.SIGNALING.getByName('ephera');
+}
+
 export class Signaling extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     // Stands in for the `ws` WebSocketServer the core runs on elsewhere.
     this.server = new EventEmitter();
     this.server.clients = new Set();
+    this.relayDesk = relayOn(env)
+      // RELAY_MESSAGES_PER_DAY in the environment is for the tests only (cloudflare/test).
+      ? createRelayDesk({ messagesPerDay: positiveNumber(env.RELAY_MESSAGES_PER_DAY) || RELAY_MESSAGES_PER_DAY })
+      : null;
     attachSignaling(this.server, {
       enforceSameOrigin: true,
       // Cloudflare names the visitor in CF-Connecting-IP; no proxy header is read.
       trustProxy: 0,
       // For the tests only (cloudflare/test): production uses the core's defaults.
       pingIntervalMs: positiveNumber(env.PING_INTERVAL_MS),
+      relayDesk: this.relayDesk,
     });
+  }
+
+  // Asked by a RelayPipe (below), never from outside: which side a relay ticket is for, once.
+  admitRelay(session, token) {
+    return this.relayDesk ? this.relayDesk.admit(session, token) : null;
+  }
+
+  // Told by a RelayPipe how many messages it has passed. False once today's are spent.
+  countRelay(n) {
+    return this.relayDesk ? this.relayDesk.count(n) : false;
   }
 
   async fetch(request) {
@@ -132,6 +184,89 @@ export class Signaling extends DurableObject {
       },
     });
     return new Response(null, { status: 101, webSocket: page });
+  }
+}
+
+/**
+ * One relay session (Stage 43): the two devices' sockets, by the side of their tickets, 'a'
+ * and 'b'. The sockets use Cloudflare's hibernation, so the object is billed only while it
+ * passes a message on, and between messages it may be dropped from memory. What it needs
+ * stays with the sockets, in memory, for as long as they are open: the side of each is its
+ * tag, and how many messages it has sent since the last report is its attachment, so a pipe
+ * that goes quiet loses none of its count.
+ */
+export class RelayPipe extends DurableObject {
+  socketFor(role) {
+    return this.ctx.getWebSockets(role).find((ws) => ws.readyState === OPEN) || null;
+  }
+
+  async fetch(request) {
+    if (request.headers.get('Upgrade') !== 'websocket') return new Response(null, { status: 426 });
+    const url = new URL(request.url);
+    const role = await rooms(this.env).admitRelay(url.searchParams.get('s'), url.searchParams.get('t'));
+    if (role !== 'a' && role !== 'b') return new Response(null, { status: 403 });
+    const [page, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server, [role]);
+    server.serializeAttachment(0);
+    const a = this.socketFor('a');
+    const b = this.socketFor('b');
+    if (a && b) {
+      a.send(RELAY_READY);
+      b.send(RELAY_READY);
+    }
+    return new Response(null, { status: 101, webSocket: page });
+  }
+
+  async webSocketMessage(ws, message) {
+    // Only sealed binary messages are carried, and only between two devices that are both
+    // here.
+    const [role] = this.ctx.getTags(ws);
+    const peer = this.socketFor(role === 'a' ? 'b' : 'a');
+    if (typeof message === 'string' || message.byteLength > RELAY_MAX_MESSAGE_BYTES || !peer) {
+      this.closeAll(peer ? RELAY_CLOSE_REFUSED : RELAY_CLOSE_PEER_GONE);
+      return;
+    }
+    peer.send(message);
+    const sent = (ws.deserializeAttachment() || 0) + 1;
+    ws.serializeAttachment(sent);
+    if (sent + (peer.deserializeAttachment() || 0) >= RELAY_REPORT_EVERY && !(await this.report())) {
+      this.closeAll(RELAY_CLOSE_LIMIT);
+    }
+  }
+
+  async webSocketClose(ws) {
+    await this.ended(ws);
+  }
+
+  async webSocketError(ws) {
+    await this.ended(ws);
+  }
+
+  // One socket closed: the other device is told it has gone.
+  async ended(ws) {
+    try { ws.close(); } catch {}
+    this.closeAll(RELAY_CLOSE_PEER_GONE);
+    await this.report(new Set([ws, ...this.ctx.getWebSockets()]));
+  }
+
+  // Tells the rooms how many messages have passed since the last report, and starts the
+  // count again. False once today's allowance is spent.
+  async report(sockets = this.ctx.getWebSockets()) {
+    let n = 0;
+    for (const ws of sockets) {
+      try {
+        n += ws.deserializeAttachment() || 0;
+        ws.serializeAttachment(0);
+      } catch {}
+    }
+    return n > 0 ? rooms(this.env).countRelay(n) : true;
+  }
+
+  closeAll(code) {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== OPEN) continue;
+      try { ws.close(code); } catch {}
+    }
   }
 }
 
@@ -179,7 +314,17 @@ export default {
       // Nearby devices and the limits per visitor go by the address Cloudflare names each
       // visitor with. A socket without one cannot be told apart from strangers: refused.
       if (!request.headers.get('CF-Connecting-IP')) return respond(403, 'Forbidden');
-      return env.SIGNALING.getByName('ephera').fetch(request);
+      return rooms(env).fetch(request);
+    }
+
+    // Stage 43: one relay session's socket goes to that session's own object. The ticket is
+    // checked there, by the rooms that handed it out.
+    if (pathname === '/relay') {
+      const session = new URL(request.url).searchParams.get('s');
+      if (request.headers.get('Upgrade') !== 'websocket' || !relayOn(env) || !isRelaySession(session)) {
+        return respond(404, 'Not Found');
+      }
+      return env.RELAY_PIPE.getByName(session).fetch(request);
     }
 
     if (pathname === '/healthz') {

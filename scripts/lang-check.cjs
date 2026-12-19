@@ -23,7 +23,7 @@ const SAME_EVERYWHERE = [
   'LocalSend', 'PairDrop', 'Wormhole', 'WeTransfer', 'AirDrop', 'Quick Share', 'Google', 'Apple', 'Word', 'Excel',
   'PowerPoint', 'OpenDocument', 'Office', 'Esc', 'Ctrl', 'Enter', 'Shift', 'ID', 'URL', 'UTF-8', 'EFF', 'Start', 'Dock',
   'Share', 'Add to Home Screen', 'Add to Home screen', 'Add to Dock', 'File', 'Install app', 'Install Ephera', 'RTCIceServer',
-  'IP', 'CRC',
+  'IP', 'CRC', 'UTC',
 ];
 const ALLOWED = new RegExp(
   `(?<![A-Za-z])(?:${SAME_EVERYWHERE.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/-/g, '[-\u2011]')).join('|')})(?![A-Za-z])`,

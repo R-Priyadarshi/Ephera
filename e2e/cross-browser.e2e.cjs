@@ -14,6 +14,9 @@
  * proof, flow control, receipts and download mode interoperate between
  * engines, not just between two copies of the same one.
  *
+ * Then each engine connects once more as the host with its address hidden, so through
+ * Ephera's relay (Stage 43), to the next engine, and the same files go both ways.
+ *
  * Before the pairings, each engine walks through the front door on its own:
  * the landing page behind the intro that opens by itself, the landing page
  * fetched only when a visit needs it, and the QR code drawn by a library that
@@ -222,8 +225,8 @@ async function runFrontDoor({ baseUrl, engine }) {
   console.log(`PASS ${label}: intro opens by itself, landing page and QR code are fetched when needed, Hindi on request`);
 }
 
-async function runPair({ baseUrl, host, joiner, byCode }) {
-  const label = `${host.name} -> ${joiner.name} ${byCode ? 'by code' : 'by link'}`;
+async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
+  const label = `${host.name} -> ${joiner.name} ${byCode ? 'by code' : 'by link'}${hideAddress ? ', address hidden, through Ephera’s relay' : ''}`;
   const hostContext = await host.browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
   const joinContext = await joiner.browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
   const hostErrors = [];
@@ -234,8 +237,16 @@ async function runPair({ baseUrl, host, joiner, byCode }) {
   watchErrors(joinPage, joinErrors);
 
   try {
-    // 1. Host creates a room.
+    // 1. Host creates a room, with its address hidden when asked: with no TURN server that
+    //    goes through Ephera's relay (Stage 43), whose sealing two engines have to agree on.
     await hostPage.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'domcontentloaded' });
+    if (hideAddress) {
+      await hostPage.evaluate(() => {
+        const box = document.getElementById('hide-address');
+        box.checked = true;
+        box.dispatchEvent(new Event('change'));
+      });
+    }
     await hostPage.locator('#launchpad-host').click();
     await hostPage.locator('#invite-card').waitFor({ state: 'visible', timeout: 15_000 });
 
@@ -265,6 +276,14 @@ async function runPair({ baseUrl, host, joiner, byCode }) {
         `host (${host.name}): ${JSON.stringify(hostView)}`,
         `joiner (${joiner.name}): ${JSON.stringify(joinView)}`,
       ].join('\n'));
+    }
+
+    if (hideAddress) {
+      await hostPage.waitForFunction(
+        () => document.getElementById('product-signal-label').textContent === 'Connected, your address hidden',
+        null,
+        { timeout: 15_000 },
+      );
     }
 
     // The folder choice must only be offered where the browser can honour it.
@@ -354,6 +373,13 @@ async function main() {
         await runPair({ baseUrl, host, joiner, byCode: hostIndex > joinerIndex });
         ran += 1;
       }
+    }
+    // Through Ephera's relay, each engine once as the host and once as the other device.
+    for (const [index, host] of engines.entries()) {
+      const joiner = engines[(index + 1) % engines.length];
+      if (joiner === host) continue;
+      await runPair({ baseUrl, host, joiner, byCode: false, hideAddress: true });
+      ran += 1;
     }
 
     console.log(`PASS cross-browser gate: ${ran} pairing(s) across ${engines.map((e) => e.name).join(', ')}${skipped.length ? `; skipped ${skipped.map((s) => s.name).join(', ')}` : ''}`);

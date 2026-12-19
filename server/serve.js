@@ -23,7 +23,7 @@ const path = require('path');
 const net = require('net');
 const { createSignalingServer } = require('./signaling');
 const { serveStatic } = require('./static');
-const { createRuntimeConfig } = require('./runtime-config');
+const { createRuntimeConfig, relayEnabled } = require('./runtime-config');
 const { SECURITY_HEADERS, STRICT_TRANSPORT_SECURITY } = require('./security-headers');
 
 const ROOT = path.join(__dirname, '..');
@@ -222,10 +222,12 @@ function trackSocket(socket) {
   });
 }
 
-// Same-origin signaling is the default deployment target.
+// Same-origin signaling is the default deployment target. Ephera's relay (Stage 43) runs at
+// /relay unless RELAY=off; createRuntimeConfig above has already refused any other value.
 signaling = createSignalingServer({
   server,
   enforceSameOrigin,
+  relay: relayEnabled(process.env),
 });
 
 signaling.ready

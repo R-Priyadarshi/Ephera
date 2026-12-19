@@ -372,5 +372,22 @@
   - Cleaning happens on the device before sending; a file that cannot be cleaned without
     breaking it is sent as it is, and the summary says so
   - Nothing of this is kept anywhere but the page's memory
+- Ephera's Relay (Stage 43):
+  - Data goes through the relay only when no direct route has opened (8 seconds, or the
+    connection has failed), or when a device hides its address or takes only relays and has no
+    TURN server of its own
+  - Only the device that made the room asks for a relay session, after it has closed its own
+    direct attempt, so two devices are never left on different routes
+  - Nothing leaves a device for the relay unsealed: AES-256-GCM, keys from the devices' own
+    ML-KEM-768 and X25519 exchange, a counter in every nonce; a record that does not open, in
+    the order it was sealed, ends the connection
+  - The security code and the passphrase proof are bound to the relay exchange, whose first
+    part is committed to before the second is seen
+  - A device hiding its address on the relay sends the other no description and no candidate
+  - The relay passes binary messages between the two holders of one session's tickets and
+    nothing else; a ticket is good once, for 60 seconds; it keeps nothing, and its daily count
+    lives in memory only (attached to the sockets on Cloudflare, never in storage)
+  - Past the day's allowance, sessions end and new ones are refused until 00:00 UTC, and both
+    devices are told why
 
 If a behavior is not listed here, it is forbidden.

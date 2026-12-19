@@ -1,11 +1,17 @@
 // The site (Stage 35): Cloudflare Pages serves ./dist, built by scripts/build-cloudflare.cjs,
-// at https://ephera.pages.dev, and passes /signal, /healthz, /readyz and /runtime-config
-// to the Worker that keeps the rooms (../worker/wrangler.jsonc) through the ROOMS binding.
+// at https://ephera.pages.dev, and passes /signal, /relay, /healthz, /readyz and
+// /runtime-config to the Worker that keeps the rooms (../worker/wrangler.jsonc) through the
+// ROOMS binding. A preview (any branch but main) talks to a Worker of its own,
+// ephera-preview, deployed from the same files, so a stage can be tried end to end without
+// touching the live site's rooms.
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "ephera",
   "pages_build_output_dir": "./dist",
   "compatibility_date": "2026-12-01",
   "services": [{ "binding": "ROOMS", "service": "ephera" }],
+  "env": {
+    "preview": { "services": [{ "binding": "ROOMS", "service": "ephera-preview" }] }
+  },
   "send_metrics": false
 }

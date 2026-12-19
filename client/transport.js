@@ -9,6 +9,8 @@
  * - Safe under concurrent senders
  */
 
+import { RelayChannel, RELAY_QUIET_MS } from './relay.js';
+
 // Pause sending when buffer exceeds this threshold
 const BUFFER_HIGH_WATERMARK = 4 * 1024 * 1024;
 
@@ -35,13 +37,14 @@ const START_OVER_WAITS_MS = [250, 1000];
  * its count with it, which is why pairs are compared one by one and never summed.
  */
 class LinkLiveness {
-  constructor(now) {
+  constructor(now, quietMs = LIVENESS_QUIET_MS) {
     this._pairs = new Map();
     this._heardAt = now;
+    this._quietMs = quietMs;
   }
 
-  // `pairs`: candidate pair id → bytes received. False once nothing new has come for
-  // LIVENESS_QUIET_MS.
+  // `pairs`: candidate pair id → bytes received. False once nothing new has come for the
+  // quiet time.
   sample(pairs, now) {
     for (const [id, bytes] of pairs) {
       if (bytes > (this._pairs.get(id) || 0)) {
@@ -50,7 +53,7 @@ class LinkLiveness {
       }
     }
     this._pairs = pairs;
-    return now - this._heardAt < LIVENESS_QUIET_MS;
+    return now - this._heardAt < this._quietMs;
   }
 }
 
@@ -63,8 +66,15 @@ function receivedBytesByPair(report) {
 }
 
 const DEFAULT_ICE_SERVERS = Object.freeze([
-  Object.freeze({ urls: 'stun:stun.l.google.com:19302' }),
+  Object.freeze({ urls: 'stun:stun.cloudflare.com:3478' }),
 ]);
+
+// The two certificates in a connection description, as `sha-256 AB:CD:…`.
+function readCertificateFingerprint(description) {
+  const sdp = description && typeof description.sdp === 'string' ? description.sdp : '';
+  const match = sdp.match(/^a=fingerprint:(\S+) ([0-9A-Fa-f:]+)\s*$/m);
+  return match ? `${match[1].toLowerCase()} ${match[2].toUpperCase()}` : '';
+}
 
 class EpheraTransport {
   constructor(signaling, iceServers = DEFAULT_ICE_SERVERS, rtcConfig = null) {
@@ -84,6 +94,8 @@ class EpheraTransport {
 
     this.pc = null;
     this.channel = null;
+    // Stage 43: true once the connection goes through Ephera's relay (openRelay).
+    this.relay = false;
 
     this.destroyed = false;
 
@@ -303,7 +315,7 @@ class EpheraTransport {
   }
 
   async addIceCandidate(candidate) {
-    if (this.destroyed) return;
+    if (this.destroyed || this.relay) return;
     if (!candidate) return;
     if (this._remoteIce.length < 512) this._remoteIce.push(candidate);
 
@@ -320,6 +332,40 @@ class EpheraTransport {
       // Queue and retry on next drain.
       if (this._pendingIce.length < 512) this._pendingIce.push(candidate);
     }
+  }
+
+  /* ---------------- Ephera's relay (Stage 43) ---------------- */
+
+  // No longer tries to reach the other device directly: the peer connection is closed
+  // without a word, and the connection waits for a relay ticket (openRelay).
+  awaitRelay() {
+    if (this.destroyed) return;
+    this._closePeerConnection();
+    this.relay = true;
+  }
+
+  // Carries the connection through Ephera's relay (client/relay.js) from here on.
+  openRelay(url, ticket) {
+    if (this.destroyed) return;
+    this._closePeerConnection();
+    this.relay = true;
+    this.channel = new RelayChannel(url, ticket);
+    this._bindChannel();
+  }
+
+  // What the security code and the join-code check are worked out from: the certificates
+  // of a direct connection, or what each device sent to set up the relay. Null until both
+  // are known.
+  certificates() {
+    if (this.relay) return this.channel && this.channel.readyState === 'open' ? this.channel.certificates : null;
+    const local = readCertificateFingerprint(this.pc && this.pc.localDescription);
+    const remote = readCertificateFingerprint(this.pc && this.pc.remoteDescription);
+    return local && remote ? { local, remote } : null;
+  }
+
+  // How long the link may stay without a byte from the other device.
+  get quietMs() {
+    return this.relay ? RELAY_QUIET_MS : LIVENESS_QUIET_MS;
   }
 
   /**
@@ -428,27 +474,38 @@ class EpheraTransport {
    */
   startLiveness(beat) {
     if (this.destroyed || this._beatTimer || !(beat instanceof Uint8Array)) return;
-    this._liveness = new LinkLiveness(performance.now());
+    this._liveness = new LinkLiveness(performance.now(), this.quietMs);
     this._beatTimer = setInterval(() => { this._beat(beat); }, LIVENESS_BEAT_MS);
   }
 
   async _beat(beat) {
-    if (this.destroyed || this._beatBusy || !this.pc || !this.channel || this.channel.readyState !== 'open') return;
+    const channel = this.channel;
+    if (this.destroyed || this._beatBusy || !channel || channel.readyState !== 'open') return;
+    // Through the relay a beat a second would cost a message a second: the channel asks for
+    // a word only once the other device has gone quiet (client/relay.js).
+    if (this.relay) {
+      channel.ping();
+      this._sample(new Map([['relay', channel.bytesReceived]]));
+      return;
+    }
+    if (!this.pc) return;
     this._beatBusy = true;
     try {
-      this.channel.send(beat);
+      channel.send(beat);
       const pairs = receivedBytesByPair(await this.pc.getStats());
-      if (this.destroyed || pairs.size === 0) return;
-      if (!this._liveness.sample(pairs, performance.now())) {
-        this.wentSilent = true;
-        this._emit('close');
-        this.destroy();
-      }
+      if (!this.destroyed && pairs.size > 0) this._sample(pairs);
     } catch {
       // A send that fails ends the channel by itself, and stats that fail prove nothing.
     } finally {
       this._beatBusy = false;
     }
+  }
+
+  _sample(pairs) {
+    if (this._liveness.sample(pairs, performance.now())) return;
+    this.wentSilent = true;
+    this._emit('close');
+    this.destroy();
   }
 
   /* ---------------- Cleanup ---------------- */

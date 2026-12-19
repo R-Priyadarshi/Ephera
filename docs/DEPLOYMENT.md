@@ -5,12 +5,18 @@ Ephera is designed to be deployed as a **single origin**:
 - Static client: `GET /`
 - Signaling WebSocket: `WS /signal` (upgrade; the app server accepts it on any path)
 
-No file bytes ever transit the Ephera server (signaling only).
+- Ephera's relay: `WS /relay` (Stage 43), for two devices that cannot reach each other directly
 
-If you configure a TURN relay (optional, off by default), encrypted packets pass through that relay
-when two devices cannot reach each other directly. The relay sees ciphertext only: WebRTC's DTLS,
-plus AES-256-GCM underneath it when a passphrase is set. The public site has a small relay with
-a monthly allowance, set through `ICE_SERVERS_JSON` as a secret, never in this repository.
+File bytes pass through the server only on Ephera's relay, and only sealed: each message is
+encrypted end to end by the two devices (AES-256-GCM, keys from their own ML-KEM-768 and X25519
+exchange) before it leaves one, and the relay passes it on and keeps nothing. `RELAY=off` turns
+it off; `RELAY_MESSAGES_PER_DAY` caps what it passes in a UTC day (no cap on the app server
+unless set; 50,000 messages on Cloudflare, see `cloudflare/worker/worker.js`).
+
+A TURN server is optional and off by default. If one is configured (`ICE_SERVERS_JSON`, or the
+TURN variables below), the devices use it in place of Ephera's relay; it sees ciphertext only,
+WebRTC's DTLS, plus AES-256-GCM underneath it when a passphrase is set. The public site has none
+since Stage 43.
 
 ## Recommended Deployment
 
@@ -25,9 +31,11 @@ Why TLS matters:
 ## Cloudflare (The Public Site, Stage 35)
 
 The public site, https://ephera.pages.dev, runs on Cloudflare's free plan, which needs no card.
-Cloudflare Pages serves the files (`cloudflare/pages/`) and passes `/signal`, `/healthz`,
-`/readyz` and `/runtime-config` to one Worker with one Durable Object (`cloudflare/worker/`);
-the Worker's own `workers.dev` address only sends visitors on to the site. Unlike a free plan
+Cloudflare Pages serves the files (`cloudflare/pages/`) and passes `/signal`, `/relay`,
+`/healthz`, `/readyz` and `/runtime-config` to one Worker (`cloudflare/worker/`) with two kinds
+of Durable Object: `Signaling`, one object that holds every room, and `RelayPipe`, one object
+for each relay session. The Worker's own `workers.dev` address only sends visitors on to the
+site. Unlike a free plan
 that stops an idle app, it answers at once at any hour. Rooms live in the Durable Object's
 memory only; Workers Logs, traces, Logpush and source maps are off
 (`cloudflare/worker/wrangler.jsonc`).
@@ -38,7 +46,8 @@ Once:
 2. `npx --prefix cloudflare wrangler login`, which opens the browser to sign in to Cloudflare.
 3. `npx --prefix cloudflare wrangler pages project create ephera --production-branch main`;
    the site is then `https://ephera.pages.dev`.
-4. The relay, if any: `npx --prefix cloudflare wrangler secret put ICE_SERVERS_JSON --cwd cloudflare/worker`
+4. A TURN server of your own, if any, in place of Ephera's relay:
+   `npx --prefix cloudflare wrangler secret put ICE_SERVERS_JSON --cwd cloudflare/worker`
    reads the JSON from its input. `ICE_TRANSPORT_POLICY` and the `TURN_*` settings of the app
    server below work the same way.
 
@@ -53,11 +62,20 @@ Each release, after pushing the commit:
    check again then. The hourly `live-check` workflow keeps comparing.
 
 The free plan's limits (December 2026): 100,000 requests a day that run code, which only the
-four paths above do (a visit makes about three; files are free and unlimited). Pages passing a
+five paths above do (a visit makes about three; files are free and unlimited). Pages passing a
 request on to the Worker adds no request fee, by Cloudflare's pricing; whether it counts a
-second time toward this limit, Cloudflare does not say. And 100,000 Durable Object requests,
-where an incoming WebSocket message counts as one twentieth. Past either, connecting fails
-until 00:00 UTC while the page still loads. A deploy restarts the Durable Object, so rooms in
+second time toward this limit, Cloudflare does not say. And, for Durable Objects:
+
+- 100,000 requests. Cloudflare bills an incoming WebSocket message as one twentieth of a
+  request but does not say the free plan counts it so. The relay's daily allowance (50,000
+  messages, `RELAY_MESSAGES_PER_DAY` in `worker.js`) leaves the rooms half of the day even if
+  every message counts whole.
+- 13,000 GB-s of running time, each object counted at 128 MB. The rooms' object must stay in
+  memory while anyone is connected, since the rooms live nowhere else: at most 10,800 GB-s a
+  day, and from 4,700 to 7,000 in the week before Stage 43. A relay object hibernates between
+  messages and is billed only while it passes one on.
+
+Past any of them, connecting fails until 00:00 UTC while the page still loads. A deploy restarts the Durable Object, so rooms in
 its memory go: connected devices keep their connection, and a waiting room is made again by
 its page.
 

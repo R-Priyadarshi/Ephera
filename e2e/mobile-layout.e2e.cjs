@@ -842,7 +842,7 @@ async function runViewport(browser, baseUrl, width) {
 
       // The footer says what resume does, not what was true before it.
       const footer = (await page.locator('.footer').textContent()).replace(/\s+/g, ' ');
-      assert(/continues from where it stopped/.test(footer) && !/if a transfer is interrupted, send the file again/.test(footer),
+      assert(/continues where it stopped/.test(footer) && !/if a transfer is interrupted, send the file again/.test(footer),
         `footer ${width}px still predates resume: ${footer}`);
       assertLayout(await readLayout(page, 'dashboard'), `host after delivery ${width}px`);
       assertLayout(await readLayout(peer, 'dashboard'), `peer after download ${width}px`);
