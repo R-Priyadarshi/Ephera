@@ -143,6 +143,26 @@ function testServesTheAppManifestByNameOnly() {
   }
 }
 
+// Stage 44: the Privacy and Terms pages at the addresses Cloudflare Pages gives them, and at
+// no other short name.
+function testServesThePrivacyAndTermsPages() {
+  for (const [url, file] of [
+    ['/privacy', 'privacy.html'],
+    ['/terms', 'terms.html'],
+    ['/privacy?lang=hi', 'privacy.html'],
+    ['/terms#contact', 'terms.html'],
+    ['/privacy.html', 'privacy.html'],
+  ]) {
+    const out = resolveStaticFile(ROOT, url);
+    assert.strictEqual(out.status, 200, `${url} should resolve`);
+    assert.strictEqual(out.filePath, path.join(ROOT, file));
+    assert.strictEqual(out.contentType, 'text/html; charset=utf-8');
+  }
+  for (const hidden of ['/privacy/', '/Privacy', '/vendor/privacy', '/terms/x', '/legal', '/index']) {
+    assert.strictEqual(status(hidden), 404, `${hidden} should not be served`);
+  }
+}
+
 function runStaticTestSuite() {
   testServesShippedAssets();
   testRejectsMalformedPathsWithoutThrowing();
@@ -150,6 +170,7 @@ function runStaticTestSuite() {
   testNeverEscapesRoot();
   testServesSearchFilesByNameOnly();
   testServesTheAppManifestByNameOnly();
+  testServesThePrivacyAndTermsPages();
 }
 
 module.exports = {

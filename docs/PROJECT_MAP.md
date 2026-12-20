@@ -103,6 +103,7 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     (Stage 30): search engines run pages in automated browsers. A join link asks search
     engines not to keep it. Stage 31: keeps the browser's offer to install Ephera as an app
     (`window.__epheraInstall`) for the "Install app" buttons, which are drawn later.
+    Stage 44: on the Privacy and Terms pages (`data-doc`) it picks the language and stops.
 - `client/preloader.css`, `client/preloader.js`
   - The intro, which is also the loading screen. It opens by itself once the landing page
     works (its root is marked `data-ready`) and it has played (1.7 s); "Skip intro" or the
@@ -119,9 +120,14 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     the dashboard, in a window of its own), the icons, and the screenshots for the install
     dialog. `npm run build:app-images` (`scripts/app-images.cjs`) draws the pictures.
 - `client/robots.txt`, `client/sitemap.xml`, `client/indexnow-key.txt`
-  - Stage 30: for search engines. Everything may be read; the one address and when it last
-    changed (set by hand when the page changes); the key that lets the site tell Bing and
+  - Stage 30: for search engines. Everything may be read; the site's addresses and when each
+    last changed (set by hand when a page changes); the key that lets the site tell Bing and
     others that a page changed (IndexNow). Served by name at the top only (`server/static.js`).
+- `client/privacy.html`, `client/terms.html`
+  - Stage 44: the Privacy and Terms pages, at `/privacy` and `/terms`. Plain HTML in the app's
+    bar and colours (`app.css`), in English or Hindi (`preloader-boot.js`, `i18n.js`). Linked
+    from the dashboard's footer and the landing page's, each opening a tab of its own so that a
+    room carries on.
 - `client/landing-react/`
   - Built output of `client/premium-dashboard/` (`npm run build:embed` there). Do not edit by hand.
     Fetched only by a visit that shows the landing page (`ensureLandingLoaded` in `app.js`). It
@@ -446,7 +452,8 @@ All tests here run against the real engine stack using loopback transports (fast
     Stage 30: `robots.txt`, `sitemap.xml` and `indexnow-key.txt` by name at the top only
     (`SEARCH_FILES`); other text and XML files stay unreachable. Stage 31: the web app
     manifest the same way (`APP_FILES`). Stage 35: `listStaticFiles`, every file it serves,
-    for the Cloudflare build and the live check.
+    for the Cloudflare build and the live check. Stage 44: `/privacy` and `/terms` exactly
+    (`PAGES`), as Cloudflare Pages serves `privacy.html` and `terms.html`.
 
 ### `server/test/` (Signaling Regression)
 
@@ -569,6 +576,10 @@ All tests here run against the real engine stack using loopback transports (fast
   - Stage 31: the manifest and every picture it names at its size; Chrome's own verdict that
     Ephera can be installed, in an ordinary profile, with no service worker; the "Install app"
     buttons at each width, after a press, after an install and with a room open.
+  - Stage 44: the Privacy and Terms pages at 320px and 1280px, light and dark: their own files
+    only, every tap target full size, all of it in Hindi from the
+    device or the switch, links that keep the language, and the app's links opening a tab of
+    their own in the app's language.
 - `e2e/cross-browser.e2e.cjs`
   - Cross-browser gate (`npm run e2e:cross-browser`): Chromium, Firefox and WebKit on opposite ends in
     every pairing. Drives the real UI (create, open the invite link, wait for "Verified", download

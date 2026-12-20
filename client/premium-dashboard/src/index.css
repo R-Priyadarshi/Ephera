@@ -418,6 +418,21 @@ button:disabled:where(.ephera-premium-landing *) {
     text-wrap: pretty;
   }
 
+  /* Stage 44: the Privacy and Terms pages, a full tap tall. */
+  .landing-footer-link {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+    color: var(--landing-copy-soft);
+    text-decoration: underline;
+    text-decoration-color: rgb(255 255 255 / 0.3);
+    text-underline-offset: 4px;
+  }
+
+  .landing-footer-link:hover {
+    color: #fff;
+  }
+
   .landing-button {
     display: inline-flex;
     min-height: 3rem;

@@ -40,8 +40,9 @@ function securityHeadersOf(res) {
 async function checkFiles(cf, node) {
   const files = listStaticFiles(path.join(ROOT, 'client'));
   assert.ok(files.length >= 40, `only ${files.length} files`);
-  for (const file of files) {
-    const url = file === 'index.html' ? '/' : `/${file}`;
+  // Every file, and the Privacy and Terms pages at the addresses Pages gives them (Stage 44).
+  const urls = [...files.map((file) => (file === 'index.html' ? '/' : `/${file}`)), '/privacy', '/terms'];
+  for (const url of urls) {
     const [a, b] = await Promise.all([fetch(cf.base + url), fetch(node.base + url)]);
     assert.strictEqual(a.status, 200, `${url} on Cloudflare: ${a.status}`);
     assert.strictEqual(b.status, 200, `${url} on Node: ${b.status}`);

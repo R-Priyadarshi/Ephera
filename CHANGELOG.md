@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-20
+
+### Privacy and Terms pages (Stage 44)
+
+- **A Privacy page that says exactly what happens.** What passes through Ephera's servers and
+  for how long, what the other device learns, who else takes part (Cloudflare, its STUN server,
+  the old address on Render), and what is kept: nothing. At `/privacy`.
+- **Terms of use**, short and plain: what Ephera is, what is asked of the person using it, that
+  it promises nothing, who owns it, and that the laws of India govern them. At `/terms`.
+- Both say who runs Ephera. The landing page's footer no longer names who built it.
+- Linked at the foot of the dashboard and of the landing page. From the app they open in a tab
+  of their own, so that a room and its transfers carry on.
+- In Hindi too: from the device, from the switch at the top, or from the app when it is in
+  Hindi. Light or dark, as the device is, and nothing loaded from anywhere else.
+
 ## 2026-12-19
 
 ### Ephera's own relay (Stage 43)

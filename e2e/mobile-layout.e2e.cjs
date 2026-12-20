@@ -667,7 +667,8 @@ async function runViewport(browser, baseUrl, width) {
       };
     });
     assert(start.offlineTop >= start.choicesEnd, `dashboard start ${width}px: connecting without internet starts at ${start.offlineTop}px, before the two choices end (${start.choicesEnd}px)`);
-    assert(start.height < 2800, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
+    // Stage 44 added the Privacy and Terms links under it, a tap tall: about 48px at 320px.
+    assert(start.height < 2850, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-start-${width}.png`), fullPage: true });
 
     // 2. Host: invite + passphrase.
@@ -1306,9 +1307,10 @@ async function runPageHead(browser, baseUrl) {
     }, sitemapText);
     assert.strictEqual(sitemap.wellFormed, true, 'sitemap.xml is not well-formed XML');
     assert.strictEqual(sitemap.namespace, 'http://www.sitemaps.org/schemas/sitemap/0.9', 'sitemap.xml: namespace');
-    assert.deepStrictEqual(sitemap.locations, [head.canonical], 'sitemap.xml: addresses');
+    // The page, and the Privacy and Terms pages (Stage 44).
+    assert.deepStrictEqual(sitemap.locations, [head.canonical, `${head.canonical}privacy`, `${head.canonical}terms`], 'sitemap.xml: addresses');
     assert(
-      sitemap.lastmod.length === 1 && /^\d{4}-\d{2}-\d{2}$/.test(sitemap.lastmod[0]) && Date.parse(sitemap.lastmod[0]) <= Date.now(),
+      sitemap.lastmod.length === 3 && sitemap.lastmod.every((day) => /^\d{4}-\d{2}-\d{2}$/.test(day) && Date.parse(day) <= Date.now()),
       `sitemap.xml: last changed ${sitemap.lastmod}`,
     );
     const keyFile = await fetch(`${baseUrl}indexnow-key.txt`);
@@ -1351,6 +1353,157 @@ async function runPageHead(browser, baseUrl) {
 }
 
 const GOOGLEBOT_SMARTPHONE = 'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+
+// Stage 44: the Privacy and Terms pages. Each is one column that fits a phone, asks for nothing
+// but its own files, and reads in Hindi as a whole, from the address, the device, or its switch. The app's links open them in a tab of their own, in the
+// language the app is in.
+async function runPrivacyAndTerms(browser, baseUrl) {
+  const PAGES = [
+    { path: 'privacy', title: 'Privacy · Ephera', heading: 'Privacy', other: '/terms' },
+    { path: 'terms', title: 'Terms of use · Ephera', heading: 'Terms of use', other: '/privacy' },
+  ];
+  // Names that read the same in every language.
+  const SAME = /Ephera|R Priyadarshi|ephera\.pages\.dev|Cloudflare|Render|STUN|TURN|IP/g;
+  const read = (page) => page.evaluate(() => {
+    const inSentence = (el) => el.closest('.doc-body :is(p, li)');
+    const texts = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const el = node.parentElement;
+      if (!node.data.trim() || el.closest('[translate="no"], script, style') || !el.checkVisibility()) continue;
+      texts.push(node.data.trim());
+    }
+    const width = document.documentElement.clientWidth;
+    return {
+      lang: document.documentElement.lang,
+      title: document.title,
+      heading: document.querySelector('h1').textContent.trim(),
+      canonical: document.querySelector('link[rel="canonical"]').getAttribute('href'),
+      links: [...document.querySelectorAll('a[href]')].map((a) => a.getAttribute('href')),
+      texts,
+      documentWidth: document.documentElement.scrollWidth,
+      outside: [...document.querySelectorAll('body *')].filter((el) => el.getBoundingClientRect().right > width + 1).map((el) => el.localName),
+      // A link inside a sentence is the size of its words; everything else is a full tap.
+      short: [...document.querySelectorAll('a[href], button')]
+        .filter((el) => !inSentence(el) && el.getBoundingClientRect().height < 43.5)
+        .map((el) => el.textContent.trim()),
+      background: getComputedStyle(document.body).backgroundColor,
+    };
+  });
+  const open = async (url, options = {}) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, ...options });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('pageerror', (error) => errors.push(error.message));
+    const requests = watchRequests(page, baseUrl);
+    const response = await page.goto(url, { waitUntil: 'load' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('translating'));
+    return { context, page, errors, requests, response };
+  };
+
+  for (const doc of PAGES) {
+    for (const width of [320, 1280]) {
+      const label = `${doc.path} ${width}px`;
+      const { context, page, errors, requests, response } = await open(`${baseUrl}${doc.path}`, { viewport: { width, height: 900 }, locale: 'en-US' });
+      try {
+        assert.strictEqual(response.status(), 200, `${label}: status`);
+        assert.strictEqual(response.headers()['content-type'], 'text/html; charset=utf-8', `${label}: kind of file`);
+        assert.match(response.headers()['content-security-policy'] || '', /script-src 'self'/, `${label}: the site's own headers`);
+        const now = await read(page);
+        assert.strictEqual(now.lang, 'en', `${label}: language`);
+        assert.strictEqual(now.title, doc.title, `${label}: title`);
+        assert.strictEqual(now.heading, doc.heading, `${label}: heading`);
+        assert.strictEqual(now.canonical, `https://ephera.pages.dev/${doc.path}`, `${label}: canonical address`);
+        assert(now.links.includes('/') && now.links.includes(doc.other), `${label}: links home and to the other page: ${now.links}`);
+        assert.strictEqual(now.documentWidth, width, `${label}: document is ${now.documentWidth}px wide`);
+        assert.deepStrictEqual(now.outside, [], `${label}: elements outside the viewport`);
+        assert.deepStrictEqual(now.short, [], `${label}: touch targets below 44px`);
+        assert.deepStrictEqual(errors, [], `${label}: console errors`);
+        assert.deepStrictEqual(requests.outside(), [], `${label}: asked another site for something`);
+        const paths = [...new Set(requests.paths())].sort();
+        assert.deepStrictEqual(paths, [`/${doc.path}`, '/app.css', '/favicon.svg', '/i18n.js', '/preloader-boot.js'].sort(), `${label}: what the page asked for`);
+        for (const link of now.links.filter((href) => href.startsWith('/'))) {
+          assert.strictEqual((await fetch(new URL(link, baseUrl))).status, 200, `${label}: ${link} is not served`);
+        }
+        if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `${doc.path}-${width}.png`), fullPage: true });
+      } finally {
+        await context.close();
+      }
+    }
+
+    // In Hindi from the device, every word but the names; the switch goes to English and back.
+    const label = `${doc.path} in Hindi`;
+    const { context, page, errors } = await open(`${baseUrl}${doc.path}`, { locale: 'hi-IN' });
+    try {
+      let now = await read(page);
+      assert.strictEqual(now.lang, 'hi', `${label}: language`);
+      assert(DEVANAGARI.test(now.title) && DEVANAGARI.test(now.heading), `${label}: title and heading: ${now.title} / ${now.heading}`);
+      const english = [now.title, ...now.texts].filter((text) => /[A-Za-z]{2,}/.test(text.replace(SAME, '')));
+      assert.deepStrictEqual(english, [], `${label}: English left`);
+      assert.deepStrictEqual(now.short, [], `${label}: touch targets below 44px`);
+      await page.locator('#language-switch').click();
+      await page.waitForFunction(() => document.documentElement.lang === 'en');
+      now = await read(page);
+      assert.strictEqual(now.heading, doc.heading, `${label}: back in English`);
+      assert.strictEqual((await page.locator('#language-switch').innerText()).trim(), 'हिन्दी', `${label}: the switch`);
+      await page.locator('#language-switch').click();
+      await page.waitForFunction(() => document.documentElement.lang === 'hi');
+      assert(DEVANAGARI.test((await read(page)).heading), `${label}: not in Hindi again`);
+      assert.deepStrictEqual(errors, [], `${label}: console errors`);
+    } finally {
+      await context.close();
+    }
+  }
+
+  // A link to another of Ephera's pages takes the language along only where that page would not
+  // choose it by itself: on an English device, Hindi is asked for in the address.
+  {
+    const { context, page } = await open(`${baseUrl}privacy?lang=hi`, { locale: 'en-US', colorScheme: 'light' });
+    try {
+      assert.strictEqual((await read(page)).lang, 'hi', 'privacy?lang=hi: language');
+      const follow = (selector) => page.evaluate((within) => {
+        const link = document.querySelector(within);
+        link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+        link.click();
+        return new URL(link.href).search;
+      }, selector);
+      assert.strictEqual(await follow('.doc-foot a[href^="/terms"]'), '?lang=hi', 'privacy in Hindi: the link to the terms');
+      await page.locator('#language-switch').click();
+      await page.waitForFunction(() => document.documentElement.lang === 'en');
+      assert.strictEqual(await follow('.doc-foot a[href^="/terms"]'), '', 'privacy in English: the link to the terms');
+      // The device asks for light: the page is light too.
+      assert.strictEqual((await read(page)).background, 'rgb(242, 246, 250)', 'privacy in light: background');
+    } finally {
+      await context.close();
+    }
+  }
+
+  // From the app: the footer's links open a tab of their own, in the app's language, and the
+  // landing page has them too.
+  {
+    const { context, page, errors } = await open(`${baseUrl}?dashboard=1`, { locale: 'en-US' });
+    try {
+      await page.locator('.app-shell-dashboard').waitFor({ state: 'visible' });
+      assert.strictEqual(await page.locator('#landing-react-root a[href="/privacy"][target="_blank"], #landing-react-root a[href="/terms"][target="_blank"]').count(), 2, 'landing page: links to the Privacy and Terms pages');
+      await page.locator('#language-switch').click();
+      await page.waitForFunction(() => document.documentElement.lang === 'hi');
+      const [tab] = await Promise.all([
+        context.waitForEvent('page'),
+        page.locator('.footer-links a[href^="/privacy"]').click(),
+      ]);
+      await tab.waitForLoadState('load');
+      await tab.waitForFunction(() => !document.documentElement.classList.contains('translating'));
+      assert.strictEqual(new URL(tab.url()).pathname + new URL(tab.url()).search, '/privacy?lang=hi', 'the app in Hindi: where its Privacy link went');
+      assert(DEVANAGARI.test(await tab.locator('h1').innerText()), 'the app in Hindi: the Privacy page is not in Hindi');
+      assert.strictEqual(await page.locator('.app-shell-dashboard').count(), 1, 'the app is still there behind the new tab');
+      assert.deepStrictEqual(errors, [], 'the app: console errors');
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('PASS privacy and terms pages: both widths, Hindi, the switch, links that keep the language');
+}
 
 // What a search engine reads. One that only reads HTML finds the whole landing page in it, the
 // folded guide included. One that runs the page does so in an automated browser: it is shown
@@ -1818,6 +1971,7 @@ async function run() {
     await runAboutCannotLoad(browser, base);
     await runWithoutJavaScript(browser, base);
     await runPageHead(browser, base);
+    await runPrivacyAndTerms(browser, base);
     await runSearchEngineView(browser, base);
     await runDashboardVisitsBeforeTheApp(browser, base);
     await runInstallableApp(browser, base);

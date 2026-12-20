@@ -287,10 +287,42 @@ async function setLanguage(next) {
   if (root.lang !== lang) root.lang = lang;
 }
 
+// The page's own switch (#language-switch), where it has one, names the other language in
+// itself. The choice lasts as long as the page, and everything else on it carries on as it was.
+const other = () => (lang === 'hi' ? 'en' : 'hi');
+
+function showSwitch() {
+  const button = document.getElementById('language-switch');
+  if (!button) return;
+  button.lang = other();
+  button.textContent = LANGUAGES[other()];
+}
+
+// Stage 44: a link to another of Ephera's pages (data-keep-language) takes the language along
+// (?lang=, read by preloader-boot.js) when it is not the one that page would choose anyway.
+const deviceLanguage = () => [...(navigator.languages || []), navigator.language]
+  .map((tag) => String(tag || '').toLowerCase().split('-')[0])
+  .find((code) => Object.keys(LANGUAGES).includes(code)) || 'en';
+
+function keepLanguage(event) {
+  const link = event.target instanceof Element ? event.target.closest('a[data-keep-language]') : null;
+  if (!link) return;
+  const url = new URL(link.href);
+  if (lang === deviceLanguage()) url.searchParams.delete('lang');
+  else url.searchParams.set('lang', lang);
+  link.setAttribute('href', url.pathname + url.search + url.hash);
+}
+
 let ready = Promise.resolve();
 if (typeof document !== 'undefined') {
   // The landing page, a separate bundle, asks with an event.
   window.addEventListener('ephera:set-language', (event) => { setLanguage(event.detail); });
+  window.addEventListener('ephera:language', showSwitch);
+  document.getElementById('language-switch')?.addEventListener('click', () => setLanguage(other()));
+  // Followed, or opened in a new tab with the middle button.
+  document.addEventListener('click', keepLanguage, true);
+  document.addEventListener('auxclick', keepLanguage, true);
+  showSwitch();
   ready = setLanguage(document.documentElement.lang);
 }
 

@@ -11,7 +11,7 @@
  * - Deterministic teardown: cleanup() releases every session resource.
  */
 
-import { LANGUAGES, englishText, language, setLanguage, translate } from './i18n.js';
+import { englishText, translate } from './i18n.js';
 import { EpheraTransport, DEFAULT_ICE_SERVERS } from './transport.js';
 import { readRelayTicket, RELAY_CLOSE_LIMIT } from './relay.js';
 import { EpheraSender, sanitizeMeta } from './sender.js';
@@ -13418,24 +13418,6 @@ disconnectBtn.onclick = async () => {
   cleanup();
 };
 sendFileBtn.onclick = sendSelectedFile;
-
-/* ---------- Language (Stage 42, client/i18n.js) ----------
- *
- * The button names the other language in itself. The choice lasts as long as the page, and
- * the room, the files and everything else on it carry on as they were.
- */
-const languageSwitchBtn = document.getElementById('language-switch');
-const otherLanguage = () => (language() === 'hi' ? 'en' : 'hi');
-
-function showLanguageSwitch() {
-  if (!languageSwitchBtn) return;
-  languageSwitchBtn.lang = otherLanguage();
-  languageSwitchBtn.textContent = LANGUAGES[otherLanguage()];
-}
-
-if (languageSwitchBtn) languageSwitchBtn.onclick = () => setLanguage(otherLanguage());
-window.addEventListener('ephera:language', showLanguageSwitch);
-showLanguageSwitch();
 
 /* ---------- Quick exit (Stage 40) ----------
  *

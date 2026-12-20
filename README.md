@@ -6,7 +6,9 @@ Ephera sends files **directly from one browser to another**. Nothing is uploaded
 
 **Production URL:** https://ephera.pages.dev
 
-The old address, https://ephera.onrender.com, sends every visitor on to it.
+The old address, https://ephera.onrender.com, sends every visitor on to it. What the site
+sees and keeps, and the terms of using it: https://ephera.pages.dev/privacy and
+https://ephera.pages.dev/terms.
 
 - Files travel over a WebRTC DataChannel between the two devices
 - The server introduces the two browsers (signaling). Where they cannot reach each other directly, its relay passes on what they send, sealed on the devices so that it cannot read it, and keeps nothing

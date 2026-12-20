@@ -28,7 +28,10 @@ export default function FinalCta({ onLaunchDashboard, scrollToSection }) {
         </div>
 
         <footer className="landing-footer mt-8 flex flex-col gap-2 border-t border-white/10 pt-6 text-center text-sm text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:text-left">
-          <p>Engineered by R. Priyadarshi</p>
+          <p className="flex justify-center gap-5">
+            <a href="/privacy" target="_blank" data-keep-language="" className="landing-footer-link">Privacy</a>
+            <a href="/terms" target="_blank" data-keep-language="" className="landing-footer-link">Terms of use</a>
+          </p>
           <p>Ephera &copy; {FIRST_PUBLISHED} All rights reserved.</p>
         </footer>
       </div>

@@ -77,7 +77,9 @@ second time toward this limit, Cloudflare does not say. And, for Durable Objects
 
 Past any of them, connecting fails until 00:00 UTC while the page still loads. A deploy restarts the Durable Object, so rooms in
 its memory go: connected devices keep their connection, and a waiting room is made again by
-its page.
+its page. A busy object takes the new code within five minutes, not at once (Cloudflare's
+default since 2026-10-30), and so does a change of secret: a live check of something new in
+the rooms waits that long.
 
 `cloudflare/test/worker.test.cjs` (`npm --prefix cloudflare test`) runs the site and the Worker
 locally (`wrangler pages dev`, `wrangler dev`) beside the app server and compares them;

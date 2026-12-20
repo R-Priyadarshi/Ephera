@@ -48,6 +48,13 @@ const APP_FILES = new Map([
   ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
 ]);
 
+// The Privacy and Terms pages (Stage 44), at /privacy and /terms exactly, the addresses
+// Cloudflare Pages gives privacy.html and terms.html.
+const PAGES = new Map([
+  ['/privacy', 'privacy.html'],
+  ['/terms', 'terms.html'],
+]);
+
 const MAX_PATH_LENGTH = 1024;
 
 function contentType(filePath) {
@@ -92,6 +99,9 @@ function resolveStaticFile(rootDir, rawUrl) {
   if (PRIVATE_TOP_LEVEL.has(segments[0])) return { status: 404 };
 
   const root = path.resolve(rootDir);
+  if (PAGES.has(pathname)) {
+    return { status: 200, filePath: path.join(root, PAGES.get(pathname)), contentType: CONTENT_TYPES.get('.html') };
+  }
   if (segments.length === 1 && SEARCH_FILES.has(segments[0])) {
     return { status: 200, filePath: path.join(root, segments[0]), contentType: SEARCH_FILES.get(segments[0]) };
   }

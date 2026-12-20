@@ -16,14 +16,14 @@ const CLIENT = path.join(__dirname, '..', 'client');
 
 // Said the same way in every language the page has.
 const SAME_EVERYWHERE = [
-  'Ephera', 'R. Priyadarshi', 'ephera.pages.dev', 'files.zip', 'AES-256-GCM', 'X25519', 'ML-KEM-768', 'SHA-256', 'CPace',
+  'Ephera', 'ephera.pages.dev', 'files.zip', 'AES-256-GCM', 'X25519', 'ML-KEM-768', 'SHA-256', 'CPace',
   'WebRTC', 'STUN', 'TURN', 'ICE', 'DTLS', 'JSON', 'QR', 'PDFs', 'PDF', 'JPEG', 'PNG', 'GIF', 'WebP', 'HEIC', 'EXIF', 'ZIP',
   'MB/s', 'KB/s', 'GB', 'MB', 'KB', 'B/s', 'ms', 'Wi-Fi', 'VPNs', 'VPN', 'Chrome', 'Edge', 'Firefox', 'Safari', 'Opera',
   'Samsung Internet', 'Android', 'iPhone', 'iPad', 'iOS', 'Windows', 'macOS', 'Mac', 'Linux', 'Chromebook', 'PC',
   'LocalSend', 'PairDrop', 'Wormhole', 'WeTransfer', 'AirDrop', 'Quick Share', 'Google', 'Apple', 'Word', 'Excel',
   'PowerPoint', 'OpenDocument', 'Office', 'Esc', 'Ctrl', 'Enter', 'Shift', 'ID', 'URL', 'UTF-8', 'EFF', 'Start', 'Dock',
   'Share', 'Add to Home Screen', 'Add to Home screen', 'Add to Dock', 'File', 'Install app', 'Install Ephera', 'RTCIceServer',
-  'IP', 'CRC', 'UTC',
+  'IP', 'CRC', 'UTC', 'R Priyadarshi', 'Cloudflare', 'Render',
 ];
 const ALLOWED = new RegExp(
   `(?<![A-Za-z])(?:${SAME_EVERYWHERE.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/-/g, '[-\u2011]')).join('|')})(?![A-Za-z])`,

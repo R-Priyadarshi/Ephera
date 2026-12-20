@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en" data-doc>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy · Ephera</title>
+  <meta name="description" content="What Ephera’s servers see when you send a file, who else takes part, and what is kept: nothing.">
+  <link rel="canonical" href="https://ephera.pages.dev/privacy">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta name="theme-color" content="#050b14" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f2f6fa" media="(prefers-color-scheme: light)">
+  <meta name="color-scheme" content="dark light">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/preloader-boot.js"></script>
+  <script type="module" src="/i18n.js"></script>
+</head>
+<body>
+  <main class="app doc">
+    <header class="topbar">
+      <a class="topbar-brand" href="/" data-keep-language>
+        <span class="topbar-mark" aria-hidden="true"><img src="/favicon.svg" alt="" width="32" height="32"></span>
+        <span class="topbar-name">Ephera</span>
+      </a>
+      <div class="topbar-actions">
+        <button class="btn btn-quiet" id="language-switch" type="button" translate="no" lang="hi">हिन्दी</button>
+      </div>
+    </header>
+
+    <article class="doc-body">
+      <h1>Privacy</h1>
+      <p class="doc-date">Last updated 20 December 2026</p>
+      <p class="doc-lead">Ephera sends files from one device to another and keeps nothing. This page says exactly what passes through its servers, who else takes part, and for how long.</p>
+
+      <h2>In short</h2>
+      <ul>
+        <li>No account, no sign-up, and no name or email address asked for.</li>
+        <li>No cookies, no analytics, no advertising and no tracking.</li>
+        <li>No logs. Ephera’s servers write nothing down, and they forget a room as soon as it closes.</li>
+        <li>Your files go from your device to the other one, sealed so that no server can read them.</li>
+      </ul>
+
+      <h2>When you send something</h2>
+      <p>A file, a message or a recording goes straight from your browser to the other device, encrypted on the way.</p>
+      <p>Where the two networks block a direct route, Ephera’s relay passes it along. It is sealed on your device before it leaves, under keys only the two devices hold, so the relay cannot open it, and the relay keeps nothing.</p>
+      <p>Either way, what you send ends up only on the device you send it to.</p>
+
+      <h2>What Ephera’s servers see</h2>
+      <p>To bring two devices together, the server briefly handles:</p>
+      <ul>
+        <li>your IP address, as every website does;</li>
+        <li>the room you open or join, and when devices come and go;</li>
+        <li>the connection details the two devices exchange, which include their IP addresses;</li>
+        <li>through the relay, sealed pieces only, and how many and how large they are.</li>
+      </ul>
+      <p>All of this is held in memory only, while the room or the connection lasts, and none of it is written down. To stop abuse, the server also counts recent requests from each IP address, and forgets each count within two minutes.</p>
+      <p>File names, file contents, messages and your passphrase never reach the server in a form it can read.</p>
+
+      <h2>Your address and the other device</h2>
+      <p>When two devices connect directly, each one learns the other’s IP address. That is how a direct connection works.</p>
+      <p>To keep yours from the other device, turn on “Hide my address from the other device” before you connect. The connection then goes through a relay, which sees both addresses and passes on only sealed data.</p>
+
+      <h2>Who else takes part</h2>
+      <ul>
+        <li>Cloudflare hosts this site and Ephera’s servers. Like any host, it handles your IP address to deliver them. <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare’s privacy policy</a></li>
+        <li>To find a direct route, your browser asks Cloudflare’s STUN server for its own public address.</li>
+        <li>If you set your own STUN or TURN servers under Advanced, your browser uses those, under their operators’ terms.</li>
+        <li>Ephera’s old address on Render only sends visitors on to this one. Render, which hosts it, handles that one request.</li>
+      </ul>
+
+      <h2>Camera, microphone and your files</h2>
+      <p>Ephera turns on your camera or microphone only when you ask it to, to scan a code or to record something to send. What it sees and hears stays on your device unless you send it.</p>
+      <p>Files you choose are read in your browser and go only to the device you are connected to. Ephera never uploads them anywhere else.</p>
+
+      <h2>Nothing to hand over</h2>
+      <p>Ephera keeps no personal data, so there is nothing to look up, correct, hand over or delete.</p>
+
+      <h2>Who runs Ephera</h2>
+      <p>Ephera is run by R Priyadarshi.</p>
+
+      <h2>Changes</h2>
+      <p>If this page changes, the date at the top changes with it.</p>
+    </article>
+
+    <footer class="doc-foot">
+      <a href="/terms" data-keep-language>Terms of use</a>
+      <a href="/" data-keep-language>Back to Ephera</a>
+    </footer>
+  </main>
+</body>
+</html>

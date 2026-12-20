@@ -117,7 +117,17 @@ Stage 43 (Ephera's own relay, for two devices that cannot reach each other direc
 that it cannot read what it carries; Hide my address with no TURN server of one's own; and
 Cloudflare's STUN server in place of Google's) follows on 2026-12-19. Every frame between
 devices stays as it was; what is new passes between a device and the rooms (asking for the
-relay, and its ticket) and between a device and the relay. Its gates are under "Gates".
+relay, and its ticket) and between a device and the relay. Its gates are under "Gates". It went
+live on 2026-12-20 (`ce27455`), and the Worker's TURN setting (`ICE_SERVERS_JSON`) was deleted:
+the live check passed (all 66 files and the headers the same), and so did the smoke test. The
+first runs of the relay's checks on the live site found the rooms still answering with the old
+code: since 2026-10-30 Cloudflare gives a busy Durable Object up to five minutes before it takes
+new code. Once those had passed, the fallback, the drop and a hidden address from either device
+all went through the relay, and every job of `CI` passed.
+
+Stage 44 (a Privacy page and Terms of use, in English and Hindi, linked from the dashboard and
+the landing page) follows on 2026-12-20. Nothing that passes between devices or servers
+changes; its gates are under "Gates".
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -578,6 +588,28 @@ now connects it, and on Node 20 did so before the test let go, so that test runs
 without the relay. Run locally, workerd ends a connection its Durable Object closed about ten
 seconds later; Cloudflare itself does in about 50 ms, and Chromium reports the close after
 about 2 s, once the connection has ended.
+
+Then, on Stage 44 (the Privacy and Terms pages), these were run again and passed, on Node 22:
+the zero-memory scan; `npm test`, with `/privacy` and `/terms` on the app server and nothing
+near them; the layout gate, and again with DejaVu Sans, with the new pages' own checks (each at
+320 and 1280 px, their own five files and nothing from another site, every tap target full
+size, all of it in Hindi from the device or the switch, the tab's title too, links that keep the
+language, light and dark, and the app's footer opening the Terms in a new tab in Hindi); the
+fast E2E (63 scenario checks) and the full E2E (90 and the GC check); every text those two
+showed in Hindi (9,099 and 12,242), checked for English left in it; the cross-browser gate and
+the offline gate, all 9 pairings each; the checks of Stages 41 and 42 in all 9 pairings; the
+Cloudflare copy's tests, now comparing `/privacy` and `/terms` with the app server, and its
+remote E2E (11 fast, 62 full); the 100 MB performance check (peak heap growth about 1.1 MB on
+each page, peak `bufferedAmount` 2.9 MB); and the soak. The scan, `npm test`, the fast E2E and
+the layout gate passed on Node 20 too. The relay gate was not run again: nothing it covers
+changed. On the site's `stage44` branch both pages were served byte for byte with the site's
+headers, Cloudflare sent `/privacy.html` and `/privacy/` on to `/privacy`, and the smoke test
+passed. Found on the way: in Hindi the Terms page's tab read "use · Ephera में से Terms", the
+catalogue's "{0} of {1}" taking the title apart; the title has its own entry now, and the
+check of English left reads the title too. A link that took the language along was written
+back as a full address; it keeps the site's own path now. With the links a full tap tall, the
+start page at 320 px is about 48 px taller, and the layout gate's limit moved from 2,800 px to
+2,850 px.
 
 | Gate | Command | Result |
 |---|---|---|

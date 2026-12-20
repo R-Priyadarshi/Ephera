@@ -29,6 +29,8 @@
     window.setTimeout(() => root.classList.remove('translating'), 3000);
     hint({ rel: 'modulepreload', href: `lang/${language}.js` });
   }
+  // The Privacy and Terms pages (Stage 44) need the language and nothing else from here.
+  if (root.hasAttribute('data-doc')) return;
   const joinLink = params.get('autojoin') === '1' || Boolean(String(params.get('roomId') || '').trim());
   const opensDashboard = joinLink
     || params.get('dashboard') === '1'
