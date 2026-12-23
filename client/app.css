@@ -481,10 +481,142 @@ body.body-shell-dashboard {
   -webkit-user-select: none;
 }
 
+/* Stage 45: a video or a recording, played from the page's memory. */
+.seen-once-media {
+  width: min(92vw, 1200px);
+  max-height: 72vh;
+  border-radius: var(--radius-sm);
+  background: #000;
+}
+
+.seen-once-media.is-sound {
+  width: min(92vw, 480px);
+  height: 54px;
+  background: transparent;
+}
+
+.seen-once-state:empty {
+  display: none;
+}
+
+.seen-once-state {
+  margin: 0;
+  color: var(--warn);
+  text-align: center;
+}
+
 .seen-once-note {
   margin: 0;
   color: var(--text-dim);
   text-align: center;
+}
+
+/* ---------- Sealed files (Stage 45) ---------- */
+
+.sheet-narrow {
+  width: min(100%, 560px);
+}
+
+.seal-step {
+  display: grid;
+  gap: 12px;
+}
+
+.seal-step .card-copy,
+.seal-step .actions {
+  margin: 0;
+}
+
+.seal-words {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--inset);
+}
+
+.seal-words .field-label,
+.seal-words .fine {
+  margin: 0;
+}
+
+.seal-words-value {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 1.2rem;
+  line-height: 1.6;
+  word-spacing: 0.25em;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.status-line.seal-state-warn {
+  color: var(--warn);
+}
+
+.status-line.seal-state-ok {
+  color: var(--ok);
+}
+
+/* ---------- Another device's screen (Stage 45) ---------- */
+
+.screen-view {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: 12px;
+  padding: 16px;
+  background: var(--bg);
+}
+
+.screen-view-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.screen-view-title {
+  flex: 1 1 12rem;
+  margin: 0;
+  font-weight: 600;
+}
+
+.screen-video {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: var(--radius-sm);
+  background: #000;
+  object-fit: contain;
+}
+
+.screen-view:fullscreen {
+  padding: 0;
+  gap: 0;
+}
+
+.screen-view:fullscreen > :not(.screen-video) {
+  display: none;
+}
+
+.screen-view:fullscreen .screen-video {
+  border-radius: 0;
+}
+
+.screen-view-state {
+  margin: 0;
+  color: var(--text-dim);
+  text-align: center;
+}
+
+.screen-view-state:empty,
+.screen-view.has-picture .screen-view-state {
+  display: none;
 }
 
 /* ---------- Camera and voice, black out and crop (Stage 40) ---------- */
@@ -1265,7 +1397,8 @@ body.body-shell-dashboard {
       "nearby nearby"
       "host join"
       "offline join"
-      "hide hide";
+      "hide hide"
+      "sealed sealed";
   }
 
   .stage-connect:not([data-no-server="true"]) .card-nearby { grid-area: nearby; }
@@ -1273,6 +1406,7 @@ body.body-shell-dashboard {
   .stage-connect:not([data-no-server="true"]) #join-card { grid-area: join; align-self: stretch; align-content: start; }
   .stage-connect:not([data-no-server="true"]) .card-offline { grid-area: offline; }
   .stage-connect:not([data-no-server="true"]) .hide-address { grid-area: hide; }
+  .stage-connect:not([data-no-server="true"]) .card-sealed { grid-area: sealed; }
 }
 
 /* Stage 32: nearby devices, across the whole row above the two choices. */
@@ -1288,6 +1422,11 @@ body.body-shell-dashboard {
 
 .stage-connect[data-no-server="true"] .card-offline {
   order: -1;
+}
+
+/* Stage 45: sealed files need no room, so they come last, across the row. */
+.card-sealed {
+  grid-column: 1 / -1;
 }
 
 /* Stage 37: across the row under the two choices, before connecting. */

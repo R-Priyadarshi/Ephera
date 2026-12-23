@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-12-23
+
+### Sealed files, Show only for more than photos, and Show my screen (Stage 45)
+
+- **Sealed files, for when the other person is not there now.** On the first screen, with no
+  room: Seal files locks one or more files with seven words made for them, into one `.ephera`
+  file to send any way you like, by chat, email or USB stick. Open a sealed file, in Ephera on
+  any device, takes the file and its words. Both happen on the device, and no server sees the
+  file, the words, or that either exists. The words are 72 bits from the same list as the four
+  words, and each guess costs 600,000 rounds of PBKDF2; the file is sealed in 1 MB pieces with
+  AES-256-GCM, so a piece changed, dropped, moved or cut off is found and nothing of it is
+  saved. Several files go in as one zip. A file that is not what its name says is pointed out
+  before it is saved.
+- **Show only takes videos, recordings and texts too.** A video (MP4, WebM, MOV), a voice note
+  or a song (MP3, M4A, AAC, Ogg, WAV, FLAC) or a text file plays or opens once on the other
+  device, from the page's memory, with nothing to download, and is gone when it is closed.
+  Videos and recordings up to 100 MB each, texts up to 1 MB, photos up to 25 MB as before, and
+  up to ten things and 200 MB at once. The receiving device goes by the bytes, not the name: a
+  file that is not what it says is refused.
+- **Show my screen.** On a computer, next to Send: choose a screen, a window or a tab, and the
+  connected devices are asked first. Nothing is sent until one presses Watch, and it can stop
+  watching at any moment; when nobody is watching any more, the screen stops being taken. The
+  picture goes straight between the two, inside the connection the security code checks, and
+  nothing of it is recorded. It is not offered through Ephera's relay, which carries files and
+  messages only, and files keep moving while it is shown.
+- A device on an older Ephera is told to reload for videos, recordings, texts or a screen,
+  and photos still go to it as before.
+- The landing page, the guide, the comparison and the Privacy page say all of this.
+- In Hindi too, and some of Ephera's own row titles that stayed in English in Hindi no longer
+  do.
+
 ## 2026-12-20
 
 ### Privacy and Terms pages (Stage 44)

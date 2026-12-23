@@ -5,7 +5,7 @@
  * as something else, and never for an honest name. Only real photos count as photos.
  */
 
-import { checkReceivedFile, plainFileName, photoType, HEAD_BYTES } from '../file-check.js';
+import { checkReceivedFile, mediaType, plainFileName, photoType, showableText, HEAD_BYTES } from '../file-check.js';
 
 function eq(actual, expected, message) {
   const a = JSON.stringify(actual);
@@ -83,10 +83,48 @@ function testPhotos() {
   eq(photoType(windowsProgram()), '', 'a program');
 }
 
+// Stage 45: what Show only can play, and the texts it can show.
+function testMedia() {
+  const box = (brand) => bytes([0, 0, 0, 0x20], 'ftyp', brand, [0, 0, 0, 0]);
+  eq(mediaType(box('isom')), 'video/mp4', 'MP4');
+  eq(mediaType(box('mp42')), 'video/mp4', 'MP4 version 2');
+  eq(mediaType(box('qt  ')), 'video/quicktime', 'QuickTime');
+  eq(mediaType(box('M4A ')), 'audio/mp4', 'M4A');
+  eq(mediaType(box('heic')), '', 'a HEIC photo');
+  eq(mediaType(box('avif')), '', 'an AVIF picture');
+  eq(mediaType(bytes([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84], 'webm', [0x42, 0x87])), 'video/webm', 'WebM');
+  eq(mediaType(bytes([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x88], 'matroska')), '', 'another Matroska file');
+  eq(mediaType(bytes('OggS', [0, 2, 0, 0, 0, 0, 0, 0])), 'audio/ogg', 'Ogg');
+  eq(mediaType(bytes('RIFF', [0, 0, 0, 0], 'WAVE')), 'audio/wav', 'WAV');
+  eq(mediaType(bytes('RIFF', [0, 0, 0, 0], 'WEBP')), '', 'a WebP photo');
+  eq(mediaType(bytes('fLaC', [0, 0, 0, 0x22, 0, 0, 0, 0])), 'audio/flac', 'FLAC');
+  eq(mediaType(bytes('ID3', [4, 0, 0, 0, 0, 0, 0, 0, 0])), 'audio/mpeg', 'MP3 with a tag');
+  eq(mediaType(bytes([0xff, 0xfb, 0x90, 0x64, 0, 0, 0, 0, 0, 0, 0, 0])), 'audio/mpeg', 'MP3 frame');
+  eq(mediaType(bytes([0xff, 0xf1, 0x50, 0x80, 0, 0, 0, 0, 0, 0, 0, 0])), 'audio/aac', 'AAC in ADTS');
+  eq(mediaType(bytes([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])), '', 'a JPEG photo');
+  eq(mediaType(bytes('%PDF-1.7 and more')), '', 'a PDF');
+  eq(mediaType(bytes('ftyp')), '', 'too short to tell');
+  eq(mediaType(null), '', 'nothing');
+  eq(mediaType(windowsProgram()), '', 'a program');
+}
+
+function testText() {
+  const enc = (text) => new TextEncoder().encode(text);
+  eq(showableText(enc('Hello,\r\nworld\t✓ नमस्ते')), 'Hello,\r\nworld\t✓ नमस्ते', 'UTF-8 text');
+  eq(showableText(new Uint8Array(0)), '', 'an empty text');
+  eq(showableText(bytes([0xef, 0xbb, 0xbf], 'with a mark')), 'with a mark', 'text after a byte order mark');
+  eq(showableText(bytes('one', [0], 'two')), null, 'a NUL byte');
+  eq(showableText(bytes([0xc3, 0x28])), null, 'bytes that are not UTF-8');
+  eq(showableText(windowsProgram()), null, 'a program');
+  eq(showableText(null), null, 'nothing');
+}
+
 export async function runFileCheckTest() {
   testNames();
   testTurnedNames();
   testFirstBytes();
   testPhotos();
+  testMedia();
+  testText();
   console.log('file check test: PASS');
 }

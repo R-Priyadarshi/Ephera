@@ -7590,13 +7590,534 @@ async function run() {
         await host.check('#seen-once');
         await host.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
         await host.click('#send-file');
-        await host.waitForFunction(() => document.getElementById('status').textContent.startsWith('fake.png is not a photo Ephera can show once'), null, { timeout: 5_000 });
+        await host.waitForFunction(() => document.getElementById('status').textContent.startsWith('fake.png cannot be shown once as it is'), null, { timeout: 5_000 });
         await guest.waitForTimeout(500);
         if ((await once(guest)).waiting !== 0) throw new Error('Something that is not a photo went to be seen once');
       } finally {
         await closePair(pair);
       }
       console.log(`--- E2E (${label}) PASS: a photo and a message seen once, nothing of either kept ---`);
+    }
+
+    // Stage 45: the features a device advertised before this stage.
+    const BEFORE_STAGE_45 = `${BEFORE_STAGE_37},pq-v1,fingerprint-v1,link-key-v1,view-once-v1`;
+
+    // A short WebM made in the page, as a phone's recording would be: a second of colour.
+    async function makeWebm(page) {
+      const bytes = await page.evaluate(async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 160;
+        canvas.height = 90;
+        const ctx = canvas.getContext('2d');
+        const recorder = new MediaRecorder(canvas.captureStream(15), { mimeType: 'video/webm' });
+        const parts = [];
+        recorder.ondataavailable = (event) => parts.push(event.data);
+        let n = 0;
+        const timer = setInterval(() => {
+          ctx.fillStyle = `hsl(${(n += 24) % 360} 80% 50%)`;
+          ctx.fillRect(0, 0, 160, 90);
+        }, 50);
+        recorder.start();
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await new Promise((resolve) => { recorder.onstop = resolve; recorder.stop(); });
+        clearInterval(timer);
+        return Array.from(new Uint8Array(await new Blob(parts).arrayBuffer()));
+      });
+      return Buffer.from(bytes);
+    }
+
+    // Half a second of a tone, as 16-bit PCM in a WAV file.
+    function makeWav() {
+      const rate = 8000;
+      const samples = rate / 2;
+      const out = Buffer.alloc(44 + samples * 2);
+      out.write('RIFF', 0);
+      out.writeUInt32LE(36 + samples * 2, 4);
+      out.write('WAVEfmt ', 8);
+      out.writeUInt32LE(16, 16);
+      out.writeUInt16LE(1, 20);
+      out.writeUInt16LE(1, 22);
+      out.writeUInt32LE(rate, 24);
+      out.writeUInt32LE(rate * 2, 28);
+      out.writeUInt16LE(2, 32);
+      out.writeUInt16LE(16, 34);
+      out.write('data', 36);
+      out.writeUInt32LE(samples * 2, 40);
+      for (let i = 0; i < samples; i++) out.writeInt16LE(Math.round(8000 * Math.sin((2 * Math.PI * 440 * i) / rate)), 44 + i * 2);
+      return out;
+    }
+
+    async function runSeenOnceMediaScenario() {
+      const label = 'seen-once-media';
+      // Stage 45: a video, a recording and a text file to see once. Each plays or shows from
+      // the page's memory when asked, once, with nothing to download, and nothing stays.
+      const pair = await connectPair({ label, guestCtxOptions: { acceptDownloads: true } });
+      const { host, guest } = pair;
+      const TEXT = 'Room 12. The code is 4417.\nनमस्ते, and nothing else.';
+      const once = (page) => page.evaluate(() => ({
+        waiting: window.__epheraE2E.seenOnceWaiting || 0,
+        closed: window.__epheraE2E.seenOnceClosed || 0,
+        downloads: (window.__epheraE2E.downloadsOffered || 0) + (window.__epheraE2E.downloadsHeld || 0),
+        open: !document.getElementById('seen-once-view').hidden,
+        media: window.__epheraE2E.seenOnceMedia || null,
+        rows: Array.from(document.querySelectorAll('#transfers .transfer-in')).filter((r) => !r.hidden).map((r) => ({
+          title: r.querySelector('.transfer-title').textContent,
+          outcome: r.querySelector('.transfer-outcome').textContent,
+          actions: Array.from(r.querySelectorAll('.transfer-action')).map((b) => b.textContent),
+        })),
+        text: document.body.innerText,
+      }));
+      const press = (page, labelText) => page.evaluate((l) => {
+        Array.from(document.querySelectorAll('#transfers .transfer-action')).find((b) => b.textContent === l).click();
+      }, labelText);
+      const sendShown = async (files) => {
+        await host.setInputFiles('#file-input', files);
+        await host.waitForFunction(() => !document.getElementById('seen-once-row').hidden, null, { timeout: 10_000 });
+        await host.check('#seen-once');
+        await host.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await host.click('#send-file');
+      };
+      try {
+        const webm = await makeWebm(host);
+        if (webm.length < 500 || webm.readUInt32BE(0) !== 0x1a45dfa3) throw new Error(`The test video was not made: ${webm.length} bytes`);
+
+        console.log(`--- E2E (${label}): a video, played once ---`);
+        await sendShown([{ name: 'clip.webm', mimeType: 'video/webm', buffer: webm }]);
+        await guest.waitForFunction(() => window.__epheraE2E.seenOnceWaiting === 1, null, { timeout: 15_000 });
+        await waitRowText(host, 'out', 'The other device has it to see once. It keeps no copy, and the video is gone once seen.', 15_000);
+        let s = await once(guest);
+        if (!s.rows.some((r) => r.title === 'A video to see once' && r.actions.join() === 'Play') || s.downloads !== 0 || s.text.includes('clip')) {
+          throw new Error(`The video waiting: ${JSON.stringify({ ...s, text: undefined })}`);
+        }
+        await press(guest, 'Play');
+        await guest.waitForFunction(() => {
+          const m = window.__epheraE2E.seenOnceMedia;
+          return !document.getElementById('seen-once-view').hidden && !document.getElementById('seen-once-media').hidden && m && m.width === 160;
+        }, null, { timeout: 10_000 });
+        const url = await guest.evaluate(() => document.getElementById('seen-once-media').src);
+        if (!url.startsWith('blob:')) throw new Error(`The video plays from ${url}`);
+        await guest.keyboard.press('Escape');
+        await guest.waitForFunction(() => document.getElementById('seen-once-view').hidden, null, { timeout: 5_000 });
+        const gone = await guest.evaluate(async (u) => {
+          try {
+            await fetch(u);
+            return false;
+          } catch {
+            return !document.getElementById('seen-once-media').hasAttribute('src');
+          }
+        }, url);
+        s = await once(guest);
+        if (!gone || !s.rows.some((r) => r.title === 'A video, seen once' && r.outcome === 'Watched once. Nothing of it was kept.' && r.actions.length === 0) || s.downloads !== 0) {
+          throw new Error(`After the video: ${JSON.stringify({ gone, ...s, text: undefined })}`);
+        }
+
+        console.log(`--- E2E (${label}): a recording, heard once ---`);
+        await sendShown([{ name: 'voice.wav', mimeType: 'audio/wav', buffer: makeWav() }]);
+        await guest.waitForFunction(() => window.__epheraE2E.seenOnceWaiting === 1, null, { timeout: 15_000 });
+        await waitRowText(host, 'out', 'The other device has it to hear once.', 15_000);
+        s = await once(guest);
+        if (!s.rows.some((r) => r.title === 'A recording to hear once' && r.actions.join() === 'Play')) throw new Error(`The recording waiting: ${JSON.stringify(s.rows)}`);
+        await guest.evaluate(() => { window.__epheraE2E.seenOnceMedia = null; });
+        await press(guest, 'Play');
+        await guest.waitForFunction(() => {
+          const m = window.__epheraE2E.seenOnceMedia;
+          return m && m.width === 0 && m.duration > 0.4 && document.getElementById('seen-once-media').classList.contains('is-sound');
+        }, null, { timeout: 10_000 });
+        await guest.click('#seen-once-close');
+        await guest.waitForFunction(() => document.getElementById('seen-once-view').hidden, null, { timeout: 5_000 });
+        s = await once(guest);
+        if (!s.rows.some((r) => r.title === 'A recording, heard once' && r.outcome === 'Heard once. Nothing of it was kept.')) throw new Error(`After the recording: ${JSON.stringify(s.rows)}`);
+
+        console.log(`--- E2E (${label}): a text file, read once, and a photo with it ---`);
+        await sendShown([
+          { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from(TEXT) },
+          { name: 'beach.png', mimeType: 'image/png', buffer: PNG_1PX },
+        ]);
+        await guest.waitForFunction(() => window.__epheraE2E.seenOnceWaiting === 2, null, { timeout: 15_000 });
+        s = await once(guest);
+        if (s.text.includes('4417') || !s.rows.some((r) => r.title === 'A text to read once' && r.actions.join() === 'Read')
+          || !s.rows.some((r) => r.title === 'A photo to see once' && r.actions.join() === 'See')) {
+          throw new Error(`The text and photo waiting: ${JSON.stringify({ ...s, text: s.text.includes('4417') })}`);
+        }
+        await press(guest, 'Read');
+        await guest.waitForFunction((t) => !document.getElementById('seen-once-view').hidden && document.getElementById('seen-once-text').textContent === t, TEXT, { timeout: 5_000 });
+        await guest.click('#seen-once-close');
+        await guest.waitForFunction(() => document.getElementById('seen-once-view').hidden, null, { timeout: 5_000 });
+        s = await once(guest);
+        if (s.text.includes('4417') || !s.rows.some((r) => r.title === 'A text, read once' && r.outcome === 'Read once. Nothing of it was kept.') || s.waiting !== 1) {
+          throw new Error(`After the text: ${JSON.stringify({ ...s, text: s.text.includes('4417') })}`);
+        }
+
+        console.log(`--- E2E (${label}): something named a video that is not one ---`);
+        await sendShown([{ name: 'fake.mp4', mimeType: 'video/mp4', buffer: crypto.randomBytes(4000) }]);
+        await host.waitForFunction(() => document.getElementById('status').textContent.startsWith('fake.mp4 cannot be shown once as it is'), null, { timeout: 5_000 });
+        await guest.waitForTimeout(500);
+        if ((await once(guest)).waiting !== 1) throw new Error('Something that is not a video went to be seen once');
+      } finally {
+        await closePair(pair);
+      }
+
+      console.log(`--- E2E (${label}): an older Ephera is sent photos to see once, nothing else ---`);
+      const old = await connectPair({ label: `${label}-old`, guestExtra: `&protoFeatures=${BEFORE_STAGE_45}` });
+      try {
+        await old.host.setInputFiles('#file-input', [{ name: 'voice.wav', mimeType: 'audio/wav', buffer: makeWav() }]);
+        await old.host.waitForFunction(() => !document.getElementById('seen-once-row').hidden, null, { timeout: 10_000 });
+        await old.host.check('#seen-once');
+        await old.host.waitForFunction(() => document.getElementById('send-gate-reason').textContent
+          === 'The other device runs an older Ephera: reload it there to show videos, recordings or texts once', null, { timeout: 10_000 });
+        if (!(await old.host.evaluate(() => document.getElementById('send-file').disabled))) throw new Error('Send was open for a recording to an older Ephera');
+        await old.host.setInputFiles('#file-input', [{ name: 'beach.png', mimeType: 'image/png', buffer: PNG_1PX }]);
+        await old.host.check('#seen-once');
+        await old.host.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+      } finally {
+        await closePair(old);
+      }
+      console.log(`--- E2E (${label}) PASS: a video, a recording and a text seen once, nothing of them kept ---`);
+    }
+
+    // A moving picture to show in place of a screen: the browser's own picker cannot be
+    // answered in a test.
+    const FAKE_SCREEN = () => {
+      window.__e2eScreen = async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 360;
+        const ctx = canvas.getContext('2d');
+        let n = 0;
+        const draw = () => {
+          ctx.fillStyle = `hsl(${(n += 9) % 360} 70% 45%)`;
+          ctx.fillRect(0, 0, 640, 360);
+          ctx.fillStyle = '#fff';
+          ctx.font = '48px sans-serif';
+          ctx.fillText(String(n), 40, 80);
+        };
+        draw();
+        const stream = canvas.captureStream(15);
+        const timer = setInterval(draw, 66);
+        stream.getVideoTracks()[0].addEventListener('ended', () => clearInterval(timer));
+        window.__e2eScreenTrack = stream.getVideoTracks()[0];
+        return stream;
+      };
+    };
+
+    async function runScreenScenario() {
+      const label = 'screen';
+      // Stage 45: one device shows its screen; the other is asked first, and the picture
+      // comes only once it presses Watch, over the connection the two already have. Stopping
+      // on either side ends it on both, and nothing of it stays.
+      const pair = await connectPair({ label, initScript: FAKE_SCREEN });
+      const { host, guest } = pair;
+      const rows = (page, d) => page.evaluate((dir) => Array.from(document.querySelectorAll(`#transfers .transfer-${dir}`)).filter((r) => !r.hidden).map((r) => ({
+        title: r.querySelector('.transfer-title').textContent,
+        status: r.querySelector('.transfer-status') ? r.querySelector('.transfer-status').textContent : '',
+        outcome: r.querySelector('.transfer-outcome').textContent,
+        actions: Array.from(r.querySelectorAll('.transfer-action')).map((b) => b.textContent),
+      })), d);
+      const lastRow = async (page, d) => (await rows(page, d)).filter((r) => /screen/i.test(r.title)).pop();
+      const press = (page, text) => page.evaluate((t) => {
+        Array.from(document.querySelectorAll('#transfers .transfer-action')).filter((b) => b.textContent === t).pop().click();
+      }, text);
+      const waitLast = async (page, d, check, what) => {
+        const started = Date.now();
+        for (;;) {
+          const row = await lastRow(page, d);
+          if (row && check(row)) return row;
+          if (Date.now() - started > 15_000) throw new Error(`${what}: ${JSON.stringify(row)}`);
+          await page.waitForTimeout(100);
+        }
+      };
+      // The picture arrives, and keeps moving.
+      const watchPicture = async (viewer) => {
+        await viewer.waitForFunction(() => {
+          const p = window.__epheraE2E.screenPicture;
+          return p && p.width === 640 && p.height === 360 && !document.getElementById('screen-view').hidden;
+        }, null, { timeout: 20_000 });
+        const frames = () => viewer.evaluate(() => document.getElementById('screen-video').getVideoPlaybackQuality().totalVideoFrames);
+        const first = await frames();
+        await viewer.waitForTimeout(1200);
+        const later = await frames();
+        if (later - first < 5) throw new Error(`The picture does not move: ${first} then ${later} frames`);
+      };
+      const showing = (page) => page.evaluate(() => ({
+        on: window.__epheraE2E.screenShowing === true,
+        button: document.getElementById('show-screen').textContent,
+        ended: !window.__e2eScreenTrack || window.__e2eScreenTrack.readyState === 'ended',
+      }));
+      const startShowing = async (sharer) => {
+        await sharer.waitForFunction(() => {
+          const b = document.getElementById('show-screen');
+          return !b.hidden && !b.disabled && b.textContent === 'Show my screen';
+        }, null, { timeout: 10_000 });
+        await sharer.click('#show-screen');
+      };
+      try {
+        console.log(`--- E2E (${label}): asked first, nothing sent before Watch ---`);
+        const madeBefore = await host.evaluate(() => window.__epheraE2E.transportsMade || 0);
+        await startShowing(host);
+        await guest.waitForFunction(() => (window.__epheraE2E.screenInvited || 0) === 1, null, { timeout: 10_000 });
+        let row = await lastRow(guest, 'in');
+        if (row.title !== 'A screen to watch' || row.actions.join() !== 'Watch,No thanks' || !(await guest.evaluate(() => document.getElementById('screen-view').hidden))) {
+          throw new Error(`The invitation: ${JSON.stringify(row)}`);
+        }
+        // Offered one, a device does not ask the other to watch its own: a connection carries
+        // one screen at a time.
+        const offered = await guest.evaluate(() => ({ disabled: document.getElementById('show-screen').disabled, title: document.getElementById('show-screen').title }));
+        if (!offered.disabled || offered.title !== 'The other device is showing you its screen') throw new Error(`The button of a device offered a screen: ${JSON.stringify(offered)}`);
+        row = await lastRow(host, 'out');
+        if (row.title !== 'Your screen' || row.outcome !== 'Nothing is sent until they press Watch.' || (await showing(host)).button !== 'Stop showing my screen') {
+          throw new Error(`The asking side: ${JSON.stringify(row)}`);
+        }
+        await host.waitForTimeout(500);
+        const sentBefore = await host.evaluate(() => window.__epheraE2E.screenBytesSent());
+        if (sentBefore !== 0) throw new Error(`${sentBefore} bytes of picture went before Watch`);
+
+        console.log(`--- E2E (${label}): Watch, and the picture moves ---`);
+        await press(guest, 'Watch');
+        await watchPicture(guest);
+        await waitLast(host, 'out', (r) => r.outcome === 'They see your screen now, live. Nothing of it is recorded.', 'The showing side while watched');
+        if ((await host.evaluate(() => window.__epheraE2E.transportsMade || 0)) !== madeBefore) throw new Error('A new connection was made for the screen');
+        if ((await host.evaluate(() => window.__epheraE2E.screenBytesSent())) < 1000) throw new Error('The picture did not go over the connection');
+
+        console.log(`--- E2E (${label}): Stop watching, and the screen is no longer taken ---`);
+        await guest.keyboard.press('Escape');
+        await guest.waitForFunction(() => document.getElementById('screen-view').hidden && !document.getElementById('screen-video').srcObject, null, { timeout: 5_000 });
+        await waitLast(guest, 'in', (r) => r.outcome === 'You stopped watching. Nothing of it was kept.' && r.actions.length === 0, 'The watching side after stopping');
+        await waitLast(host, 'out', (r) => r.outcome === 'They stopped watching.', 'The showing side after they stopped');
+        await host.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
+        let st = await showing(host);
+        if (!st.ended || st.button !== 'Show my screen') throw new Error(`Still taking the screen: ${JSON.stringify(st)}`);
+
+        console.log(`--- E2E (${label}): No thanks ---`);
+        await startShowing(host);
+        await guest.waitForFunction(() => (window.__epheraE2E.screenInvited || 0) === 2, null, { timeout: 10_000 });
+        await press(guest, 'No thanks');
+        await waitLast(host, 'out', (r) => r.outcome === 'They chose not to watch. Nothing was sent.', 'The showing side after No thanks');
+        await host.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
+
+        console.log(`--- E2E (${label}): the showing side stops ---`);
+        await startShowing(host);
+        await guest.waitForFunction(() => (window.__epheraE2E.screenInvited || 0) === 3, null, { timeout: 10_000 });
+        await guest.evaluate(() => { window.__epheraE2E.screenPicture = null; });
+        await press(guest, 'Watch');
+        await watchPicture(guest);
+        await host.click('#show-screen');
+        await guest.waitForFunction(() => document.getElementById('screen-view').hidden, null, { timeout: 5_000 });
+        await waitLast(guest, 'in', (r) => r.outcome === 'The other device stopped showing its screen. Nothing of it was kept.', 'The watching side after the other stopped');
+        st = await showing(host);
+        if (st.on || !st.ended) throw new Error(`After stopping: ${JSON.stringify(st)}`);
+
+        console.log(`--- E2E (${label}): the other way round, on the same connection ---`);
+        await startShowing(guest);
+        await host.waitForFunction(() => (window.__epheraE2E.screenInvited || 0) === 1, null, { timeout: 10_000 });
+        await press(host, 'Watch');
+        await watchPicture(host);
+        await host.click('#screen-stop-watching');
+        await host.waitForFunction(() => document.getElementById('screen-view').hidden, null, { timeout: 5_000 });
+        await guest.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
+
+        console.log(`--- E2E (${label}): files still go, and the room still works ---`);
+        await guest.evaluate(() => document.getElementById('ready-download').click());
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        const body = crypto.randomBytes(200_000);
+        await selectAndSend(host, [{ name: 'after-screen.bin', mimeType: 'application/octet-stream', buffer: body }]);
+        await expectFingerprintsMatch(label, [['host', host], ['guest', guest]], body);
+      } finally {
+        await closePair(pair);
+      }
+
+      console.log(`--- E2E (${label}): an older Ephera is never asked ---`);
+      const old = await connectPair({ label: `${label}-old`, guestExtra: `&protoFeatures=${BEFORE_STAGE_45}`, initScript: FAKE_SCREEN });
+      try {
+        await old.host.waitForFunction(() => {
+          const b = document.getElementById('show-screen');
+          return !b.hidden && b.disabled && b.title === 'The other device runs an older Ephera: reload it there to watch a screen';
+        }, null, { timeout: 10_000 });
+      } finally {
+        await closePair(old);
+      }
+      console.log(`--- E2E (${label}) PASS: asked first, watched live, stopped from either side, nothing kept ---`);
+    }
+
+    async function runSealedScenario() {
+      const label = 'sealed';
+      // Stage 45: files sealed with seven words on one page and opened on another, with no
+      // room and no server: in memory and downloaded, or written straight to a picked file.
+      // Wrong words, a damaged file and one that is not sealed are each refused.
+      const ctx = await newContext({ acceptDownloads: true });
+      const page = await ctx.newPage();
+      const state = () => page.evaluate(() => ({
+        seal: window.__epheraE2E.seal || '',
+        open: document.getElementById('seal-view').open,
+        text: document.getElementById('seal-state').textContent,
+        words: document.getElementById('seal-words').textContent,
+        chosen: document.getElementById('seal-chosen').textContent,
+        save: document.getElementById('seal-result').hidden ? '' : document.getElementById('seal-save').textContent,
+        go: !document.getElementById('seal-go').disabled,
+        openGo: !document.getElementById('seal-open-go').disabled,
+      }));
+      const downloaded = async (action) => {
+        const [download] = await Promise.all([page.waitForEvent('download', { timeout: 15_000 }), action()]);
+        return { name: download.suggestedFilename(), bytes: fs.readFileSync(await download.path()) };
+      };
+      const typeWords = async (words) => {
+        await page.fill('#seal-open-words', '');
+        await page.type('#seal-open-words', words);
+      };
+      const note = Buffer.from('The meeting moved to Thursday, 4 pm.\n');
+      try {
+        await page.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => !document.getElementById('sealed-card').hidden, null, { timeout: 10_000 });
+        // In memory, as on a phone: no file picker.
+        await page.evaluate(() => { window.showSaveFilePicker = undefined; });
+
+        console.log(`--- E2E (${label}): two files sealed together, held and downloaded ---`);
+        await page.click('#seal-start');
+        await page.setInputFiles('#seal-input', [
+          { name: 'note.txt', mimeType: 'text/plain', buffer: note },
+          { name: 'beach.png', mimeType: 'image/png', buffer: PNG_1PX },
+        ]);
+        let s = await state();
+        const first = s.words.split(' ');
+        if (!s.open || first.length !== 7 || !/^2 files, .+: sealed together, as one zip\.$/.test(s.chosen) || !s.go) throw new Error(`Chosen: ${JSON.stringify(s)}`);
+        await page.click('#seal-new-words');
+        s = await state();
+        if (s.words.split(' ').length !== 7 || s.words === first.join(' ')) throw new Error(`New words: ${s.words}`);
+        const words = s.words;
+        const sealed = await downloaded(() => page.click('#seal-go'));
+        await page.waitForFunction(() => window.__epheraE2E.seal === 'sealed', null, { timeout: 15_000 });
+        s = await state();
+        if (sealed.name !== 'sealed.ephera' || sealed.bytes.subarray(0, 16).toString() !== 'EPHERA SEALED 1\n'
+          || !s.text.startsWith(`Sealed: sealed.ephera, `) || s.save !== 'Save again' || s.go || s.words !== words) {
+          throw new Error(`Sealed: ${JSON.stringify({ name: sealed.name, head: sealed.bytes.subarray(0, 16).toString(), ...s })}`);
+        }
+        if (sealed.bytes.includes(note) || sealed.bytes.includes(Buffer.from('note.txt'))) throw new Error('The sealed file shows what it holds');
+        const again = await downloaded(() => page.click('#seal-save'));
+        if (!again.bytes.equals(sealed.bytes)) throw new Error('Save again gave other bytes');
+
+        console.log(`--- E2E (${label}): closing lets go of everything ---`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('seal-view').open, null, { timeout: 5_000 });
+        await page.click('#seal-start');
+        s = await state();
+        if (s.words || s.go || s.text || s.save || s.chosen !== 'No files chosen yet.') throw new Error(`Opened again: ${JSON.stringify(s)}`);
+
+        console.log(`--- E2E (${label}): opened with the words, and only with them ---`);
+        await page.check('input[name="seal-mode"][value="open"]');
+        await page.setInputFiles('#seal-open-input', [{ name: 'sealed.ephera', mimeType: 'application/octet-stream', buffer: sealed.bytes }]);
+        const wrong = words.split(' ').reverse().join(' ');
+        await typeWords(wrong === words ? 'acid acorn acre acts afar aged agent' : wrong);
+        await page.click('#seal-open-go');
+        await page.waitForFunction(() => window.__epheraE2E.seal === 'open-failed', null, { timeout: 15_000 });
+        s = await state();
+        if (!s.text.startsWith('These words do not open this file.')) throw new Error(`Wrong words: ${s.text}`);
+        await typeWords('acid acorn zzzz ');
+        s = await state();
+        if (s.text !== 'Word 3 is not one Ephera uses: check it.' || s.openGo) throw new Error(`A word not on the list: ${JSON.stringify(s)}`);
+        await typeWords(words.toUpperCase().split(' ').join(', '));
+        await page.click('#seal-open-go');
+        await page.waitForFunction(() => window.__epheraE2E.seal === 'opened', null, { timeout: 15_000 });
+        s = await state();
+        if (!/^Opened: “files\.zip”, .+\.$/.test(s.text) || s.save !== 'Save') throw new Error(`Opened: ${JSON.stringify(s)}`);
+        const zip = await downloaded(() => page.click('#seal-save'));
+        if (zip.name !== 'files.zip' || zip.bytes.readUInt32LE(0) !== 0x04034b50 || !zip.bytes.includes(note) || !zip.bytes.includes(PNG_1PX)) {
+          throw new Error(`The opened zip: ${zip.name}, ${zip.bytes.length} bytes`);
+        }
+
+        console.log(`--- E2E (${label}): a file that is not sealed, and one changed on the way ---`);
+        await page.setInputFiles('#seal-open-input', [{ name: 'photo.ephera', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(5000) }]);
+        s = await state();
+        if (s.text !== 'This is not a sealed file from Ephera.' || s.openGo) throw new Error(`Not sealed: ${JSON.stringify(s)}`);
+        // A small file is one piece, checked as soon as it is opened.
+        const small = Buffer.from(sealed.bytes);
+        small[small.length - 40] ^= 1;
+        await page.setInputFiles('#seal-open-input', [{ name: 'sealed.ephera', mimeType: 'application/octet-stream', buffer: small }]);
+        await typeWords(words);
+        await page.click('#seal-open-go');
+        await page.waitForFunction(() => window.__epheraE2E.seal === 'open-failed', null, { timeout: 15_000 });
+        s = await state();
+        if (s.text !== 'This file is damaged, or was changed on the way. Ask for it again.' || s.save) throw new Error(`A small file changed on the way: ${JSON.stringify(s)}`);
+        // A larger one is checked piece by piece as it is saved, and nothing is handed over.
+        await page.check('input[name="seal-mode"][value="seal"]');
+        await page.setInputFiles('#seal-input', [{ name: 'big.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(2_500_000) }]);
+        const bigWords = (await state()).words;
+        const big = await downloaded(() => page.click('#seal-go'));
+        const changed = Buffer.from(big.bytes);
+        changed[changed.length - 40] ^= 1;
+        await page.check('input[name="seal-mode"][value="open"]');
+        await page.setInputFiles('#seal-open-input', [{ name: 'sealed.ephera', mimeType: 'application/octet-stream', buffer: changed }]);
+        await typeWords(bigWords);
+        await page.click('#seal-open-go');
+        await page.waitForFunction(() => window.__epheraE2E.seal === 'opened', null, { timeout: 15_000 });
+        let refusedDownload = false;
+        page.once('download', () => { refusedDownload = true; });
+        await page.click('#seal-save');
+        await page.waitForFunction(() => window.__epheraE2E.seal === 'open-failed', null, { timeout: 15_000 });
+        await page.waitForTimeout(300);
+        s = await state();
+        if (refusedDownload || s.text !== 'This file is damaged, or was changed on the way. Ask for it again.') throw new Error(`Changed on the way: ${JSON.stringify({ refusedDownload, ...s })}`);
+        await page.keyboard.press('Escape');
+
+        console.log(`--- E2E (${label}): straight to a picked file, and a program in disguise ---`);
+        await page.evaluate(() => {
+          window.__picked = [];
+          window.showSaveFilePicker = async (options) => {
+            const file = { name: options.suggestedName, types: options.types || null, parts: [], closed: false, aborted: false };
+            window.__picked.push(file);
+            return {
+              createWritable: async () => ({
+                write: async (bytes) => { file.parts.push(Array.from(new Uint8Array(bytes))); },
+                close: async () => { file.closed = true; },
+                abort: async () => { file.aborted = true; },
+              }),
+            };
+          };
+        });
+        const program = Buffer.concat([Buffer.from('MZ'), crypto.randomBytes(3000)]);
+        program.writeUInt32LE(64, 60);
+        program.write('PE\0\0', 64, 'latin1');
+        await page.click('#seal-start');
+        await page.setInputFiles('#seal-input', [{ name: 'invoice.pdf.exe', mimeType: 'application/octet-stream', buffer: program }]);
+        const programWords = (await state()).words;
+        await page.click('#seal-go');
+        await page.waitForFunction(() => window.__epheraE2E.seal === 'sealed', null, { timeout: 15_000 });
+        const picked = await page.evaluate(() => window.__picked.map((f) => ({ ...f, bytes: f.parts.flat(), parts: f.parts.length })));
+        s = await state();
+        if (picked.length !== 1 || picked[0].name !== 'sealed.ephera' || !picked[0].closed || !picked[0].types || s.save !== '') {
+          throw new Error(`Picked: ${JSON.stringify({ ...picked[0], bytes: picked[0] && picked[0].bytes.length, ...s })}`);
+        }
+        const pickedSealed = Buffer.from(picked[0].bytes);
+        await page.check('input[name="seal-mode"][value="open"]');
+        await page.setInputFiles('#seal-open-input', [{ name: 'sealed.ephera', mimeType: 'application/octet-stream', buffer: pickedSealed }]);
+        await typeWords(programWords);
+        await page.click('#seal-open-go');
+        await page.waitForFunction(() => window.__epheraE2E.seal === 'opened', null, { timeout: 15_000 });
+        s = await state();
+        if (!s.text.includes('Careful: It looks like a PDF but is a Windows program.') || s.save !== 'Save anyway') throw new Error(`The disguised file: ${JSON.stringify(s)}`);
+        await page.click('#seal-save');
+        await page.waitForFunction(() => window.__epheraE2E.seal === 'saved', null, { timeout: 15_000 });
+        const out = await page.evaluate(() => { const f = window.__picked[1]; return { name: f.name, closed: f.closed, bytes: f.parts.flat() }; });
+        if (out.name !== 'invoice.pdf.exe' || !out.closed || !Buffer.from(out.bytes).equals(program)) throw new Error(`Opened to a picked file: ${out.name}, ${out.bytes.length} bytes`);
+        await page.keyboard.press('Escape');
+      } finally {
+        await ctx.close();
+      }
+
+      console.log(`--- E2E (${label}): more than this browser can hold, said before anything starts ---`);
+      const small = await newContext({ acceptDownloads: true });
+      try {
+        const p = await small.newPage();
+        await p.goto(`${appBaseUrl}/index.html?e2e=1&downloadLimitMb=1`, { waitUntil: 'domcontentloaded' });
+        await p.evaluate(() => { window.showSaveFilePicker = undefined; });
+        await p.click('#seal-start');
+        await p.setInputFiles('#seal-input', [{ name: 'big.bin', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(2 * 1024 * 1024) }]);
+        await p.click('#seal-go');
+        await p.waitForFunction(() => window.__epheraE2E.seal === 'seal-failed', null, { timeout: 15_000 });
+        const text = await p.textContent('#seal-state');
+        if (!/^Too large for this browser to hold: at most .+ at once\. Chrome or Edge on a computer can save any size\.$/.test(text)) throw new Error(`Too large: ${text}`);
+      } finally {
+        await small.close();
+      }
+      console.log(`--- E2E (${label}) PASS: sealed and opened, in memory and to a file, every refusal said ---`);
     }
 
     async function runForgetScenario() {
@@ -8758,6 +9279,9 @@ async function run() {
       await runInviteLinkCheckScenario();
       await runScanCheckScenario();
       await runSeenOnceScenario();
+      await runSeenOnceMediaScenario();
+      await runScreenScenario();
+      await runSealedScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
@@ -8915,6 +9439,9 @@ async function run() {
       await runInviteLinkCheckScenario();
       await runScanCheckScenario();
       await runSeenOnceScenario();
+      await runSeenOnceMediaScenario();
+      await runScreenScenario();
+      await runSealedScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
@@ -9149,6 +9676,9 @@ async function run() {
     await runInviteLinkCheckScenario();
     await runScanCheckScenario();
     await runSeenOnceScenario();
+    await runSeenOnceMediaScenario();
+    await runScreenScenario();
+    await runSealedScenario();
     await runForgetScenario();
     await runDisguisedFilesScenario();
     await runCaptureAndPrivacyToolsScenario();

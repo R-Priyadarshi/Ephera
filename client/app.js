@@ -60,6 +60,8 @@ import {
   FEATURE_FINGERPRINT,
   FEATURE_LINK_KEY,
   FEATURE_VIEW,
+  FEATURE_VIEW_MEDIA,
+  FEATURE_SCREEN,
 } from './capabilities.js';
 import { makePqOffer, answerPqOffer, finishPqOffer, PQ_OFFER_BYTES, PQ_ANSWER_BYTES } from './pq-link.js';
 import { digestBlob } from './sha256.js';
@@ -90,9 +92,10 @@ import { findSelectedCandidatePair, readConnectionRoute } from './route.js';
 import { cleanFiles } from './hidden-details.js';
 import { ArrivalAlerts } from './alerts.js';
 import { sanitizeRoomJoinKey, sanitizeLinkKey, parseInvitePackageText } from './invite-package.js';
-import { checkReceivedFile, photoType, HEAD_BYTES } from './file-check.js';
+import { checkReceivedFile, mediaType, photoType, showableText, HEAD_BYTES } from './file-check.js';
 import { spokenCode } from './spoken-code.js';
 import { Capture, captureSupported } from './capture.js';
+import { SealSheet } from './seal-sheet.js';
 import { PhotoEditor, editable } from './photo-edit.js';
 import { Pace } from './pace.js';
 import { makeZip, zipName, MAX_ZIP_ENTRIES } from './zip.js';
@@ -727,6 +730,21 @@ const seenOnceEl = document.getElementById('seen-once-view');
 const seenOncePhotoEl = document.getElementById('seen-once-photo');
 const seenOnceTextEl = document.getElementById('seen-once-text');
 const seenOnceCloseBtn = document.getElementById('seen-once-close');
+const seenOnceMediaEl = document.getElementById('seen-once-media');
+const seenOnceStateEl = document.getElementById('seen-once-state');
+// Stage 45: showing this screen, and watching another's ("Show my screen" below).
+const screenBtn = document.getElementById('show-screen');
+const screenViewEl = document.getElementById('screen-view');
+const screenVideoEl = document.getElementById('screen-video');
+const screenViewStateEl = document.getElementById('screen-view-state');
+const screenFullBtn = document.getElementById('screen-full');
+const screenStopWatchingBtn = document.getElementById('screen-stop-watching');
+const canShowScreen = window.isSecureContext && !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+// This device's screen while it is shown, and each connection's part in a screen: on the
+// showing side 'asked' and then 'showing', on the other 'invited' and then 'watching'.
+let screenStream = null;
+const screenLinks = new Map(); // link -> { transport, role, row, transceiver }
+let screenViewLink = null;
 const idleWarningEl = document.getElementById('idle-warning');
 const idleWarningTextEl = document.getElementById('idle-warning-text');
 const idleKeepBtn = document.getElementById('idle-keep');
@@ -4175,7 +4193,8 @@ function updateSendButton() {
     }
   }
   renderSeenOnceChoice();
-  const gate = seenOnceWanted() ? getPageSendGate({ text: true, view: true, photos: true }) : getPageSendGate();
+  renderScreenButton();
+  const gate = seenOnceWanted() ? getPageSendGate(seenOnceGateOptions()) : getPageSendGate();
   sendFileBtn.disabled = !gate.enabled;
   setSendGateReason(gate);
   renderMessageComposer();
@@ -4443,7 +4462,9 @@ async function removeUnfinishedReceiveFile(target) {
   } catch {}
 }
 
-function addTransferRow({ direction, title, hidden = false, device = null }) {
+// `ours`: the title is Ephera's own words, such as "A photo to see once", to be shown in the
+// page's language. Any other title is a file's name and stays as it is.
+function addTransferRow({ direction, title, hidden = false, device = null, ours = false }) {
   const row = document.createElement('div');
   row.className = `transfer transfer-${direction}`;
   row.hidden = !!hidden;
@@ -4458,7 +4479,7 @@ function addTransferRow({ direction, title, hidden = false, device = null }) {
 
   const name = document.createElement('span');
   name.className = 'transfer-title';
-  name.translate = false;
+  name.translate = ours;
   name.textContent = title;
 
   const actions = document.createElement('div');
@@ -4630,7 +4651,8 @@ function addTransferRow({ direction, title, hidden = false, device = null }) {
   };
 
   return {
-    setTitle: (t) => {
+    setTitle: (t, { ours: own = false } = {}) => {
+      name.translate = own;
       name.textContent = t;
       progress.setAttribute('aria-label', `Progress of ${t}`);
     },
@@ -5330,6 +5352,29 @@ if (openCaptureBtn && capture) {
   openCaptureBtn.onclick = () => capture.open(openCaptureBtn);
 }
 
+// Stage 45: sealed files, on the first screen (client/seal-sheet.js). Nothing to do with a room.
+const sealViewEl = document.getElementById('seal-view');
+const sealSheet = sealViewEl
+  ? new SealSheet(sealViewEl, {
+    budget: downloadBudget,
+    copyText,
+    formatBytes,
+    safeName: sanitizeFileName,
+    warnFor: (name, head) => {
+      const d = checkReceivedFile(name, head);
+      if (!d) return '';
+      const text = describeDisguise(d);
+      return `Careful: ${text[0].toUpperCase()}${text.slice(1)}. Open it only if you trust the person who sent it.`;
+    },
+    download: triggerBrowserDownload,
+    onState: (state) => { if (E2E_STATE) E2E_STATE.seal = state; },
+  })
+  : null;
+for (const [id, mode] of [['seal-start', 'seal'], ['seal-open-start', 'open']]) {
+  const btn = document.getElementById(id);
+  if (btn && sealSheet) btn.onclick = () => sealSheet.show(btn, mode);
+}
+
 const photoEditor = editorViewEl
   ? new PhotoEditor(editorViewEl, {
     onState: (state) => {
@@ -5733,6 +5778,10 @@ const META_FLAG_APP = 0x08;
 // file, each in a reserved-domain META frame of its own.
 const META_FLAG_PQ = 0x10;
 const META_FLAG_FINGERPRINT = 0x20;
+// Stage 45: what two devices say to each other about a screen, as JSON ("Show my screen").
+// A description of the connection does not fit the 4 KiB of the other frames.
+const META_FLAG_SCREEN = 0x40;
+const SCREEN_FRAME_MAX_BYTES = 16 * 1024;
 // A file's id in a fingerprint: the 32 hex characters of client/resume.js, as bytes.
 const FILE_ID_BYTES = 16;
 const MAX_RECEIPT_PLAINTEXT_BYTES = 1024;
@@ -5950,7 +5999,7 @@ function createPeerLink() {
   // (used to continue interrupted transfers).
   // `view`: something to be seen once (Stage 38), which the other device has to know how to
   // show. `photos`: the chosen photos are that something, so they are cleaned first, as files are.
-  function getSendGateState({ ignoreFiles = false, text = false, view = false, photos = false } = {}) {
+  function getSendGateState({ ignoreFiles = false, text = false, view = false, photos = false, media = false } = {}) {
     const localMode = getLocalCryptoMode();
     const modeOk = peerCryptoMode === localMode;
     const passOk = !linkKeying() || passphraseVerified;
@@ -6001,6 +6050,10 @@ function createPeerLink() {
       }
       if (view && !peerSupportsFeature(peerCapabilities, FEATURE_VIEW)) {
         return { enabled: false, reason: 'The other device runs an older Ephera: reload it there to send things to see once', localMode, modeOk, passOk, fileCount };
+      }
+      // Stage 45: a video, a recording or a text to see once.
+      if (media && !peerSupportsFeature(peerCapabilities, FEATURE_VIEW_MEDIA)) {
+        return { enabled: false, reason: 'The other device runs an older Ephera: reload it there to show videos, recordings or texts once', localMode, modeOk, passOk, fileCount };
       }
       if (photos && detailsPending()) {
         return { enabled: false, idle: true, reason: 'Checking the files for hidden details', localMode, modeOk, passOk, fileCount };
@@ -6755,8 +6808,13 @@ function createPeerLink() {
 
     const flags = frame[9] & 0xff;
     const metaLen = ((frame[10] << 8) | frame[11]) >>> 0;
-    if (metaLen > 4096) return;
+    if (metaLen > (flags === META_FLAG_SCREEN ? SCREEN_FRAME_MAX_BYTES : 4096)) return;
     if (12 + metaLen !== frame.byteLength) return;
+
+    if (flags === META_FLAG_SCREEN) {
+      await handleScreenFrame(api, frame.subarray(12, 12 + metaLen));
+      return;
+    }
 
     if ((flags & META_FLAG_CODE) !== 0) {
       await handleInboundCodeFrame(frame.subarray(12, 12 + metaLen), transferId, flags);
@@ -7154,6 +7212,7 @@ function createPeerLink() {
     peerPaused = false;
     resetLinkBinding();
     localLinkNonce = createLinkNonce();
+    if (E2E_STATE) E2E_STATE.transportsMade = (E2E_STATE.transportsMade || 0) + 1;
     transport = withoutServer
       ? new EpheraTransport(null, [])
       : new EpheraTransport({
@@ -7483,6 +7542,7 @@ function createPeerLink() {
    * silently dropping the person back at the start.
    */
   function handleTransportEnded() {
+    screenLinkGone(api);
     if (transport && transport.wentSilent) {
       addActivity('conn', `Nothing heard from the other device for ${transport.quietMs / 1000} seconds`);
       if (E2E_STATE) E2E_STATE.silentDrops = (E2E_STATE.silentDrops || 0) + 1;
@@ -7938,10 +7998,11 @@ function createPeerLink() {
   async function startOutboundTransfer(entry, { weight, keying, markE2E = false, ledgerTransfer = null, resume = null, text = null, view = false, once = false } = {}) {
     const file = entry && entry.file ? entry.file : entry;
     if (!file || !transport) return false;
-    // A message, or since Stage 38 a photo to see once: shown on the other device, never
-    // kept there, and never continued after a drop.
-    const inline = text !== null || view;
-    const seenOnce = view ? 'photo' : (text !== null && once ? 'message' : '');
+    // A message, or since Stage 38 a photo to see once (Stage 45: or a video, a recording or
+    // a text, `view` saying which): shown on the other device, never kept there, and never
+    // continued after a drop.
+    const inline = text !== null || !!view;
+    const seenOnce = view ? (VIEW_LIMITS[view] ? view : 'photo') : (text !== null && once ? 'message' : '');
 
     const relativePath = sanitizeRelativeTransferPath(entry && entry.relativePath);
     const displayName = getOutboundEntryDisplayName(entry && entry.file ? entry : { file });
@@ -7989,6 +8050,7 @@ function createPeerLink() {
       direction: 'out',
       title: seenOnce === 'message' ? 'Message to read once' : displayName,
       device: api,
+      ours: seenOnce === 'message',
     });
     // What is sent to be seen once is not shown here either.
     if (text !== null && !once) row.setMessage(text);
@@ -8083,7 +8145,7 @@ function createPeerLink() {
         path: relativePath || null,
         fid: fileId,
         ...(text !== null ? { kind: 'text', ...(once ? { once: true } : null) } : null),
-        ...(view ? { kind: 'view' } : null),
+        ...(view ? { kind: 'view', show: seenOnce } : null),
         // Stage 33: the offer the other device accepted this file under.
         ...(entry && entry.offerId ? { offer: entry.offerId } : null),
         ...(resume ? { off: resumeFrom, total: totalBytes } : null),
@@ -8673,6 +8735,8 @@ function createPeerLink() {
       title: describeOfferTitle(offer.entries.length, view.files[0] && view.files[0].label),
       hidden: true,
       device: api,
+      // "3 files" is Ephera's; a single file's name is not.
+      ours: offer.entries.length !== 1,
     });
     offer.row = row;
     row.setBytes(offer.totalBytes);
@@ -8912,7 +8976,7 @@ function createPeerLink() {
     const { offer } = rec;
     tellArrival('offer');
     const files = offer.files.map((f) => ({ label: inboundFileName(f.name, f.path) || 'Unnamed file', size: f.size }));
-    const row = addTransferRow({ direction: 'in', title: describeOfferTitle(offer.count, files[0] && files[0].label), device: api });
+    const row = addTransferRow({ direction: 'in', title: describeOfferTitle(offer.count, files[0] && files[0].label), device: api, ours: offer.count !== 1 });
     rec.row = row;
     // Stage 38: a name made to look like something it is not is told before anything comes.
     rec.careful = describeDisguisedOffer(offer.files.map((f) => checkReceivedFile(f.name)).filter(Boolean));
@@ -9452,12 +9516,15 @@ function createPeerLink() {
     // Stage 38: a message to read once, or a photo to see once, and the bytes held for it.
     let textOnce = false;
     let isSeenOnce = false;
+    // Stage 45: what the sender says it is, for its row while it arrives; the bytes decide.
+    let viewHint = 'photo';
     let seenOnceReserved = 0;
     let seenOnceKept = false;
     // Stage 38: what the file really is, from its name and first bytes (client/file-check.js).
     let disguise = null;
     let disguiseChecked = false;
     let inlineParts = null;
+    let inlinePending = 0;
     let inlineLimit = 0;
     let inlineError = '';
     // Stage 33: what a file's metadata says it is, and the offer it was accepted under.
@@ -9581,8 +9648,10 @@ function createPeerLink() {
         metaRun = null;
       } else if (obj.kind === 'view') {
         // Stage 38: a photo to see once, held in this tab until it is seen, and only so much.
-        if (expectedBytes === null || expectedBytes > VIEW_MAX_BYTES) throw new Error('Photo too large to see once');
-        if (!reserveSeenOnce(expectedBytes)) throw new Error('Too many photos waiting to be seen');
+        // Stage 45: or a video, a recording or a text.
+        if (VIEW_LIMITS[obj.show]) viewHint = obj.show;
+        if (expectedBytes === null || expectedBytes > VIEW_LIMITS[viewHint]) throw new Error('Too large to see once');
+        if (!reserveSeenOnce(expectedBytes)) throw new Error('Too much waiting to be seen');
         seenOnceReserved = expectedBytes;
         isSeenOnce = true;
         resumeFields = null;
@@ -9659,7 +9728,7 @@ function createPeerLink() {
         row.reveal();
         // Stage 33: a file is taken only as part of a batch this device accepted.
         const wholeSize = resumeFields && Number.isSafeInteger(resumeFields.total) ? resumeFields.total : expectedBytes;
-        if (isSeenOnce) row.setTitle('A photo to see once');
+        if (isSeenOnce) row.setTitle(VIEW_WORDS[viewHint].waiting, { ours: true });
         if (!isText && !isSeenOnce && !admitInboundFile({
           offerId: fileOfferId,
           name: fileName,
@@ -9756,12 +9825,12 @@ function createPeerLink() {
           inlineParts = [];
           // A photo to see once holds no more than it said it would: that is what was set aside.
           inlineLimit = isText ? TEXT_MAX_BYTES : (isSeenOnce ? seenOnceReserved : OFFER_MAX_BYTES);
-          inlineError = isText ? 'Message too long' : (isSeenOnce ? 'Photo too large to see once' : 'Offer unreadable');
+          inlineError = isText ? 'Message too long' : (isSeenOnce ? 'Too large to see once' : 'Offer unreadable');
           sinkMode = isText ? 'text' : (isSeenOnce ? 'view' : 'offer');
           row.setStatus('Receiving');
           updateTransferLedgerTransfer(ledgerTransfer, {
             state: 'receiving',
-            detail: isSeenOnce ? 'Receiving a photo to see once' : 'Receiving a message',
+            detail: isSeenOnce ? `Receiving: ${VIEW_LEDGER_TITLES[viewHint]}` : 'Receiving a message',
           });
         } else if (receiveDirHandle && typeof receiveDirHandle.getFileHandle === 'function') {
           const target = await resolveReceiveWriteTargetExclusive(receiveDirHandle, id, {
@@ -9868,6 +9937,13 @@ function createPeerLink() {
         if (inlineParts) {
           if (bytes > inlineLimit) throw new Error(inlineError);
           inlineParts.push(out);
+          // A video to see once can be large: what came is handed to the browser as a Blob
+          // every few megabytes, so the page itself holds only the newest part.
+          inlinePending += out.byteLength;
+          if (inlinePending >= INLINE_FOLD_BYTES) {
+            inlineParts = [new Blob(inlineParts)];
+            inlinePending = 0;
+          }
         } else if (memorySink) {
           // Throws DownloadBudgetExceededError once the shared limit is hit.
           memorySink.write(out);
@@ -9967,21 +10043,21 @@ function createPeerLink() {
       if (isSeenOnce) {
         const blob = new Blob(inlineParts);
         inlineParts = null;
-        // Only a photo this page can show is shown, whatever it was called: the bytes decide.
-        const type = photoType(new Uint8Array(await blob.slice(0, HEAD_BYTES).arrayBuffer()));
-        if (!type) throw new Error('Not a photo that can be shown');
+        // Only what this page can show is shown, whatever it was called: the bytes decide.
+        const shown = await readShown(blob, viewHint);
+        if (!shown) throw new Error('Not something that can be shown');
         seenOnceKept = true;
-        offerSeenOnce(row, { kind: 'photo', blob: new Blob([blob], { type }), bytes: seenOnceReserved });
+        offerSeenOnce(row, { ...shown, bytes: seenOnceReserved });
         row.setProgress(100);
         row.setSpeed('');
         updateTransferLedgerTransfer(ledgerTransfer, {
           bytes,
           state: 'received-text',
           sink: 'shown',
-          detail: 'Photo to see once',
-          outcome: 'Photo to see once',
+          detail: VIEW_LEDGER_TITLES[shown.kind],
+          outcome: VIEW_LEDGER_TITLES[shown.kind],
         });
-        addActivity('transfer', `Inbound photo to see once (${formatBytes(bytes)})`);
+        addActivity('transfer', `Inbound: ${VIEW_LEDGER_TITLES[shown.kind]} (${formatBytes(bytes)})`);
         sessionFinishedTransfers += 1;
         sendReceiptOnce({ status: 'ok', sink: 'shown', bytes }).catch(() => {});
         return;
@@ -10239,6 +10315,7 @@ function createPeerLink() {
   // The session is over for this connection: stop everything it runs and let go of what
   // it holds.
   function destroy() {
+    screenLinkGone(api);
     linkEpoch += 1;
     resetLinkBinding();
     resetOutboundQueue();
@@ -10798,6 +10875,8 @@ function isHandshakeTransferId(transferId) {
 const RECEIPT_SINKS = new Set(['saved', 'download', 'discarded', 'shown', 'accepted']);
 // Stage 32: a message is held in memory to be shown, so it stays small.
 const TEXT_MAX_BYTES = 64 * 1024;
+// How much of something shown, not saved, the page holds before it goes into a Blob.
+const INLINE_FOLD_BYTES = 8 * 1024 * 1024;
 // Pictures shown as thumbnails: common photo formats (no SVG), small enough to decode
 // without a spike in memory.
 const PREVIEW_TYPE_RE = /^image\/(?:png|jpeg|gif|webp|avif|bmp)$/;
@@ -11524,6 +11603,9 @@ const DELIVERED_TEXT = {
 const SEEN_ONCE_DELIVERED = Object.freeze({
   photo: 'The other device has it to see once. It keeps no copy, and the photo is gone once seen.',
   message: 'The other device has it to read once. It keeps no copy, and the message is gone once read.',
+  video: 'The other device has it to see once. It keeps no copy, and the video is gone once seen.',
+  recording: 'The other device has it to hear once. It keeps no copy, and the recording is gone once heard.',
+  text: 'The other device has it to read once. It keeps no copy, and the text is gone once read.',
 });
 
 function describeReceiverRefusal(reason) {
@@ -11591,12 +11673,13 @@ async function sendSelectedFile() {
   if (!Array.isArray(pendingOutboundEntries) || pendingOutboundEntries.length === 0) return;
 
   const seenOnce = seenOnceWanted();
-  const gate = seenOnce ? getPageSendGate({ text: true, view: true, photos: true }) : getPageSendGate();
+  const gate = seenOnce ? getPageSendGate(seenOnceGateOptions()) : getPageSendGate();
   if (!gate.enabled) {
     setStatus(gate.reason || 'Send blocked');
     return;
   }
-  if (seenOnce && !(await allPhotos(pendingOutboundEntries))) return;
+  const shown = seenOnce ? await showKinds(pendingOutboundEntries) : null;
+  if (seenOnce && !shown) return;
 
   const all = entriesToSend(pendingOutboundEntries.slice());
   const weight = Number(sendWeightInput?.value || 1) || 1;
@@ -11606,7 +11689,7 @@ async function sendSelectedFile() {
   updateSendButton();
 
   if (seenOnce) {
-    sendSeenOnce(all, targets, weight);
+    sendSeenOnce(all.map((entry, i) => ({ ...entry, show: shown[i] })), targets, weight);
     return;
   }
 
@@ -11629,12 +11712,30 @@ async function sendSelectedFile() {
  * other device chose for files, it is held in that tab's memory, never written anywhere,
  * and shown once, when the person there asks. Closing it, or leaving the tab, lets it go.
  * Nothing stops a screenshot or a second camera: what goes is the copy.
+ *
+ * Stage 45: a video, a recording (a voice note, a song) or a text file goes the same way, to
+ * a device that takes them (view-media-v1). A video or a recording plays once, from the
+ * page's memory, with nothing to download; a text is shown like a message to read once.
  */
 const VIEW_MAX_BYTES = 25 * 1024 * 1024;
-// What a page holds of them, unseen, at most; and how many photos one press sends.
-const VIEW_HELD_MAX_BYTES = 100 * 1024 * 1024;
+const VIEW_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
+const VIEW_TEXT_MAX_BYTES = 1024 * 1024;
+// What a page holds of them, unseen, at most; and how many one press sends.
+const VIEW_HELD_MAX_BYTES = 200 * 1024 * 1024;
 const VIEW_MAX_FILES = 10;
 const VIEW_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+const VIEW_MEDIA_TYPE_RE = /^(?:video\/(?:mp4|webm|quicktime)|audio\/(?:mpeg|mp3|mp4|x-m4a|aac|ogg|opus|wav|x-wav|wave|webm|flac|x-flac))$/;
+const VIEW_TEXT_TYPE_RE = /^text\/(?:plain|markdown|x-markdown|csv)$/;
+const VIEW_TEXT_ENDING_RE = /\.(?:txt|md|markdown|csv|log)$/i;
+const VIEW_LIMITS = Object.freeze({ photo: VIEW_MAX_BYTES, video: VIEW_MEDIA_MAX_BYTES, recording: VIEW_MEDIA_MAX_BYTES, text: VIEW_TEXT_MAX_BYTES });
+// Each kind's row, on the device it goes to: while it waits, its button, and once it is gone.
+const VIEW_WORDS = Object.freeze({
+  photo: { waiting: 'A photo to see once', action: 'See', hint: 'See the photo once', done: 'A photo, seen once', after: 'Seen once. Nothing of it was kept.' },
+  video: { waiting: 'A video to see once', action: 'Play', hint: 'Play the video once', done: 'A video, seen once', after: 'Watched once. Nothing of it was kept.' },
+  recording: { waiting: 'A recording to hear once', action: 'Play', hint: 'Play the recording once', done: 'A recording, heard once', after: 'Heard once. Nothing of it was kept.' },
+  text: { waiting: 'A text to read once', action: 'Read', hint: 'Read the text once', done: 'A text, read once', after: 'Read once. Nothing of it was kept.' },
+  message: { waiting: 'A message to read once', action: 'Read', hint: 'Read the message once', done: 'A message, read once', after: 'Read once. Nothing of it was kept.' },
+});
 
 const seenOnceHeld = new Set();
 let seenOnceBytes = 0;
@@ -11650,14 +11751,25 @@ function releaseSeenOnce(bytes) {
   seenOnceBytes = Math.max(0, seenOnceBytes - bytes);
 }
 
-// The photos chosen can go to be seen once: few enough, small enough, and photos by type.
+// What a chosen file would be shown as, by its type ('photo', 'video', 'recording' or
+// 'text'), or ''. Its bytes are checked before it goes (showKinds).
+function viewKindOfFile(file) {
+  const type = String(file.type || '').toLowerCase();
+  if (VIEW_TYPES.has(type)) return 'photo';
+  if (VIEW_MEDIA_TYPE_RE.test(type)) return type.startsWith('audio/') ? 'recording' : 'video';
+  if (VIEW_TEXT_TYPE_RE.test(type) || ((!type || type.startsWith('text/')) && VIEW_TEXT_ENDING_RE.test(file.name || ''))) return 'text';
+  return '';
+}
+
+// The files chosen can go to be seen once: few enough, small enough, and each a kind that can.
 function seenOnceEligible(entries) {
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > VIEW_MAX_FILES) return false;
   let total = 0;
   for (const entry of entries) {
     const file = entry && entry.file;
     const size = file ? Number(file.size) || 0 : 0;
-    if (!file || size < 1 || size > VIEW_MAX_BYTES || !VIEW_TYPES.has(String(file.type || '').toLowerCase())) return false;
+    const kind = file ? viewKindOfFile(file) : '';
+    if (!kind || size < 1 || size > VIEW_LIMITS[kind]) return false;
     total += size;
   }
   return total <= VIEW_HELD_MAX_BYTES;
@@ -11667,6 +11779,12 @@ function seenOnceWanted() {
   return !!(seenOnceInput && seenOnceInput.checked && seenOnceEligible(pendingOutboundEntries));
 }
 
+// Anything but photos needs a device that takes it (Stage 45).
+function seenOnceGateOptions() {
+  const media = pendingOutboundEntries.some((entry) => viewKindOfFile(entry.file) !== 'photo');
+  return { text: true, view: true, photos: true, media };
+}
+
 function renderSeenOnceChoice() {
   if (!seenOnceRowEl) return;
   const eligible = seenOnceEligible(pendingOutboundEntries);
@@ -11674,20 +11792,38 @@ function renderSeenOnceChoice() {
   if (!eligible && seenOnceInput) seenOnceInput.checked = false;
 }
 
-// Each is checked by its own first bytes, as the other device checks it.
-async function allPhotos(entries) {
+// What each file is, by its own bytes, as the other device checks it: the kinds, in order,
+// or null once one cannot be shown (and the line under Send says which).
+async function showKinds(entries) {
+  const kinds = [];
   for (const entry of entries) {
-    let head = null;
-    try {
-      head = new Uint8Array(await entry.file.slice(0, HEAD_BYTES).arrayBuffer());
-    } catch {}
-    if (!photoType(head)) {
-      setStatus(`${entry.file.name || 'A file'} is not a photo Ephera can show once: untick Show only to send it as a file`);
-      return false;
+    const kind = await showKind(entry.file).catch(() => '');
+    if (!kind) {
+      setStatus(`${entry.file.name || 'A file'} cannot be shown once as it is: untick Show only to send it as a file`);
+      return null;
     }
+    kinds.push(kind);
   }
-  return true;
+  return kinds;
 }
+
+async function showKind(file) {
+  const wanted = viewKindOfFile(file);
+  if (wanted === 'text') return showableText(new Uint8Array(await file.arrayBuffer())) !== null ? 'text' : '';
+  const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
+  if (photoType(head)) return 'photo';
+  const media = mediaType(head);
+  if (!media) return '';
+  // A WebM or MP4 can hold sound alone: what it was chosen as says which.
+  return media.startsWith('audio/') || wanted === 'recording' ? 'recording' : 'video';
+}
+
+const VIEW_LEDGER_TITLES = Object.freeze({
+  photo: 'Photo to see once',
+  video: 'Video to see once',
+  recording: 'Recording to hear once',
+  text: 'Text to read once',
+});
 
 // One after another on each connection, so the other device holds as little as it can.
 function sendSeenOnce(entries, targets, weight) {
@@ -11696,40 +11832,60 @@ function sendSeenOnce(entries, targets, weight) {
     source: 'files',
     count: entries.length * targets.length,
     totalBytes: entries.reduce((sum, entry) => sum + (Number(entry.file.size) || 0), 0) * targets.length,
-    title: entries.length === 1 ? 'Photo to see once' : `${entries.length} photos to see once`,
-    detail: 'Sending photos to see once',
+    title: entries.length === 1 ? VIEW_LEDGER_TITLES[entries[0].show] : `${entries.length} things to see once`,
+    detail: 'Sending to see once',
   });
-  addActivity('transfer', `Sending ${entries.length === 1 ? 'a photo' : `${entries.length} photos`} to be seen once`);
+  addActivity('transfer', `Sending ${entries.length === 1 ? 'one thing' : `${entries.length} things`} to be seen once`);
   for (const l of targets) {
     (async () => {
       for (const entry of entries) {
         const ledgerTransfer = createTransferLedgerTransfer(ledgerEntry, {
-          title: 'Photo to see once',
+          title: VIEW_LEDGER_TITLES[entry.show],
           totalBytes: Number(entry.file.size) || 0,
           state: 'queued',
         });
-        await l.startOutboundTransfer({ file: entry.file }, { weight, keying: l.linkKeying(), ledgerTransfer, view: true }).catch(() => false);
+        await l.startOutboundTransfer({ file: entry.file }, { weight, keying: l.linkKeying(), ledgerTransfer, view: entry.show }).catch(() => false);
       }
     })();
   }
 }
 
+// What arrived to be seen once, by its bytes alone: { kind, blob }, { kind: 'text', text },
+// or null when it is nothing this page can show. `hint` is what the sender said it is: it
+// only tells a recording in a WebM or MP4 from a video.
+async function readShown(blob, hint) {
+  const head = new Uint8Array(await blob.slice(0, HEAD_BYTES).arrayBuffer());
+  const photo = photoType(head);
+  if (photo) return blob.size <= VIEW_MAX_BYTES ? { kind: 'photo', blob: new Blob([blob], { type: photo }) } : null;
+  const media = mediaType(head);
+  if (media) {
+    return { kind: media.startsWith('audio/') || hint === 'recording' ? 'recording' : 'video', blob: new Blob([blob], { type: media }) };
+  }
+  if (blob.size > VIEW_TEXT_MAX_BYTES) return null;
+  const text = showableText(new Uint8Array(await blob.arrayBuffer()));
+  return text === null ? null : { kind: 'text', text };
+}
+
 // Something to see once has arrived: its row offers it, once.
 function offerSeenOnce(row, item) {
-  tellArrival(item.kind === 'message' ? 'message' : 'file');
+  const words = VIEW_WORDS[item.kind];
+  tellArrival(item.kind === 'message' ? 'message' : 'seen-once');
   item.row = row;
   seenOnceHeld.add(item);
-  row.setTitle(item.kind === 'message' ? 'A message to read once' : 'A photo to see once');
+  row.setTitle(words.waiting, { ours: true });
   row.setStatus('Received');
   row.setOutcome('Shown here once and never saved: it is gone as soon as you close it.', { ok: true });
   row.setActions([{
-    label: item.kind === 'message' ? 'Read' : 'See',
-    title: item.kind === 'message' ? 'Read the message once' : 'See the photo once',
+    label: words.action,
+    title: words.hint,
     primary: true,
     onClick: () => { openSeenOnce(item); },
   }]);
   if (E2E_STATE) E2E_STATE.seenOnceWaiting = seenOnceHeld.size;
 }
+
+// The address a video or a recording plays from while it is open; revoked when it closes.
+let seenOnceMediaUrl = '';
 
 async function openSeenOnce(item) {
   if (!seenOnceHeld.has(item) || !seenOnceEl) return;
@@ -11737,9 +11893,17 @@ async function openSeenOnce(item) {
   seenOnceHeld.delete(item);
   seenOnceOpen = item;
   item.row.setActions([]);
-  if (item.kind === 'message') {
+  if (seenOnceStateEl) seenOnceStateEl.textContent = '';
+  if (item.kind === 'message' || item.kind === 'text') {
     seenOnceTextEl.textContent = item.text;
     seenOnceTextEl.hidden = false;
+  } else if (item.kind === 'video' || item.kind === 'recording') {
+    seenOnceMediaUrl = URL.createObjectURL(item.blob);
+    seenOnceMediaEl.classList.toggle('is-sound', item.kind === 'recording');
+    seenOnceMediaEl.src = seenOnceMediaUrl;
+    seenOnceMediaEl.hidden = false;
+    // Pressed Play: it starts at once.
+    seenOnceMediaEl.play().catch(() => {});
   } else {
     const url = URL.createObjectURL(item.blob);
     seenOncePhotoEl.src = url;
@@ -11768,13 +11932,25 @@ function closeSeenOnce() {
     seenOncePhotoEl.removeAttribute('src');
     seenOncePhotoEl.hidden = true;
   }
+  if (seenOnceMediaEl) {
+    seenOnceMediaEl.pause();
+    seenOnceMediaEl.removeAttribute('src');
+    // Lets the browser drop what it decoded.
+    seenOnceMediaEl.load();
+    seenOnceMediaEl.hidden = true;
+  }
+  if (seenOnceMediaUrl) {
+    URL.revokeObjectURL(seenOnceMediaUrl);
+    seenOnceMediaUrl = '';
+  }
   if (seenOnceTextEl) {
     seenOnceTextEl.textContent = '';
     seenOnceTextEl.hidden = true;
   }
+  if (seenOnceStateEl) seenOnceStateEl.textContent = '';
   releaseSeenOnce(item.bytes);
-  item.row.setTitle(item.kind === 'message' ? 'A message, read once' : 'A photo, seen once');
-  item.row.setOutcome(item.kind === 'message' ? 'Read once. Nothing of it was kept.' : 'Seen once. Nothing of it was kept.', { ok: true });
+  item.row.setTitle(VIEW_WORDS[item.kind].done, { ours: true });
+  item.row.setOutcome(VIEW_WORDS[item.kind].after, { ok: true });
   if (E2E_STATE) E2E_STATE.seenOnceClosed = (E2E_STATE.seenOnceClosed || 0) + 1;
 }
 
@@ -11793,9 +11969,22 @@ function dropSeenOnce() {
 if (seenOnceInput) seenOnceInput.onchange = () => { updateSendButton(); };
 if (seenOnceCloseBtn) seenOnceCloseBtn.onclick = closeSeenOnce;
 if (seenOnceEl) {
-  // No "save image" from a menu, and nothing to drag out.
+  // No "save image" or "save video" from a menu, and nothing to drag out.
   seenOnceEl.addEventListener('contextmenu', (event) => event.preventDefault());
   seenOnceEl.addEventListener('dragstart', (event) => event.preventDefault());
+}
+if (seenOnceMediaEl) {
+  // A video that turns out to hold only sound is shown as a recording.
+  seenOnceMediaEl.addEventListener('loadedmetadata', () => {
+    if (!seenOnceMediaEl.videoWidth) seenOnceMediaEl.classList.add('is-sound');
+    if (E2E_STATE) E2E_STATE.seenOnceMedia = { width: seenOnceMediaEl.videoWidth, duration: seenOnceMediaEl.duration };
+  });
+  seenOnceMediaEl.addEventListener('error', () => {
+    if (!seenOnceOpen || !seenOnceMediaUrl) return;
+    seenOnceMediaEl.hidden = true;
+    if (seenOnceStateEl) seenOnceStateEl.textContent = 'This browser cannot play it. Nothing of it was kept.';
+    if (E2E_STATE) E2E_STATE.seenOnceMediaError = true;
+  });
 }
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || !seenOnceOpen) return;
@@ -11806,6 +11995,392 @@ document.addEventListener('keydown', (event) => {
 // Turning to another tab or app is leaving it.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && seenOnceOpen) closeSeenOnce();
+});
+
+/* ---------- Show my screen (Stage 45) ----------
+ *
+ * A computer shows its screen, live, to the devices it is connected to, and nothing of it is
+ * recorded anywhere. Each device is asked first and nothing is sent until it presses Watch:
+ * it then asks for the picture with a description of its own, over the connection itself,
+ * and the showing device answers with its screen. No server takes part. The picture goes in
+ * the connection whose certificates the security code is worked out from, encrypted by it
+ * end to end. Ephera's own relay carries data only, so a connection through it is not
+ * offered the screen; a direct one, or one through a TURN server, is.
+ */
+const SCREEN_MESSAGES = new Set(['ask', 'watch', 'answer', 'no', 'end', 'busy']);
+
+// The devices this one can show its screen to now: not one that is showing this one its own,
+// or offering to, as a connection carries one screen at a time.
+function screenTargets() {
+  return sendTargets().filter((l) => l.transport && l.transport.pc && !l.transport.relay
+    && peerSupportsFeature(l.peerCapabilities, FEATURE_SCREEN)
+    && l.getSendGateState({ ignoreFiles: true }).enabled
+    && !screenLinks.has(l));
+}
+
+function screenBusy() {
+  return !!screenStream || [...screenLinks.values()].some((st) => st.role === 'watching');
+}
+
+function renderScreenButton() {
+  if (!screenBtn) return;
+  screenBtn.hidden = !canShowScreen || !links.some((l) => l.transportOpen);
+  if (screenStream) {
+    screenBtn.textContent = 'Stop showing my screen';
+    screenBtn.disabled = false;
+    screenBtn.title = '';
+    return;
+  }
+  screenBtn.textContent = 'Show my screen';
+  const ready = screenTargets().length > 0;
+  screenBtn.disabled = !ready;
+  screenBtn.title = ready ? 'Show your screen live, once the other device presses Watch' : screenWhyNot();
+}
+
+function screenWhyNot() {
+  const open = sendTargets().filter((l) => l.transportOpen);
+  if (open.length && open.every((l) => l.transport && l.transport.relay)) return 'Not through Ephera’s relay: it carries files and messages only';
+  if (open.length && open.every((l) => !peerSupportsFeature(l.peerCapabilities, FEATURE_SCREEN))) return 'The other device runs an older Ephera: reload it there to watch a screen';
+  if (open.length && open.every((l) => screenLinks.has(l))) return 'The other device is showing you its screen';
+  return 'Once the two devices are connected and checked';
+}
+
+function sendScreenMessage(l, message) {
+  if (!l.transport || !l.transportOpen) return false;
+  const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_SCREEN, _enc.encode(JSON.stringify(message)));
+  if (!frame) return false;
+  // Small and urgent: ahead of any file waiting to go.
+  if (l.transport.sendAtOnce(frame)) return true;
+  l.transport.send(frame).catch(() => {});
+  return true;
+}
+
+// The one video transceiver a connection uses for a screen, whichever way it goes.
+function screenTransceiver(pc) {
+  return pc.getTransceivers().find((t) => !t.stopped && t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || null;
+}
+
+function screenRow(l, direction, title) {
+  const row = addTransferRow({ direction, title, device: l, ours: true });
+  row.setProgress(-1);
+  return row;
+}
+
+// The browser's screen picker is open: a second press waits for it.
+let screenPicking = false;
+
+async function startScreen() {
+  if (screenStream) {
+    stopScreen();
+    return;
+  }
+  if (screenPicking || !screenTargets().length) return;
+  screenPicking = true;
+  let stream = null;
+  try {
+    // Asked at once, while the press still counts as the person's own.
+    stream = IS_E2E && typeof window.__e2eScreen === 'function'
+      ? await window.__e2eScreen()
+      : await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 30 } },
+        audio: false,
+        // Not this tab: it would show itself showing itself.
+        selfBrowserSurface: 'exclude',
+        surfaceSwitching: 'include',
+      });
+  } catch {
+    setStatus('The screen was not shared');
+    return;
+  } finally {
+    screenPicking = false;
+  }
+  const track = stream && stream.getVideoTracks()[0];
+  // Nothing to show, or nobody left to show it to while the picker was open.
+  const targets = screenTargets();
+  if (!track || !targets.length) {
+    for (const t of stream ? stream.getTracks() : []) t.stop();
+    renderScreenButton();
+    return;
+  }
+  // Text and lines stay sharp, at the cost of frames when the connection is slow.
+  try { track.contentHint = 'detail'; } catch {}
+  // The browser's own "Stop sharing" ends it as well.
+  track.addEventListener('ended', () => { if (screenStream === stream) stopScreen(); });
+  screenStream = stream;
+  for (const l of targets) {
+    const row = screenRow(l, 'out', 'Your screen');
+    row.setStatus('Asked to watch');
+    row.setOutcome('Nothing is sent until they press Watch.');
+    screenLinks.set(l, { transport: l.transport, role: 'asked', row, transceiver: null });
+    sendScreenMessage(l, { t: 'ask' });
+  }
+  addActivity('transfer', 'Showing this screen');
+  if (E2E_STATE) E2E_STATE.screenShowing = true;
+  renderScreenButton();
+}
+
+// Stops showing the screen to every device, and the browser stops taking it.
+function stopScreen() {
+  const stream = screenStream;
+  screenStream = null;
+  for (const [l, st] of screenLinks) {
+    if (st.role !== 'asked' && st.role !== 'showing') continue;
+    sendScreenMessage(l, { t: 'end' });
+    endShowing(l, st, 'Stopped. Nothing of it was kept.');
+  }
+  if (stream) {
+    for (const t of stream.getTracks()) t.stop();
+    addActivity('transfer', 'Stopped showing this screen');
+  }
+  if (E2E_STATE) E2E_STATE.screenShowing = false;
+  renderScreenButton();
+}
+
+function endShowing(l, st, outcome) {
+  if (st.transceiver) st.transceiver.sender.replaceTrack(null).catch(() => {});
+  st.row.setStatus('Ended');
+  st.row.setOutcome(outcome, { ok: true });
+  st.row.setActions([]);
+  screenLinks.delete(l);
+  // Nobody is left to show it to: the browser stops taking the screen.
+  if (screenStream && ![...screenLinks.values()].some((o) => o.role === 'asked' || o.role === 'showing')) stopScreen();
+}
+
+// The descriptions sent over the connection carry no addresses: the picture goes the way
+// the connection already does, and nothing new is learned about either network.
+function withoutAddresses(sdp) {
+  return sdp.replace(/^a=(?:candidate|end-of-candidates)\b.*\r?\n/gm, '');
+}
+
+// A request for the picture that will not be answered is taken back, so the connection can
+// be described again (an ICE restart, a later Watch).
+// `transport`: the connection the request was made on, which may since have been replaced.
+function takeBackScreenOffer(transport) {
+  const pc = transport && transport.pc;
+  if (pc && pc.signalingState === 'have-local-offer') pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+}
+
+// The other device pressed Watch: its description asks for the picture.
+async function answerWatch(l, st, sdp) {
+  const pc = l.transport && l.transport.pc;
+  const track = screenStream && screenStream.getVideoTracks()[0];
+  if (!pc || !track) {
+    sendScreenMessage(l, { t: 'end' });
+    endShowing(l, st, 'Your screen could not be shown to this device.');
+    return;
+  }
+  try {
+    await pc.setRemoteDescription({ type: 'offer', sdp: withoutAddresses(sdp) });
+    const transceiver = screenTransceiver(pc);
+    if (!transceiver) throw new Error('No picture was asked for');
+    transceiver.direction = 'sendonly';
+    await transceiver.sender.replaceTrack(track);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    if (screenLinks.get(l) !== st) return;
+    st.transceiver = transceiver;
+    st.role = 'showing';
+    sendScreenMessage(l, { t: 'answer', sdp: withoutAddresses(answer.sdp) });
+    st.row.setStatus('Watching');
+    st.row.setOutcome('They see your screen now, live. Nothing of it is recorded.', { ok: true });
+    addActivity('transfer', 'The other device is watching this screen');
+  } catch {
+    sendScreenMessage(l, { t: 'end' });
+    endShowing(l, st, 'Your screen could not be shown to this device.');
+  }
+}
+
+/* The other side: a device asked to watch. */
+
+function inviteToWatch(l) {
+  const st = { transport: l.transport, role: 'invited', row: screenRow(l, 'in', 'A screen to watch'), transceiver: null };
+  screenLinks.set(l, st);
+  st.row.setStatus('Waiting for you');
+  st.row.setOutcome('The other device wants to show you its screen, live. Nothing is sent until you press Watch, and nothing of it is kept.');
+  st.row.setActions([
+    { label: 'Watch', title: 'Watch the other device’s screen', primary: true, onClick: () => { watchScreen(l); } },
+    { label: 'No thanks', title: 'Do not watch', onClick: () => { declineScreen(l); } },
+  ]);
+  tellArrival('screen');
+  if (E2E_STATE) E2E_STATE.screenInvited = (E2E_STATE.screenInvited || 0) + 1;
+  renderScreenButton();
+}
+
+async function watchScreen(l) {
+  const st = screenLinks.get(l);
+  const pc = l.transport && l.transport.pc;
+  if (!st || st.role !== 'invited' || !pc || l.transport !== st.transport) return;
+  if (pc.signalingState !== 'stable') {
+    st.row.setOutcome('The connection is busy for a moment. Press Watch again.', { warn: true });
+    return;
+  }
+  // One screen at a time.
+  for (const [other, o] of screenLinks) if (other !== l && o.role === 'watching') stopWatching(other);
+  st.row.setActions([]);
+  try {
+    let transceiver = screenTransceiver(pc);
+    if (transceiver) transceiver.direction = 'recvonly';
+    else transceiver = pc.addTransceiver('video', { direction: 'recvonly' });
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    if (screenLinks.get(l) !== st) return;
+    st.transceiver = transceiver;
+    st.role = 'watching';
+    sendScreenMessage(l, { t: 'watch', sdp: withoutAddresses(offer.sdp) });
+    openScreenView(l, transceiver.receiver.track);
+    st.row.setStatus('Watching');
+    st.row.setOutcome('Live, and never recorded.', { ok: true });
+  } catch {
+    takeBackScreenOffer(st.transport);
+    sendScreenMessage(l, { t: 'no' });
+    st.row.setStatus('Ended');
+    st.row.setOutcome('The screen could not be shown here.', { warn: true });
+    screenLinks.delete(l);
+    renderScreenButton();
+  }
+}
+
+function declineScreen(l) {
+  const st = screenLinks.get(l);
+  if (!st || st.role !== 'invited') return;
+  sendScreenMessage(l, { t: 'no' });
+  st.row.setActions([]);
+  st.row.setStatus('Declined');
+  st.row.setOutcome('Not watched. Nothing was sent.');
+  screenLinks.delete(l);
+  renderScreenButton();
+}
+
+function stopWatching(l, outcome = 'You stopped watching. Nothing of it was kept.') {
+  const st = screenLinks.get(l);
+  if (!st) return;
+  if (st.role === 'watching' || st.role === 'invited') sendScreenMessage(l, { t: 'no' });
+  takeBackScreenOffer(st.transport);
+  closeScreenView(l);
+  st.row.setActions([]);
+  st.row.setStatus('Ended');
+  st.row.setOutcome(outcome, { ok: true });
+  screenLinks.delete(l);
+  renderScreenButton();
+}
+
+function openScreenView(l, track) {
+  if (!screenViewEl || !screenVideoEl) return;
+  screenViewLink = l;
+  screenVideoEl.srcObject = new MediaStream([track]);
+  screenViewEl.classList.remove('has-picture');
+  if (screenViewStateEl) screenViewStateEl.textContent = 'Waiting for the picture…';
+  screenViewEl.hidden = false;
+  screenVideoEl.play().catch(() => {});
+  if (screenStopWatchingBtn) screenStopWatchingBtn.focus();
+  if (E2E_STATE) E2E_STATE.screenWatching = true;
+}
+
+function closeScreenView(l) {
+  if (!screenViewEl || screenViewLink !== l) return;
+  screenViewLink = null;
+  if (document.fullscreenElement === screenViewEl) document.exitFullscreen().catch(() => {});
+  screenVideoEl.srcObject = null;
+  screenViewEl.hidden = true;
+  if (screenViewStateEl) screenViewStateEl.textContent = '';
+  if (E2E_STATE) E2E_STATE.screenWatching = false;
+}
+
+// A screen frame from the other device. Only over a connection that is checked, as files are.
+async function handleScreenFrame(l, payload) {
+  let message = null;
+  try { message = JSON.parse(_dec.decode(payload)); } catch {}
+  if (!message || !SCREEN_MESSAGES.has(message.t)) return;
+  if (message.sdp !== undefined && (typeof message.sdp !== 'string' || !message.sdp.startsWith('v=0') || message.sdp.length > SCREEN_FRAME_MAX_BYTES)) return;
+  if (!l.transport || !l.transport.pc || l.transport.relay || !l.getSendGateState({ ignoreFiles: true }).enabled) return;
+  const st = screenLinks.get(l);
+  // What belonged to a connection that has since been replaced is gone with it.
+  if (st && st.transport !== l.transport) screenLinkGone(l);
+  const now = screenLinks.get(l);
+
+  if (message.t === 'ask') {
+    if (now && (now.role === 'asked' || now.role === 'showing')) sendScreenMessage(l, { t: 'busy' });
+    else if (!now) inviteToWatch(l);
+  } else if (message.t === 'watch') {
+    if (!now) sendScreenMessage(l, { t: 'end' });
+    else if (now.role === 'asked' && message.sdp) await answerWatch(l, now, message.sdp);
+  } else if (message.t === 'answer') {
+    const pc = l.transport.pc;
+    if (!now || now.role !== 'watching' || !message.sdp || pc.signalingState !== 'have-local-offer') return;
+    try {
+      await pc.setRemoteDescription({ type: 'answer', sdp: withoutAddresses(message.sdp) });
+    } catch {
+      stopWatching(l, 'The screen could not be shown here.');
+    }
+  } else if (message.t === 'no') {
+    if (now && (now.role === 'asked' || now.role === 'showing')) {
+      endShowing(l, now, now.role === 'showing' ? 'They stopped watching.' : 'They chose not to watch. Nothing was sent.');
+    }
+  } else if (message.t === 'end') {
+    if (now && (now.role === 'invited' || now.role === 'watching')) {
+      takeBackScreenOffer(now.transport);
+      closeScreenView(l);
+      now.row.setActions([]);
+      now.row.setStatus('Ended');
+      now.row.setOutcome('The other device stopped showing its screen. Nothing of it was kept.', { ok: true });
+      screenLinks.delete(l);
+      renderScreenButton();
+    }
+  } else if (message.t === 'busy') {
+    if (now && now.role === 'asked') endShowing(l, now, 'The other device was showing you its screen at the same moment. Ask again once it stops.');
+  }
+}
+
+// A connection ended or was replaced: whatever screen it carried goes with it.
+function screenLinkGone(l) {
+  const st = screenLinks.get(l);
+  if (!st) return;
+  if (st.role === 'asked' || st.role === 'showing') {
+    endShowing(l, st, 'The connection to this device ended.');
+    return;
+  }
+  takeBackScreenOffer(st.transport);
+  closeScreenView(l);
+  st.row.setActions([]);
+  st.row.setStatus('Ended');
+  st.row.setOutcome('The connection ended. Nothing of it was kept.');
+  screenLinks.delete(l);
+  renderScreenButton();
+}
+
+if (screenBtn && canShowScreen) screenBtn.onclick = startScreen;
+// Tests read how much picture has left this device, on every connection it has.
+if (E2E_STATE) {
+  E2E_STATE.screenBytesSent = async () => {
+    let bytes = 0;
+    for (const pc of links.map((l) => l.transport && l.transport.pc).filter(Boolean)) {
+      (await pc.getStats()).forEach((stat) => { if (stat.type === 'outbound-rtp' && stat.kind === 'video') bytes += stat.bytesSent || 0; });
+    }
+    return bytes;
+  };
+}
+if (screenStopWatchingBtn) screenStopWatchingBtn.onclick = () => { if (screenViewLink) stopWatching(screenViewLink); };
+if (screenFullBtn) {
+  screenFullBtn.hidden = typeof screenViewEl?.requestFullscreen !== 'function';
+  screenFullBtn.onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else screenViewEl.requestFullscreen().catch(() => {});
+  };
+}
+if (screenVideoEl) {
+  // The picture is there once its first frame is.
+  screenVideoEl.addEventListener('loadeddata', () => {
+    screenViewEl.classList.add('has-picture');
+    if (screenViewStateEl) screenViewStateEl.textContent = '';
+    if (E2E_STATE) E2E_STATE.screenPicture = { width: screenVideoEl.videoWidth, height: screenVideoEl.videoHeight };
+  });
+  screenVideoEl.addEventListener('contextmenu', (event) => event.preventDefault());
+}
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !screenViewLink || document.fullscreenElement) return;
+  // This Esc was for the screen, not for a quick exit.
+  event.preventDefault();
+  stopWatching(screenViewLink);
 });
 
 /* ---------- What a received file really is (Stage 38, client/file-check.js) ---------- */
@@ -12515,6 +13090,8 @@ function cleanup() {
   endZipWork({ drop: quickExiting });
   releaseHeldDownloads();
   dropSeenOnce();
+  // Stage 45: the screen stops being taken, and any screen watched here closes.
+  stopScreen();
   for (const l of links) l.destroy();
   link = createPeerLink();
   links = [link];
@@ -13440,6 +14017,7 @@ async function quickExit() {
     announceLeaving();
     if (offline) await link.letGoodbyeLeave();
     cleanup();
+    forgetSealed();
   } catch {}
   location.replace('about:blank');
 }
@@ -13456,11 +14034,12 @@ document.addEventListener('keydown', (event) => {
   else lastEscape = event.timeStamp;
 });
 
-// Closing or reloading mid-transfer loses the transfer for good, so ask first.
-// The teardown itself runs on pagehide, i.e. only once the page really goes.
+// Closing or reloading mid-transfer loses the transfer for good, so ask first; the same for a
+// file being sealed or opened (Stage 45). The teardown itself runs on pagehide, i.e. only once
+// the page really goes.
 window.addEventListener('beforeunload', (event) => {
   if (quickExiting) return;
-  if (!hasLiveTransfers() && !links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0)) return;
+  if (!hasLiveTransfers() && !(sealSheet && sealSheet.busy) && !links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0)) return;
   event.preventDefault();
   // Legacy browsers need a return value to show their own generic prompt.
   event.returnValue = '';
@@ -13471,7 +14050,14 @@ window.addEventListener('pagehide', () => {
   // Nothing held by this page can be continued once it is gone.
   announceLeaving();
   cleanup();
+  forgetSealed();
 });
+
+// Stage 45: a sealed file's words, and whatever the sheet held, go with the page. They do not
+// belong to a session, so a session ending leaves them be.
+function forgetSealed() {
+  if (sealSheet) sealSheet.close();
+}
 
 /* ---------- Forgets on its own (Stage 38) ----------
  *
@@ -13495,12 +14081,12 @@ function idleTimes() {
 
 // Anything on its way, or waiting to continue, counts as use.
 function idleBusy() {
-  return hasLiveTransfers() || anyLinkRecovering() || links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0);
+  return hasLiveTransfers() || anyLinkRecovering() || screenBusy() || !!(sealSheet && sealSheet.busy) || links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0);
 }
 
 // A page that never had a session or a file has nothing to forget.
 function somethingToForget() {
-  if (activeRoomId || offline || messageInputEl.value
+  if (activeRoomId || offline || messageInputEl.value || (sealSheet && sealSheet.isOpen)
     || (Array.isArray(pendingOutboundEntries) && pendingOutboundEntries.length > 0)) idleTouched = true;
   return idleTouched;
 }
@@ -13549,6 +14135,7 @@ async function forgetEverything() {
     announceLeaving();
     if (offline) await link.letGoodbyeLeave();
     cleanup();
+    forgetSealed();
     messageInputEl.value = '';
     renderMessageComposer();
     clearTransferLedger();

@@ -187,6 +187,21 @@ async function snapshot(page) {
           return n && !n.hidden ? String(n.textContent || '').replace(/\s+/g, ' ').trim() : null;
         })(),
         transfers: text('#transfers'),
+        // Stage 45: the screen button, and the picture being watched: its size, whether it
+        // has a frame yet, and whether anything is arriving for it.
+        screen: (() => {
+          const button = document.querySelector('#show-screen');
+          const view = document.querySelector('#screen-view');
+          const video = document.querySelector('#screen-video');
+          const watching = view && !view.hidden && video;
+          if (!button || (button.hidden && !watching)) return null;
+          return {
+            button: button.hidden ? null : `${button.textContent}${button.disabled ? ` (disabled: ${button.title})` : ''}`,
+            watching: watching
+              ? `${video.videoWidth}x${video.videoHeight}, readyState ${video.readyState}, ${video.srcObject ? video.srcObject.getTracks().map((t) => `${t.readyState}${t.muted ? ' muted' : ''}`).join(' ') : 'no stream'}`
+              : null,
+          };
+        })(),
         log: Array.from(document.querySelectorAll('#activity-timeline .activity-item'))
           .slice(-14)
           .map((row) => String(row.textContent || '').replace(/\s+/g, ' ').trim()),

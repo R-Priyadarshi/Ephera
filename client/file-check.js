@@ -6,7 +6,8 @@
  * characters that turn text around make "invoice<U+202E>fdp.exe" read "invoiceexe.pdf".
  * The device that receives a file checks its name and its first bytes, and says when it
  * is a program dressed up as something else. The same first bytes tell a photo that can
- * be shown on the page (Show only, Stage 38) from anything else.
+ * be shown on the page (Show only, Stage 38), and since Stage 45 a video or a recording that
+ * can be played there, from anything else; a text to show is told by all of its bytes.
  *
  * Everything here works on what it is given and keeps nothing.
  */
@@ -89,6 +90,56 @@ function photoType(head) {
   return '';
 }
 
+// The brands of an MP4 or QuickTime file that hold video or sound. HEIC and AVIF pictures
+// are the same kind of file with brands of their own, which are not on this list.
+const MOVIE_BRANDS = new Set(['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'dash', 'mmp4', 'M4V ', 'M4VP', 'f4v ']);
+const SOUND_BRANDS = new Set(['M4A ', 'M4B ']);
+
+/**
+ * The type of a video or a recording the page can try to play, from its first bytes:
+ * 'video/mp4', 'video/quicktime', 'video/webm', 'audio/mp4', 'audio/mpeg', 'audio/aac',
+ * 'audio/ogg', 'audio/wav' or 'audio/flac'. '' for anything else. Whether this browser
+ * plays it is known only when it tries.
+ */
+function mediaType(head) {
+  if (!(head instanceof Uint8Array) || head.length < 12) return '';
+  if (startsWith(head, ascii('ftyp'), 4)) {
+    const brand = String.fromCharCode(...head.subarray(8, 12));
+    if (brand === 'qt  ') return 'video/quicktime';
+    if (SOUND_BRANDS.has(brand)) return 'audio/mp4';
+    return MOVIE_BRANDS.has(brand) ? 'video/mp4' : '';
+  }
+  // Matroska's header, with the WebM document type within its first bytes.
+  if (startsWith(head, [0x1a, 0x45, 0xdf, 0xa3])) {
+    return String.fromCharCode(...head.subarray(0, Math.min(head.length, 64))).includes('webm') ? 'video/webm' : '';
+  }
+  if (startsWith(head, ascii('OggS'))) return 'audio/ogg';
+  if (startsWith(head, ascii('RIFF')) && startsWith(head, ascii('WAVE'), 8)) return 'audio/wav';
+  if (startsWith(head, ascii('fLaC'))) return 'audio/flac';
+  if (startsWith(head, ascii('ID3'))) return 'audio/mpeg';
+  // A frame of MPEG sound: eleven bits set, then the version and layer. Layer III is MP3;
+  // layer bits 00 are AAC in ADTS.
+  if (head[0] === 0xff && (head[1] & 0xe0) === 0xe0) {
+    const layer = (head[1] >> 1) & 0x03;
+    if (layer === 0x01) return 'audio/mpeg';
+    if (layer === 0x00 && (head[1] & 0xf6) === 0xf0) return 'audio/aac';
+  }
+  return '';
+}
+
+/**
+ * A text the page can show: all of it UTF-8, and no NUL byte, which text never holds and
+ * nearly every other kind of file does. The text, or null.
+ */
+function showableText(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.includes(0)) return null;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 // How many first bytes the checks above look at: a Windows program's "PE" header is within
 // them in practice.
 const HEAD_BYTES = 1024;
@@ -120,4 +171,4 @@ function checkReceivedFile(name, head = null) {
   return null;
 }
 
-export { checkReceivedFile, plainFileName, photoType, HEAD_BYTES };
+export { checkReceivedFile, mediaType, plainFileName, photoType, showableText, HEAD_BYTES };

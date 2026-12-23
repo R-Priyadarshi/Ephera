@@ -389,5 +389,24 @@
     lives in memory only (attached to the sockets on Cloudflare, never in storage)
   - Past the day's allowance, sessions end and new ones are refused until 00:00 UTC, and both
     devices are told why
+- Sealed Files, More to See Once, a Screen Shown Live (Stage 45):
+  - A sealed file is made and opened on the device: no server sees the file or its words, and
+    nothing of it stays anywhere but what the person saves
+  - The words are seven of 1,296 (72 bits), drawn by the device; nobody types words in to
+    seal, and words that sealed something are not used again
+  - Each piece is sealed with AES-256-GCM, bound to the header and to its place, under a key
+    from the words by PBKDF2-SHA-256 at 600,000 rounds and a new salt each time
+  - A header outside what Ephera makes (another version, rounds outside 100,000 to
+    10,000,000, pieces outside 64 KiB to 16 MiB) is refused before any work is done
+  - Nothing of a sealed file that does not open, or is cut short, is saved
+  - Show only takes photos, videos, recordings and texts, known by their bytes on both
+    devices: at most ten at once and 200 MiB held unseen; a photo up to 25 MiB, a video or a
+    recording up to 100 MiB, a text up to 1 MiB; anything but a photo goes only to a device
+    that offers `view-media-v1`
+  - A screen is offered only on a checked connection that is not through Ephera's relay, and
+    nothing of it is sent until the other device presses Watch and asks for it
+  - The descriptions for a screen go over the connection itself and carry no addresses
+  - A connection carries one screen at a time, and once nobody is watching or asked to, the
+    browser stops taking the screen
 
 If a behavior is not listed here, it is forbidden.

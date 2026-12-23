@@ -103,9 +103,9 @@ async function readLayout(page, mode) {
     const checkSiblingOverlaps = (selector) => {
       const parent = document.querySelector(selector);
       if (!parent || !visible(parent)) return;
-      // A modal dialog (Stage 40) sits in the top layer, over the page by design, not beside
-      // its siblings; what is inside it is checked like the rest.
-      const children = [...parent.children].filter((child) => visible(child) && !child.matches(':modal'));
+      // A modal dialog (Stage 40), or a view that covers the page as one (Stage 45), sits over
+      // the page by design, not beside its siblings; what is inside it is checked like the rest.
+      const children = [...parent.children].filter((child) => visible(child) && !child.matches(':modal, [aria-modal="true"]'));
       for (let first = 0; first < children.length; first += 1) {
         for (let second = first + 1; second < children.length; second += 1) {
           const a = children[first].getBoundingClientRect();
@@ -664,12 +664,30 @@ async function runViewport(browser, baseUrl, width) {
         height: document.documentElement.scrollHeight,
         choicesEnd: Math.round(Math.max(box('#host-card').bottom, box('#join-card').bottom)),
         offlineTop: Math.round(box('#offline-card').top),
+        sealedTop: Math.round(box('#sealed-card').top),
       };
     });
     assert(start.offlineTop >= start.choicesEnd, `dashboard start ${width}px: connecting without internet starts at ${start.offlineTop}px, before the two choices end (${start.choicesEnd}px)`);
+    assert(start.sealedTop >= start.choicesEnd, `dashboard start ${width}px: sealed files start at ${start.sealedTop}px, before the two choices end (${start.choicesEnd}px)`);
     // Stage 44 added the Privacy and Terms links under it, a tap tall: about 48px at 320px.
-    assert(start.height < 2850, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
+    // Stage 45 added the sealed file's card after both choices: at 320px the page is 3,203px
+    // in the system font and 3,276px in DejaVu Sans.
+    assert(start.height < 3350, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-start-${width}.png`), fullPage: true });
+
+    // 1b. Stage 45: the sealed file's window fits this width, both ways round, with words.
+    await page.locator('#seal-start').click();
+    await page.locator('#seal-view').waitFor({ state: 'visible' });
+    await page.locator('#seal-input').setInputFiles([{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') }]);
+    await page.waitForFunction(() => !document.querySelector('#seal-words-box').hidden && !document.querySelector('#seal-go').disabled);
+    await assertVisible(page, ['#seal-view .segmented', '#seal-words', '#seal-copy', '#seal-new-words', '#seal-go', '#seal-close'], `sealed file ${width}px`);
+    assertLayout(await readLayout(page, 'dashboard'), `sealed file ${width}px`);
+    await page.locator('#seal-view .segmented label').nth(1).click();
+    await page.locator('#seal-open-words').fill('one two three four five six seven');
+    await assertVisible(page, ['#seal-open-words', '#seal-open-go'], `opening a sealed file ${width}px`);
+    assertLayout(await readLayout(page, 'dashboard'), `opening a sealed file ${width}px`);
+    await page.locator('#seal-close').click();
+    await page.locator('#seal-view').waitFor({ state: 'hidden' });
 
     // 2. Host: invite + passphrase.
     await page.locator('#launchpad-host').click();
@@ -879,6 +897,26 @@ async function runViewport(browser, baseUrl, width) {
       await assertVisible(page, ['#editor-view .segmented', '#editor-canvas', '#editor-undo', '#editor-smaller', '#editor-done'], `black out ${width}px`);
       assertLayout(await readLayout(page, 'dashboard'), `black out ${width}px`);
       await page.locator('#editor-cancel').click();
+
+      // 4b'. Stage 45: the other device watches this one's screen at this width, and Stop
+      // watching ends it on both.
+      await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 360;
+        const ctx = canvas.getContext('2d');
+        let n = 0;
+        setInterval(() => { ctx.fillStyle = `hsl(${(n += 9) % 360} 70% 45%)`; ctx.fillRect(0, 0, 640, 360); }, 66);
+        navigator.mediaDevices.getDisplayMedia = async () => canvas.captureStream(15);
+      });
+      await page.waitForFunction(() => !document.querySelector('#show-screen').disabled, null, { timeout: 10_000 });
+      await page.locator('#show-screen').click();
+      await peer.locator('#transfers .transfer-action', { hasText: /^Watch$/ }).last().click();
+      await peer.waitForFunction(() => document.querySelector('#screen-view').classList.contains('has-picture'), null, { timeout: 20_000 });
+      await assertVisible(peer, ['#screen-view', '#screen-full', '#screen-stop-watching', '#screen-video'], `watching a screen ${width}px`);
+      assertLayout(await readLayout(peer, 'dashboard'), `watching a screen ${width}px`);
+      await peer.locator('#screen-stop-watching').click();
+      await page.waitForFunction(() => document.querySelector('#show-screen').textContent === 'Show my screen', null, { timeout: 10_000 });
 
       // 4c. Stage 41: the speed limit and the zip choice fit this width, and so does Pause,
       // beside the overall line or under it, with the line still on the first screen.
@@ -1906,6 +1944,16 @@ async function runHindi(browser, baseUrl, width) {
     await checkLayout('dashboard start', 'dashboard');
     await assertTopBar(page, width, `${label}, dashboard start`);
     assert.deepStrictEqual(await englishLeft('main.app'), [], `${label}: English left on the dashboard`);
+    // Stage 45: the sealed file's window, in Hindi too.
+    await page.locator('#seal-start').click();
+    await page.locator('#seal-view').waitFor({ state: 'visible' });
+    await page.locator('#seal-input').setInputFiles([{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') }]);
+    await page.waitForFunction(() => !document.querySelector('#seal-words-box').hidden);
+    await settled();
+    await checkLayout('sealed file', 'dashboard');
+    assert.deepStrictEqual(await englishLeft('#seal-view'), [], `${label}: English left in the sealed file's window`);
+    await page.locator('#seal-close').click();
+    await page.locator('#seal-view').waitFor({ state: 'hidden' });
     await page.locator('#launchpad-host').click();
     await page.locator('#invite-card').waitFor({ state: 'visible' });
     await page.waitForFunction(() => document.querySelector('#join-link').value.length > 20);

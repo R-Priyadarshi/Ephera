@@ -202,6 +202,14 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/alerts.js`
   - Stage 35: `ArrivalAlerts`, the chime, the count in the tab's title, the vibration and the
     pop-ups that tell of an arrival while the page is not in front. They name nothing.
+- `client/sealed.js`
+  - Stage 45: sealed files. Seven words drawn on the device, PBKDF2 and AES-256-GCM in 1 MiB
+    pieces (STREAM), sealing to any writer and opening piece by piece; each way a file can be
+    wrong is a `SealedError` of its own.
+- `client/seal-sheet.js`
+  - Stage 45: `SealSheet`, the sheet on the first screen that seals and opens: the files, the
+    words, where the bytes go (a file the person names, or download mode's memory), and
+    letting everything go when it closes.
 - `client/route.js`
   - Stage 28: whether a connection is direct or goes through a relay, from the candidate pair
     in use in the connection's own statistics. Candidate types only.
@@ -380,6 +388,8 @@ All tests here run against the real engine stack using loopback transports (fast
 - `client/test/alerts.test.js`
   - Stage 35: the count, the chime and its pause, vibration, sound off, and pop-ups allowed,
     refused, impossible on a phone or in a browser that throws, and taken back.
+- `client/test/sealed.test.js`
+  - Stage 45: sealed files round trip, and every change, cut, swap or wrong word is refused.
 
 ## `server/` (Stateless Signaling)
 

@@ -21,7 +21,8 @@ const groups = [
     items: [
       ['Nothing stored', 'No upload, no account, no history, and no copy on a server. Nothing is kept in the browser either.'],
       ['Sealed from the server', 'It helps the two browsers find each other. Where a network blocks a direct route, it carries sealed pieces it cannot open, and it never learns a file name or the passphrase.'],
-      ['Seen once', 'Send a photo or a message to be seen once: it is shown, never saved, and gone when it is closed.'],
+      ['Seen once', 'Send a photo, a video, a recording, a text or a message to be seen once: it is shown or played, never saved, and gone when it is closed.'],
+      ['Sealed files', 'Lock files with seven words and send them any way you like, with no room and no server. Without the words, nothing that carries them can open them.'],
       ['Clears itself', 'A page left unused for ten minutes warns you, then leaves the room and clears everything. Never during a transfer.'],
       ['Quick exit', 'One press, or Esc twice, leaves the room and blanks the tab at once, and Back does not bring it back.']
     ]
@@ -34,13 +35,14 @@ const groups = [
       ['Your address, hidden', 'Tick Hide my address and the other device sees the relay\'s address in place of yours.'],
       ['A fingerprint for every file', 'Both screens show the same fingerprint when what arrived is exactly what was sent.'],
       ['Disguised files caught', 'A program dressed up as a photo or a document is pointed out before you accept it.'],
-      ['Black out before sending', 'Cover a face, a name or a number with solid black, or crop, on your own device. Unlike a blur, nothing under it can be brought back.']
+      ['Black out before sending', 'Cover a face, a name or a number with solid black, or crop, on your own device. Unlike a blur, nothing under it can be brought back.'],
+      ['Your screen, when you choose', 'Show your screen live to a connected device. Nothing is sent until it presses Watch, you pick what it sees, and Ephera records nothing of it.']
     ]
   }
 ];
 
 const limits = [
-  'Both devices need the page open at the same time. Nothing waits on a server for later.',
+  'To send straight to a device, both need the page open at the same time: nothing waits on a server for later. A sealed file can go any other way instead.',
   'If the connection drops, the file continues from where it stopped. If a tab is closed, an unfinished file has to be sent again from the start.',
   'To receive very large files, use Chrome or Edge on a computer: they save straight to a folder. Other browsers keep a file in memory until it is complete, up to a limit shown when you choose how to receive.',
   'Quantum-safe keys need a browser from about 2024 on. With an older one, the passphrase protects the files alone.',

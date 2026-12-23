@@ -172,6 +172,9 @@ function sanitizeMeta(value) {
   // to read once; neither is kept on the other device.
   if (value.kind === 'text' || value.kind === 'offer' || value.kind === 'view') out.kind = value.kind;
   if (value.kind === 'text' && value.once === true) out.once = true;
+  // Stage 45: what a thing to see once is, so that its row can say so while it arrives. The
+  // receiving device still goes by the bytes.
+  if (value.kind === 'view' && ['photo', 'video', 'recording', 'text'].includes(value.show)) out.show = value.show;
   // Stage 33: the accepted offer a file is sent under, or the offer itself.
   if (typeof value.offer === 'string' && /^[0-9a-f]{32}$/.test(value.offer)) out.offer = value.offer;
 

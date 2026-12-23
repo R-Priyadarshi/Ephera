@@ -41,6 +41,7 @@ import { runSpokenCodeTest } from './spoken-code.test.js';
 import { runPausePaceTest } from './pause-pace.test.js';
 import { runI18nTest } from './i18n.test.js';
 import { runZipTest } from './zip.test.js';
+import { runSealedTest } from './sealed.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -88,6 +89,7 @@ async function main() {
   await runPausePaceTest();
   await runI18nTest();
   await runZipTest();
+  await runSealedTest();
 }
 
 main().catch((err) => {

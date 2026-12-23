@@ -103,6 +103,8 @@ Ephera will **NEVER**:
   and the zero-memory scan fails on any of them
 - **What a file says about the person goes only if they choose.** A photo's or video's
   location is removed before sending unless they untick it (Stage 35)
+- **A sealed file is the person's own.** It is made and opened on the device (Stage 45): no
+  server sees the file or its words, and Ephera keeps neither, as with any file the person saves
 
 ### Memory Discipline
 

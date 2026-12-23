@@ -14,8 +14,15 @@
  * proof, flow control, receipts and download mode interoperate between
  * engines, not just between two copies of the same one.
  *
+ * Then each pairing shows a screen both ways (Stage 45): the description that asks for the
+ * picture goes over the connection itself, and two engines have to agree on it. The
+ * browser's own screen picker cannot be answered in a test, so the screen is a moving canvas,
+ * whose picture has to move on the other side. WebKit's test build makes no frames from a
+ * canvas, so where it shows its screen the check ends at the picture being sent.
+ *
  * Then each engine connects once more as the host with its address hidden, so through
- * Ephera's relay (Stage 43), to the next engine, and the same files go both ways.
+ * Ephera's relay (Stage 43), to the next engine, and the same files go both ways. A screen
+ * is not offered there: the relay carries data only.
  *
  * Before the pairings, each engine walks through the front door on its own:
  * the landing page behind the intro that opens by itself, the landing page
@@ -225,6 +232,83 @@ async function runFrontDoor({ baseUrl, engine }) {
   console.log(`PASS ${label}: intro opens by itself, landing page and QR code are fetched when needed, Hindi on request`);
 }
 
+// In place of the screen picker: a canvas that keeps changing, 640 by 360.
+function fakeScreen() {
+  if (!navigator.mediaDevices) return;
+  navigator.mediaDevices.getDisplayMedia = async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 640;
+    canvas.height = 360;
+    const ctx = canvas.getContext('2d');
+    let n = 0;
+    const draw = () => {
+      ctx.fillStyle = `hsl(${(n += 9) % 360} 70% 45%)`;
+      ctx.fillRect(0, 0, 640, 360);
+    };
+    draw();
+    const stream = canvas.captureStream(15);
+    const timer = setInterval(draw, 66);
+    stream.getVideoTracks()[0].addEventListener('ended', () => clearInterval(timer));
+    return stream;
+  };
+}
+
+// One side shows its screen and the other watches it move, then stops; then the other way.
+async function screenBothWays(label, a, b) {
+  for (const [sharer, viewer] of [[a, b], [b, a]]) {
+    const what = `${label}: ${sharer.engine.name} shows its screen to ${viewer.engine.name}`;
+    await sharer.page.waitForFunction(() => {
+      const button = document.getElementById('show-screen');
+      return !button.hidden && !button.disabled && button.textContent === 'Show my screen';
+    }, null, { timeout: 10_000 });
+    // Put in place on the page itself: WebKit under Playwright skips init scripts on a page
+    // opened by a link that ends in a fragment.
+    await sharer.page.evaluate(fakeScreen);
+    await sharer.page.locator('#show-screen').click();
+    const watch = viewer.page.locator('#transfers .transfer-action', { hasText: /^Watch$/ }).last();
+    await watch.waitFor({ state: 'visible', timeout: 10_000 });
+    await watch.click();
+    if (sharer.engine.name === 'webkit') {
+      // WebKit's test build has no camera and makes no frames from a canvas, so it has no
+      // picture to send. As the sharer it is checked up to the picture going: it answered,
+      // and the other side took the answer and is waiting for the picture.
+      await sharer.page.waitForFunction(() => document.getElementById('transfers').textContent.includes('They see your screen now'), null, { timeout: 10_000 });
+      await viewer.page.waitForTimeout(1500);
+      assert.ok(await viewer.page.evaluate(() => !document.getElementById('screen-view').hidden), `${what}: the answer was refused`);
+    } else {
+      try {
+        // The shape of the canvas, at whatever size the sender chose to start with: Firefox
+        // starts a canvas small, as it would a camera, where a real screen keeps its size.
+        await viewer.page.waitForFunction(() => {
+          const video = document.getElementById('screen-video');
+          return !document.getElementById('screen-view').hidden && video.videoHeight > 0
+            && Math.abs(video.videoWidth / video.videoHeight - 16 / 9) < 0.02;
+        }, null, { timeout: 20_000 });
+      } catch (err) {
+        throw new Error(`${what}: no picture (${String(err && err.message ? err.message : err).split('\n')[0]})`);
+      }
+      // What the other side drew, as decoded here: a corner's colour, which changes as it moves.
+      const corner = () => viewer.page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 8;
+        canvas.height = 8;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(document.getElementById('screen-video'), 0, 0, 8, 8);
+        return Array.from(ctx.getImageData(2, 2, 1, 1).data.slice(0, 3)).join(',');
+      });
+      const seen = new Set([await corner()]);
+      for (let i = 0; i < 6 && seen.size < 3; i++) {
+        await viewer.page.waitForTimeout(300);
+        seen.add(await corner());
+      }
+      assert.ok(seen.size >= 3, `${what}: the picture does not move (${[...seen].join(' | ')})`);
+    }
+    await viewer.page.locator('#screen-stop-watching').click();
+    await viewer.page.waitForFunction(() => document.getElementById('screen-view').hidden, null, { timeout: 5_000 });
+    await sharer.page.waitForFunction(() => document.getElementById('show-screen').textContent === 'Show my screen', null, { timeout: 10_000 });
+  }
+}
+
 async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
   const label = `${host.name} -> ${joiner.name} ${byCode ? 'by code' : 'by link'}${hideAddress ? ', address hidden, through Ephera’s relay' : ''}`;
   const hostContext = await host.browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
@@ -313,6 +397,18 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
         { name: `cross-${joiner.name}-to-${host.name}.bin`, mimeType: 'application/octet-stream', buffer: crypto.randomBytes(Math.max(1024 * 1024, Math.floor(LARGE_BYTES / 2))) },
       ];
       backward = await sendAndVerify({ label: `${label} (joiner sends)`, from: joinPage, to: hostPage, files: backwardFiles });
+
+      // 5. A screen, both ways; never through Ephera's relay.
+      if (hideAddress) {
+        for (const page of [hostPage, joinPage]) {
+          await page.waitForFunction(() => {
+            const button = document.getElementById('show-screen');
+            return !button.hidden && button.disabled && button.title === 'Not through Ephera’s relay: it carries files and messages only';
+          }, null, { timeout: 10_000 });
+        }
+      } else {
+        await screenBothWays(label, { page: hostPage, engine: host }, { page: joinPage, engine: joiner });
+      }
     } catch (err) {
       const [hostView, joinView] = await Promise.all([snapshot(hostPage), snapshot(joinPage)]);
       throw new Error([
@@ -322,7 +418,7 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
       ].join('\n'));
     }
 
-    // 5. Leaving is explained on the other side.
+    // 6. Leaving is explained on the other side.
     await hostPage.locator('#disconnect').click();
     await hostPage.locator('#room-controls').waitFor({ state: 'visible', timeout: 10_000 });
     await joinPage.locator('#notice').waitFor({ state: 'visible', timeout: 20_000 });
@@ -331,7 +427,7 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
     assert.deepStrictEqual(joinErrors, [], `${label}: errors in the ${joiner.name} console`);
 
     const rate = (r) => `${(r.bytes / (1024 * 1024)).toFixed(1)} MiB in ${(r.ms / 1000).toFixed(1)}s`;
-    console.log(`PASS ${label}: host sent ${rate(forward)}, joiner sent ${rate(backward)}, all hashes match`);
+    console.log(`PASS ${label}: host sent ${rate(forward)}, joiner sent ${rate(backward)}, all hashes match${hideAddress ? ', no screen through the relay' : ', a screen shown both ways'}`);
   } finally {
     await hostContext.close().catch(() => {});
     await joinContext.close().catch(() => {});

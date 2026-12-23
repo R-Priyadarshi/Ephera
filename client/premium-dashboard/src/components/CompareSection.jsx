@@ -13,7 +13,7 @@ const ROWS = [
   ['Encrypted end to end', ['yes', 'yes', 'partly', 'yes', 'no', 'yes', 'yes']],
   ['No account or sign-up', ['yes', 'yes', 'yes', 'yes', 'no', 'yes', 'partly']],
   ['Works without internet', ['partly', 'yes', 'no', 'no', 'no', 'yes', 'yes']],
-  ['The other person can download it later', ['no', 'no', 'no', 'partly', 'yes', 'no', 'partly']]
+  ['The other person can download it later', ['partly', 'no', 'no', 'partly', 'yes', 'no', 'partly']]
 ];
 
 const WORDS = { yes: 'Yes', no: 'No', partly: 'Partly' };
@@ -102,7 +102,7 @@ export default function CompareSection() {
             </button>
           )}
           <p className="compare-note">
-            Checked on 18 December 2026. LocalSend works between devices on the same network, with its app on both; its web version also needs both on one network. PairDrop's own FAQ says you have to trust its server. Wormhole keeps files up to 5 GB on its servers, encrypted, for 24 hours. WeTransfer's free plan keeps files for up to 3 days, encrypted on its servers but not end to end, and senders need an account. AirDrop has to start with the two devices close together, and reaches Android only on supported phones. Quick Share is direct when the devices are close; its QR-code route to iPhones goes through Google's servers for 24 hours. Without internet, Ephera connects two devices on the same Wi-Fi or hotspot, once it is open on both.
+            Checked on 18 December 2026. LocalSend works between devices on the same network, with its app on both; its web version also needs both on one network. PairDrop's own FAQ says you have to trust its server. Wormhole keeps files up to 5 GB on its servers, encrypted, for 24 hours. WeTransfer's free plan keeps files for up to 3 days, encrypted on its servers but not end to end, and senders need an account. AirDrop has to start with the two devices close together, and reaches Android only on supported phones. Quick Share is direct when the devices are close; its QR-code route to iPhones goes through Google's servers for 24 hours. Without internet, Ephera connects two devices on the same Wi-Fi or hotspot, once it is open on both. For later, Ephera seals files with seven words, to send any way you like.
           </p>
         </div>
 

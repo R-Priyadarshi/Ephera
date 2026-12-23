@@ -129,6 +129,13 @@ Stage 44 (a Privacy page and Terms of use, in English and Hindi, linked from the
 the landing page) follows on 2026-12-20. Nothing that passes between devices or servers
 changes; its gates are under "Gates".
 
+Stage 45 (a sealed file, locked with seven words on the device and sent any way at all; Show
+only for videos, recordings and texts as well as photos; and Show my screen, live, to a device
+that presses Watch) follows on 2026-12-23. A sealed file never reaches a server. Between
+devices, the new kinds to see once go only to a device that offers `view-media-v1`, and the
+screen's messages only to one that offers `screen-v1`; everything else stays as it was. Its
+gates are under "Gates".
+
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
 - Two ways to stop the server from outside are closed: a request with a NUL byte in its path, and
@@ -611,6 +618,48 @@ back as a full address; it keeps the site's own path now. With the links a full 
 start page at 320 px is about 48 px taller, and the layout gate's limit moved from 2,800 px to
 2,850 px.
 
+Then, on Stage 45 (sealed files, Show only for more than photos, and Show my screen), these were
+run again and passed, on Node 22: the zero-memory scan; `npm test`, with the sealed file's own
+tests (an empty file, a small one, whole pieces and a few pieces and a bit, each sealed to the
+expected size and opened byte for byte; two sealings of one file sharing nothing; the wrong
+words, a changed byte, pieces dropped, repeated or swapped, a file cut short or made longer,
+rounds out of range and a newer version each refused, the last two before any work; 200 sets
+of words all different, read back however they are typed, and the misspelled ones named); the
+layout gate, and again with DejaVu Sans, with the sealed file's sheet at every width (a file
+chosen, and words typed to open one) and in Hindi, and a screen watched at every width; the
+fast E2E (66 scenario checks) and the full E2E (93 and the GC check), among them a video, a
+recording and a text seen once with nothing of them kept, a screen asked for first, watched
+live and stopped from either side, and a file sealed and opened, in memory and to a file, with
+every refusal said; every text those two showed in Hindi (9,426 and 12,337), checked for
+English left in it; the cross-browser gate, all 9 pairings, each now also showing a screen
+both ways (where WebKit shows its own, up to the picture going: its test build makes no frames
+from a canvas) and through Ephera's relay not offering one; the offline gate, all 9 pairings;
+the checks of Stages 41 and 42 in all 9 pairings, and a new one for Stage 45 in the 6 pairings
+of two different engines: a file sealed in one and opened in the other byte for byte, and a
+video, a recording and a text seen once; the Cloudflare copy's tests and its remote E2E (11
+fast, 65 full); the 100 MB performance check (peak heap growth about 1.3 MB on the sending page
+and 1.0 MB on the receiving one, back near the baseline after GC, peak `bufferedAmount` 2.95
+MB); and the soak. The scan, `npm test`, the fast E2E and the layout gate passed on Node 20 too.
+The relay gate was not run again: nothing it covers changed. Found on the way: a device being
+offered a screen could offer its own on the same connection, which left the other's view open
+with nothing in it; a connection now carries one screen at a time, and the button says why. A
+second press while the browser's screen picker was open, or the other device leaving while it
+was, could start a share with nobody to show it to; the second press now waits, and who is
+left is checked after the pick. A sealed file chosen again, or the sheet closed, while the
+first was still being read could be kept; it is let go now. In Hindi, "Seen once" for a video
+took a photo's form; a video now says "Watched once". Under Playwright, WebKit skips a page's
+init scripts when the page was opened by a link that ends in a fragment, so the test puts its
+stand-in for the screen picker on the page itself; and Firefox starts a canvas at 320 by 180,
+as it would a camera, so the test checks the picture's shape rather than its size. With the
+sealed file's card, the start page at 320 px is 3,203 px tall in the system font and 3,276 px
+in DejaVu Sans, and the layout gate's limit moved from 2,850 px to 3,350 px. In the run of
+every gate, one pairing of the cross-browser gate failed (WebKit making the room, Chromium
+joining): WebKit's press of Show my screen left no trace on either page. In about 450 pairings
+run since, with logging and without, it failed once more, the other way round (Chromium's
+picture not shown by WebKit within 20 s), and never again; the cause was not found in Ephera.
+A failed check now also prints each page's screen button and the picture it is showing. Run
+again, the gate passed in all 9 pairings.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -620,7 +669,7 @@ start page at 320 px is about 48 px taller, and the layout gate's limit moved fr
 | Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data, and the comparison's seven columns and eight rows, folded to three on a phone until asked. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
-| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys |
+| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, and since Stage 45 shows a screen both ways |
 | Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks`. Again on Stage 37, all 9 pairings, the file that was cut off with one fingerprint on both devices, and on Stage 38 |
 | TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37 and 38, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79 and 84 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
 | Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full). Again on Stage 37 (8 fast, 50 full) and Stage 38 (8 fast, 55 full) |

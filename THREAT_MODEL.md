@@ -456,6 +456,28 @@ of.
 These are warnings, not a virus scanner: a program under its own name ("setup.exe"), a document
 with harmful macros or a harmful PDF are not flagged.
 
+### 2.12 Sealed files, more to see once, a screen shown live (Stage 45)
+
+A sealed file is made and opened on the device, with no server and no connection: seven words
+drawn by the page (72 bits), PBKDF2-HMAC-SHA-256 with 600,000 rounds and a new 16-byte salt,
+and AES-256-GCM over 1 MiB pieces under the STREAM construction, with the header as associated
+data. A screen goes as WebRTC media on the connection the security code checks, and is asked
+for over that connection's data channel.
+
+| Attack | Outcome |
+|--------|---------|
+| Open a sealed file without the words | 72 bits, and each guess costs 600,000 rounds of HMAC-SHA-256 |
+| Change, drop, move, repeat or cut off part of a sealed file on its way | Opening fails at that piece, and nothing of the file is saved; a change to the header or the description fails at once |
+| Make a header that holds the page for minutes | Rounds outside 100,000 to 10,000,000 and pieces outside 64 KiB to 16 MiB are refused before any work |
+| Seal a program as a document | Opening reads its first bytes and points it out; it waits for Save anyway |
+| Send something else as a video, a recording or a text to see once | The receiving device goes by the bytes alone: a known video or audio container, or valid UTF-8 text with no NUL byte; anything else is refused, whatever it was called |
+| Flood a device with things to see once | 100 MiB each at most for a video or a recording, 1 MiB for a text, 25 MiB for a photo, and 200 MiB waiting unseen; each holds no more than it declared |
+| Push a screen at a device | It is asked first and sees nothing until it presses Watch; No thanks or nothing sends nothing |
+| Watch a screen without being asked | A `watch` is answered with the screen only by a device that asked that one to watch; otherwise with `end`, or not at all |
+| Learn an address from the screen's descriptions | They carry no candidates: the picture goes the way the connection already does |
+| Watch through Ephera's relay | Not offered; the relay carries data only |
+| Large or malformed screen messages | 16 KiB at most, only in the reserved domain and only on a checked connection; anything else ends the connection as any bad frame does |
+
 ---
 
 ## 3. Memory Safety Analysis
@@ -689,6 +711,9 @@ connect by swapping QR codes (Stage 36)
 | Resume after a reload, a closed tab, or more than 10 minutes | What a paused transfer needs lives in the tab's memory only |
 | Constant memory in download mode | The file is held (bounded) until it can be handed to the browser |
 | That something seen once cannot be kept | A screenshot, a camera, or a receiving page that is not Ephera's own can keep it (Stage 38) |
+| That a screen shown cannot be recorded | The watching device can record its own screen; Ephera records nothing (Stage 45) |
+| That a screen is quantum-safe | It has WebRTC's own encryption, not Ephera's layer: frame-level encryption is not in every browser yet (Stage 45) |
+| That lost words for a sealed file can be found | Nobody holds them, Ephera included |
 | That clearing a page clears what was saved | A page that clears itself clears what it shows and holds; files saved or downloaded stay where they were put, and the browser's list of downloads is the browser's |
 | That every harmful file is caught | Only a file dressed as something it is not is named; Ephera is not a virus scanner |
 
