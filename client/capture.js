@@ -10,6 +10,8 @@
  * needs: a photo never asks for the microphone, a voice note never for the camera.
  */
 
+import { canvasReadsBack } from './photo-edit.js';
+
 const RECORDING_TYPES = Object.freeze({
   // MP4 first where the browser writes it: phones play it everywhere, WebM not always.
   video: ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'],
@@ -212,6 +214,11 @@ export class Capture {
     const video = this.preview;
     if (!video.videoWidth || !video.videoHeight) {
       this.setStatus('No picture from the camera yet.');
+      return;
+    }
+    // A browser that hands the page a blank picture would make a blank photo (Stage 46).
+    if (!canvasReadsBack()) {
+      this.setStatus('This browser gives web pages a blank picture for what they draw, so no photo can be taken here. A video or a voice note can.');
       return;
     }
     const canvas = document.createElement('canvas');

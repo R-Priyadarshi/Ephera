@@ -42,6 +42,7 @@ import { runPausePaceTest } from './pause-pace.test.js';
 import { runI18nTest } from './i18n.test.js';
 import { runZipTest } from './zip.test.js';
 import { runSealedTest } from './sealed.test.js';
+import { runSealedNoteTest } from './sealed-note.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -90,6 +91,7 @@ async function main() {
   await runI18nTest();
   await runZipTest();
   await runSealedTest();
+  await runSealedNoteTest();
 }
 
 main().catch((err) => {

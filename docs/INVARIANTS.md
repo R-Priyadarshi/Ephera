@@ -408,5 +408,29 @@
   - The descriptions for a screen go over the connection itself and carry no addresses
   - A connection carries one screen at a time, and once nobody is watching or asked to, the
     browser stops taking the screen
+- Talk Live, Sealed Notes, Browsers Without WebRTC (Stage 46):
+  - A call is offered only on a checked connection that is not through Ephera's relay, to one
+    device at a time that offers `call-v1`, and nothing of it is sent until that device
+    presses Answer
+  - The microphone is asked for only by a press of Talk live or Answer, and the camera only by
+    Camera on or Switch camera; Hang up, a call unanswered after 45 seconds, or a lost
+    connection stops every track at once
+  - Each connection keeps one sound and one picture transceiver for calls, made by the device
+    that answers the first call and used again for every later one
+  - A request to watch a screen or to answer a call gets exactly one reply: the description,
+    or a word that it was not taken. The device that asked waits for it and takes its request
+    back only if none comes within 15 seconds. When two requests cross, the device that gives
+    way takes its own back and makes it again once the other is answered
+  - A sealed note is sealed and opened on the device and is only ever the link's fragment: no
+    request, socket or server sees it, and the page takes it out of the address bar as soon as
+    it has read it
+  - A note is at most 1,000 bytes of UTF-8, padded to 64, 128, 256, 512 or 1,024 bytes, under
+    seven words of 1,296 (72 bits), PBKDF2-SHA-256 and AES-256-GCM with its 18-byte header as
+    associated data; a version, rounds or size outside these is refused before any work
+  - Closing the note sheet clears the note, the link and the words from the page
+  - A browser without WebRTC connects through Ephera's relay from the start, or not at all; it
+    is never offered a call or a screen
+  - The rooms show no device as nearby whose visit Cloudflare marks as through Tor (T1), and
+    only the site's own front sets that mark: one a visitor sends is dropped
 
 If a behavior is not listed here, it is forbidden.

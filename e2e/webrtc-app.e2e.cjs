@@ -4782,7 +4782,7 @@ async function run() {
     }
 
     // A host and a guest connected in one room with the same passphrase.
-    async function connectPair({ label, hostExtra = '', guestExtra = '', hostHash = '', guestHash = '', hostCtxOptions = null, guestCtxOptions = null, initScript = null, verify = true, base = appBaseUrl }) {
+    async function connectPair({ label, hostExtra = '', guestExtra = '', hostHash = '', guestHash = '', hostCtxOptions = null, guestCtxOptions = null, initScript = null, hostInit = null, guestInit = null, verify = true, base = appBaseUrl }) {
       const roomId = `e2e-${Date.now()}-${Math.random().toString(16).slice(2)}-${label}`;
       const roomJoinKey = generateRoomJoinKey(label);
       const secretHash = `#roomJoinKey=${encodeURIComponent(roomJoinKey)}&passphrase=e2e-passphrase`;
@@ -4792,6 +4792,9 @@ async function run() {
         await hostCtx.addInitScript(initScript);
         await guestCtx.addInitScript(initScript);
       }
+      // One side's own, such as a browser with WebRTC turned off: one script, or a list.
+      for (const script of [].concat(hostInit || [])) await hostCtx.addInitScript(script);
+      for (const script of [].concat(guestInit || [])) await guestCtx.addInitScript(script);
       const host = await hostCtx.newPage();
       const guest = await guestCtx.newPage();
       await host.goto(`${base}/index.html?e2e=1&role=create&roomId=${encodeURIComponent(roomId)}${hostExtra}${secretHash}${hostHash}`, { waitUntil: 'domcontentloaded' });
@@ -7800,12 +7803,29 @@ async function run() {
       };
     };
 
+    // Stage 46: a device slow to take in a request for a new description of its connection
+    // (a Watch, or a call answered), so that the other can stop or hang up at that very moment.
+    // `__e2eSlowing` counts the requests held up.
+    const SLOW_REMOTE = () => {
+      const proto = window.RTCPeerConnection && window.RTCPeerConnection.prototype;
+      if (!proto) return;
+      const original = proto.setRemoteDescription;
+      proto.setRemoteDescription = async function slowed(...args) {
+        const ms = window.__e2eSlowRemoteMs || 0;
+        if (ms && args[0] && args[0].type === 'offer') {
+          window.__e2eSlowing = (window.__e2eSlowing || 0) + 1;
+          await new Promise((resolve) => setTimeout(resolve, ms));
+        }
+        return original.apply(this, args);
+      };
+    };
+
     async function runScreenScenario() {
       const label = 'screen';
       // Stage 45: one device shows its screen; the other is asked first, and the picture
       // comes only once it presses Watch, over the connection the two already have. Stopping
       // on either side ends it on both, and nothing of it stays.
-      const pair = await connectPair({ label, initScript: FAKE_SCREEN });
+      const pair = await connectPair({ label, initScript: FAKE_SCREEN, hostInit: SLOW_REMOTE });
       const { host, guest } = pair;
       const rows = (page, d) => page.evaluate((dir) => Array.from(document.querySelectorAll(`#transfers .transfer-${dir}`)).filter((r) => !r.hidden).map((r) => ({
         title: r.querySelector('.transfer-title').textContent,
@@ -7915,6 +7935,40 @@ async function run() {
         await host.waitForFunction(() => document.getElementById('screen-view').hidden, null, { timeout: 5_000 });
         await guest.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
 
+        // Stage 46: stopped while the showing side was still taking in the request for the
+        // picture. Both devices must still describe their connection alike, or the next
+        // request would be refused: so the next screen shows, either way round.
+        for (const quitter of ['watching', 'showing']) {
+          console.log(`--- E2E (${label}): the ${quitter} side stops at the moment Watch is taken in, and the next one shows ---`);
+          let invited = await guest.evaluate(() => window.__epheraE2E.screenInvited || 0);
+          await host.evaluate(() => { window.__e2eSlowRemoteMs = 500; window.__e2eSlowing = 0; });
+          await startShowing(host);
+          await guest.waitForFunction((n) => (window.__epheraE2E.screenInvited || 0) === n, invited + 1, { timeout: 10_000 });
+          await press(guest, 'Watch');
+          await host.waitForFunction(() => window.__e2eSlowing === 1, null, { timeout: 10_000 });
+          if (quitter === 'watching') await guest.click('#screen-stop-watching');
+          else await host.click('#show-screen');
+          await host.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 10_000 });
+          await guest.waitForFunction(() => document.getElementById('screen-view').hidden, null, { timeout: 10_000 });
+          await host.evaluate(() => { window.__e2eSlowRemoteMs = 0; });
+          invited = await guest.evaluate(() => window.__epheraE2E.screenInvited || 0);
+          await guest.evaluate(() => { window.__epheraE2E.screenPicture = null; });
+          await startShowing(host);
+          await guest.waitForFunction((n) => (window.__epheraE2E.screenInvited || 0) === n, invited + 1, { timeout: 10_000 });
+          await press(guest, 'Watch');
+          await watchPicture(guest);
+          await guest.click('#screen-stop-watching');
+          await host.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
+          await host.evaluate(() => { window.__epheraE2E.screenPicture = null; });
+          const hostInvited = await host.evaluate(() => window.__epheraE2E.screenInvited || 0);
+          await startShowing(guest);
+          await host.waitForFunction((n) => (window.__epheraE2E.screenInvited || 0) === n, hostInvited + 1, { timeout: 10_000 });
+          await press(host, 'Watch');
+          await watchPicture(host);
+          await host.click('#screen-stop-watching');
+          await guest.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
+        }
+
         console.log(`--- E2E (${label}): files still go, and the room still works ---`);
         await guest.evaluate(() => document.getElementById('ready-download').click());
         await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
@@ -7936,6 +7990,650 @@ async function run() {
         await closePair(old);
       }
       console.log(`--- E2E (${label}) PASS: asked first, watched live, stopped from either side, nothing kept ---`);
+    }
+
+    // Stage 46: the features a device advertised before this stage.
+    const BEFORE_STAGE_46 = `${BEFORE_STAGE_45},view-media-v1,screen-v1`;
+
+    // A microphone and a camera for calls, as the browser's own cannot be answered in a test:
+    // a tone, and a moving picture. Every track made is kept, to see that it was stopped.
+    const FAKE_CALL = () => {
+      window.__e2eCallTracks = [];
+      const keep = (stream) => {
+        window.__e2eCallTracks.push(...stream.getTracks());
+        return stream;
+      };
+      window.__e2eMic = async () => {
+        if (window.__e2eMicDelayMs) await new Promise((resolve) => setTimeout(resolve, window.__e2eMicDelayMs));
+        if (window.__e2eNoMic) throw new DOMException('Not allowed', 'NotAllowedError');
+        const audio = new AudioContext();
+        const tone = audio.createOscillator();
+        const out = audio.createMediaStreamDestination();
+        tone.connect(out);
+        tone.start();
+        return keep(out.stream);
+      };
+      window.__e2eCamera = async (facing) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 320;
+        canvas.height = 240;
+        const ctx = canvas.getContext('2d');
+        let n = 0;
+        const draw = () => {
+          ctx.fillStyle = `hsl(${(n += 13) % 360} 70% 50%)`;
+          ctx.fillRect(0, 0, 320, 240);
+        };
+        draw();
+        setInterval(draw, 50);
+        window.__e2eFacing = facing;
+        return keep(canvas.captureStream(20));
+      };
+      // A phone's two cameras, so that switching between them is offered.
+      if (navigator.mediaDevices) {
+        navigator.mediaDevices.enumerateDevices = async () => [
+          { kind: 'audioinput', deviceId: 'mic', groupId: '', label: '' },
+          { kind: 'videoinput', deviceId: 'front', groupId: '', label: '' },
+          { kind: 'videoinput', deviceId: 'back', groupId: '', label: '' },
+        ];
+      }
+    };
+
+    async function runCallScenario() {
+      const label = 'call';
+      // Stage 46: a call between two connected devices. The other device is asked first, and
+      // nothing is sent before it answers; then the voice goes both ways over the connection
+      // the two already have. A camera is turned on, switched and off, a screen is shown
+      // alongside, and the call ends from either side with the microphone and the camera let
+      // go. Declined, given up, missed, refused a microphone, called by both at once, and cut
+      // off with the connection, it ends cleanly too.
+      const pair = await connectPair({ label, initScript: FAKE_CALL, hostInit: [FAKE_SCREEN, SLOW_REMOTE], guestInit: FAKE_SCREEN });
+      const { host, guest } = pair;
+      const both = [host, guest];
+      const state = (page) => page.evaluate(() => {
+        const el = (id) => document.getElementById(id);
+        const shown = (id) => !el(id).hidden;
+        return {
+          call: window.__epheraE2E.call || '',
+          rung: window.__epheraE2E.callsRung || 0,
+          open: shown('call-view'),
+          ringing: el('call-view').classList.contains('is-ringing'),
+          title: el('call-title').textContent,
+          state: el('call-state').textContent,
+          clock: shown('call-clock') ? el('call-clock').textContent : '',
+          buttons: ['call-answer', 'call-decline', 'call-mute', 'call-camera', 'call-flip', 'call-end'].filter(shown).map((id) => el(id).textContent),
+          talk: shown('talk-live') ? `${el('talk-live').textContent}${el('talk-live').disabled ? ' (off)' : ''}` : '',
+          remote: shown('call-media') && shown('call-remote'),
+          self: shown('call-media') && shown('call-self'),
+          mirrored: el('call-self').classList.contains('is-mirrored'),
+          live: (window.__e2eCallTracks || []).filter((t) => t.readyState === 'live').map((t) => t.kind),
+          playing: ['call-audio', 'call-remote', 'call-self'].filter((id) => el(id).srcObject),
+        };
+      });
+      const lastRow = (page) => page.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-out, #transfers .transfer-in'))
+        .filter((r) => !r.hidden && r.querySelector('.transfer-title').textContent === 'Live call')
+        .map((r) => ({
+          status: r.querySelector('.transfer-status') ? r.querySelector('.transfer-status').textContent : '',
+          outcome: r.querySelector('.transfer-outcome').textContent,
+        })).pop() || null);
+      const waitRow = async (page, check, what) => {
+        const started = Date.now();
+        for (;;) {
+          const row = await lastRow(page);
+          if (row && check(row)) return row;
+          if (Date.now() - started > 15_000) throw new Error(`${label}: ${what}: ${JSON.stringify(row)}`);
+          await page.waitForTimeout(100);
+        }
+      };
+      const waitStats = async (page, check, what) => {
+        const started = Date.now();
+        for (;;) {
+          const stats = await page.evaluate(() => window.__epheraE2E.callStats());
+          if (check(stats)) return stats;
+          if (Date.now() - started > 15_000) throw new Error(`${label}: ${what}: ${JSON.stringify(stats)}`);
+          await page.waitForTimeout(200);
+        }
+      };
+      const ready = (page) => page.waitForFunction(() => {
+        const b = document.getElementById('talk-live');
+        return !b.hidden && !b.disabled && b.textContent === 'Talk live';
+      }, null, { timeout: 10_000 });
+      const role = (page, r) => page.waitForFunction((want) => window.__epheraE2E.call === want, r, { timeout: 15_000 });
+      // The voice goes both ways: each side sends some and receives some more than before.
+      const talking = async (what) => {
+        for (const page of both) {
+          const was = await page.evaluate(() => window.__epheraE2E.callStats());
+          await waitStats(page, (s) => s.audioIn > was.audioIn + 3000 && s.audioOut > was.audioOut + 3000, what);
+        }
+      };
+      // Over: nothing left on, nothing playing, and Talk live back.
+      const over = async () => {
+        for (const page of both) {
+          await page.waitForFunction(() => window.__epheraE2E.call === 'ended' && document.getElementById('call-view').hidden, null, { timeout: 10_000 });
+          const s = await state(page);
+          if (s.live.length || s.playing.length) throw new Error(`${label}: left on after the call: ${JSON.stringify(s)}`);
+        }
+      };
+      const frames = () => guest.evaluate(() => document.getElementById('call-remote').getVideoPlaybackQuality().totalVideoFrames);
+      const moving = async (what) => {
+        const first = await frames();
+        await guest.waitForTimeout(1200);
+        const later = await frames();
+        if (later - first < 5) throw new Error(`${label}: ${what} does not move: ${first} then ${later} frames`);
+      };
+      try {
+        console.log(`--- E2E (${label}): asked first, nothing sent before Answer ---`);
+        await Promise.all(both.map(ready));
+        const madeBefore = await host.evaluate(() => window.__epheraE2E.transportsMade || 0);
+        const title = await host.evaluate(() => document.getElementById('talk-live').title);
+        if (title !== 'Talk with the other device, live: nothing is sent until they answer') throw new Error(`${label}: Talk live says ${title}`);
+        await host.click('#talk-live');
+        await role(guest, 'ringing');
+        let s = await state(host);
+        if (s.call !== 'calling' || !s.open || s.ringing || !/^Calling .+…$/.test(s.title) || s.state !== 'Ringing. Nothing is sent until they answer.'
+          || s.buttons.join() !== 'Hang up' || s.talk !== 'Hang up' || s.live.join() !== 'audio') {
+          throw new Error(`${label}: the calling side: ${JSON.stringify(s)}`);
+        }
+        s = await state(guest);
+        if (!s.open || !s.ringing || !/ wants to talk live$/.test(s.title) || s.state !== 'Nothing is sent until you answer, and nothing of it is kept.'
+          || s.buttons.join() !== 'Answer,Decline' || s.live.length !== 0) {
+          throw new Error(`${label}: the called side: ${JSON.stringify(s)}`);
+        }
+        await waitRow(guest, (r) => r.status === 'Waiting for you', 'The called side’s row');
+        await host.waitForTimeout(400);
+        const before = await host.evaluate(() => window.__epheraE2E.callStats());
+        if (before.audioOut || before.videoOut) throw new Error(`${label}: sent before Answer: ${JSON.stringify(before)}`);
+        const slots = await Promise.all(both.map((page) => page.evaluate(() => window.__epheraE2E.transceivers())));
+
+        console.log(`--- E2E (${label}): Answer, and the voice goes both ways ---`);
+        await guest.click('#call-answer');
+        await Promise.all(both.map((page) => role(page, 'live')));
+        await talking('The voice both ways');
+        for (const page of both) {
+          s = await state(page);
+          if (!/^Talking live with .+$/.test(s.title) || s.state !== 'Live, and never recorded' || !/^\d+:\d\d$/.test(s.clock)
+            || s.buttons.join() !== 'Mute,Camera on,Hang up' || s.remote || s.self) {
+            throw new Error(`${label}: live: ${JSON.stringify(s)}`);
+          }
+          const stats = await page.evaluate(() => window.__epheraE2E.callStats());
+          if (stats.videoOut) throw new Error(`${label}: a picture went with the camera off: ${JSON.stringify(stats)}`);
+        }
+        await waitRow(host, (r) => r.status === 'Talking' && r.outcome === 'Live, and never recorded.', 'The calling side’s row');
+        if ((await host.evaluate(() => window.__epheraE2E.transportsMade || 0)) !== madeBefore) throw new Error(`${label}: a new connection was made for the call`);
+
+        console.log(`--- E2E (${label}): muted, and the other side is told ---`);
+        await guest.click('#call-mute');
+        await host.waitForFunction(() => document.getElementById('call-state').textContent === 'Live, and never recorded · their microphone is off', null, { timeout: 5_000 });
+        s = await state(guest);
+        const enabled = await guest.evaluate(() => window.__e2eCallTracks.filter((t) => t.readyState === 'live').map((t) => t.enabled));
+        if (s.state !== 'Live, and never recorded · your microphone is off' || s.buttons.join() !== 'Unmute,Camera on,Hang up' || enabled.join() !== 'false') {
+          throw new Error(`${label}: muted: ${JSON.stringify({ s, enabled })}`);
+        }
+        await guest.click('#call-mute');
+        await host.waitForFunction(() => document.getElementById('call-state').textContent === 'Live, and never recorded', null, { timeout: 5_000 });
+
+        console.log(`--- E2E (${label}): a camera turned on, switched and turned off ---`);
+        await host.click('#call-camera');
+        await guest.waitForFunction(() => {
+          const video = document.getElementById('call-remote');
+          return !document.getElementById('call-media').hidden && !video.hidden && video.videoWidth === 320;
+        }, null, { timeout: 15_000 });
+        await moving('The camera');
+        await host.waitForFunction(() => !document.getElementById('call-flip').hidden, null, { timeout: 5_000 });
+        s = await state(host);
+        if (!s.self || !s.mirrored || s.remote || s.buttons.join() !== 'Mute,Camera off,Switch camera,Hang up') throw new Error(`${label}: camera on: ${JSON.stringify(s)}`);
+        await host.click('#call-flip');
+        await host.waitForFunction(() => window.__e2eFacing === 'environment' && !document.getElementById('call-self').classList.contains('is-mirrored'), null, { timeout: 5_000 });
+        const cameras = await host.evaluate(() => window.__e2eCallTracks.filter((t) => t.kind === 'video').map((t) => t.readyState));
+        if (cameras.join() !== 'ended,live') throw new Error(`${label}: one camera at a time: ${cameras.join()}`);
+        await moving('The other camera');
+        await host.click('#call-camera');
+        await guest.waitForFunction(() => document.getElementById('call-media').hidden, null, { timeout: 5_000 });
+        s = await state(host);
+        if (s.self || s.live.join() !== 'audio' || s.buttons.join() !== 'Mute,Camera on,Hang up') throw new Error(`${label}: camera off: ${JSON.stringify(s)}`);
+
+        console.log(`--- E2E (${label}): a screen shown during the call ---`);
+        await host.waitForFunction(() => { const b = document.getElementById('show-screen'); return !b.hidden && !b.disabled; }, null, { timeout: 10_000 });
+        await host.click('#show-screen');
+        await guest.waitForFunction(() => (window.__epheraE2E.screenInvited || 0) === 1, null, { timeout: 10_000 });
+        await guest.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-action')).filter((b) => b.textContent === 'Watch').pop().click());
+        await guest.waitForFunction(() => { const p = window.__epheraE2E.screenPicture; return !!p && p.width === 640 && p.height === 360; }, null, { timeout: 20_000 });
+        await talking('The voice while a screen is shown');
+        await guest.click('#screen-stop-watching');
+        await host.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
+        if ((await state(guest)).call !== 'live') throw new Error(`${label}: the screen ended the call`);
+
+        console.log(`--- E2E (${label}): hung up, and nothing is left on ---`);
+        await host.click('#call-end');
+        await waitRow(host, (r) => /^You ended the call after \d+:\d\d\. Nothing of it was kept\.$/.test(r.outcome), 'The side that hung up');
+        await waitRow(guest, (r) => /^The other device ended the call after \d+:\d\d\. Nothing of it was kept\.$/.test(r.outcome), 'The other side');
+        await over();
+        const kept = await Promise.all(both.map((page) => page.evaluate(() => window.__epheraE2E.transceivers())));
+
+        console.log(`--- E2E (${label}): called the other way and declined ---`);
+        await ready(guest);
+        await guest.click('#talk-live');
+        await role(host, 'ringing');
+        await host.click('#call-decline');
+        await waitRow(host, (r) => r.outcome === 'Declined. Nothing was sent.', 'The side that declined');
+        await waitRow(guest, (r) => r.outcome === 'They chose not to answer. Nothing was sent.', 'The side declined');
+        await over();
+
+        console.log(`--- E2E (${label}): given up while ringing, and missed ---`);
+        await ready(guest);
+        await guest.click('#talk-live');
+        await role(host, 'ringing');
+        await guest.click('#talk-live');
+        await waitRow(guest, (r) => r.outcome === 'You ended the call. Nothing was sent.', 'The side that gave up');
+        await waitRow(host, (r) => r.outcome === 'The other device stopped calling. Nothing was sent.', 'The side it rang');
+        await over();
+        await Promise.all(both.map((page) => page.evaluate(() => { window.__e2eRingMs = 1500; })));
+        await ready(guest);
+        await guest.click('#talk-live');
+        await role(host, 'ringing');
+        await waitRow(guest, (r) => r.outcome === 'No answer. Nothing was sent.', 'The side that rang out');
+        await waitRow(host, (r) => r.outcome === 'Missed. Nothing was sent.', 'The side that missed it');
+        await over();
+        await Promise.all(both.map((page) => page.evaluate(() => { window.__e2eRingMs = 0; })));
+
+        console.log(`--- E2E (${label}): no microphone, to call or to answer ---`);
+        const rungBefore = (await state(host)).rung;
+        await guest.evaluate(() => { window.__e2eNoMic = true; });
+        await ready(guest);
+        await guest.click('#talk-live');
+        await guest.waitForFunction(() => document.getElementById('status').textContent === 'The microphone was not allowed, so no call was made', null, { timeout: 5_000 });
+        await host.waitForTimeout(500);
+        if ((await state(host)).rung !== rungBefore) throw new Error(`${label}: a call rang without a microphone`);
+        await ready(host);
+        await host.click('#talk-live');
+        await role(guest, 'ringing');
+        await guest.click('#call-answer');
+        await waitRow(guest, (r) => r.outcome === 'The microphone was not allowed, so the call could not start.', 'The side with no microphone');
+        await waitRow(host, (r) => r.outcome === 'The call ended. Nothing was sent.', 'The side that called it');
+        await over();
+        await guest.evaluate(() => { window.__e2eNoMic = false; });
+
+        console.log(`--- E2E (${label}): called the other way and answered, on what the first call made ---`);
+        await ready(guest);
+        await guest.click('#talk-live');
+        await role(host, 'ringing');
+        await host.click('#call-answer');
+        await Promise.all(both.map((page) => role(page, 'live')));
+        await talking('The voice on a second call');
+        const again = await Promise.all(both.map((page) => page.evaluate(() => window.__epheraE2E.transceivers())));
+        if (JSON.stringify(again) !== JSON.stringify(kept) || kept[0][0] !== slots[0][0] + 3) {
+          throw new Error(`${label}: transceivers before, after one call and during another: ${JSON.stringify({ slots, kept, again })}`);
+        }
+        await guest.click('#talk-live');
+        await waitRow(guest, (r) => /^You ended the call after /.test(r.outcome), 'The second call, hung up');
+        await over();
+
+        console.log(`--- E2E (${label}): both press Talk live at once, and there is one call ---`);
+        await Promise.all(both.map((page) => page.evaluate(() => { window.__e2eMicDelayMs = 400; })));
+        await Promise.all(both.map(ready));
+        const rung = await Promise.all(both.map((page) => page.evaluate(() => window.__epheraE2E.callsRung || 0)));
+        await Promise.all(both.map((page) => page.evaluate(() => document.getElementById('talk-live').click())));
+        await Promise.all(both.map((page) => role(page, 'live')));
+        await talking('The voice when both called');
+        const rungAfter = await Promise.all(both.map((page) => page.evaluate(() => window.__epheraE2E.callsRung || 0)));
+        const mics = await Promise.all(both.map((page) => page.evaluate(() => window.__e2eCallTracks.filter((t) => t.readyState === 'live').length)));
+        if (JSON.stringify(rung) !== JSON.stringify(rungAfter) || mics.join() !== '1,1') throw new Error(`${label}: both at once: ${JSON.stringify({ rung, rungAfter, mics })}`);
+        await Promise.all(both.map((page) => page.evaluate(() => { window.__e2eMicDelayMs = 0; })));
+        await host.click('#call-end');
+        await over();
+
+        // Ended while the device that called was still taking in the answer's request for the
+        // call. Both devices must still describe their connection alike, or the next request
+        // would be refused: so a call and a screen go next, with each device asking.
+        for (const quitter of ['calling', 'answering']) {
+          console.log(`--- E2E (${label}): the ${quitter} side hangs up at the moment Answer is taken in, and the next call and screen go ---`);
+          await host.evaluate(() => { window.__e2eSlowRemoteMs = 500; window.__e2eSlowing = 0; });
+          await ready(host);
+          await host.click('#talk-live');
+          await role(guest, 'ringing');
+          await guest.click('#call-answer');
+          await host.waitForFunction(() => window.__e2eSlowing === 1, null, { timeout: 10_000 });
+          await (quitter === 'calling' ? host : guest).click('#call-end');
+          await over();
+          await host.evaluate(() => { window.__e2eSlowRemoteMs = 0; });
+          await ready(guest);
+          await guest.click('#talk-live');
+          await role(host, 'ringing');
+          await host.click('#call-answer');
+          await Promise.all(both.map((page) => role(page, 'live')));
+          await talking(`The voice after the ${quitter} side hung up early`);
+          await host.click('#call-end');
+          await over();
+          const invited = await guest.evaluate(() => window.__epheraE2E.screenInvited || 0);
+          await guest.evaluate(() => { window.__epheraE2E.screenPicture = null; });
+          await host.waitForFunction(() => { const b = document.getElementById('show-screen'); return !b.hidden && !b.disabled; }, null, { timeout: 10_000 });
+          await host.click('#show-screen');
+          await guest.waitForFunction((n) => (window.__epheraE2E.screenInvited || 0) === n, invited + 1, { timeout: 10_000 });
+          await guest.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-action')).filter((b) => b.textContent === 'Watch').pop().click());
+          await guest.waitForFunction(() => { const p = window.__epheraE2E.screenPicture; return !!p && p.width === 640; }, null, { timeout: 20_000 });
+          await guest.click('#screen-stop-watching');
+          await host.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
+        }
+
+        console.log(`--- E2E (${label}): files still go, and a dropped connection ends a call ---`);
+        await guest.evaluate(() => document.getElementById('ready-download').click());
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        const body = crypto.randomBytes(200_000);
+        await selectAndSend(host, [{ name: 'after-call.bin', mimeType: 'application/octet-stream', buffer: body }]);
+        await expectFingerprintsMatch(label, [['host', host], ['guest', guest]], body);
+        await ready(host);
+        await host.click('#talk-live');
+        await role(guest, 'ringing');
+        await guest.click('#call-answer');
+        await Promise.all(both.map((page) => role(page, 'live')));
+        await guest.evaluate(() => window.__epheraE2E.dropLink());
+        for (const page of both) await waitRow(page, (r) => r.outcome === 'The connection to this device ended. Nothing of it was kept.', 'A call on a connection that dropped');
+        await over();
+        // On the connection that replaced it, a call goes as before.
+        await Promise.all(both.map(ready));
+        await host.click('#talk-live');
+        await role(guest, 'ringing');
+        await guest.click('#call-answer');
+        await Promise.all(both.map((page) => role(page, 'live')));
+        await talking('The voice on the new connection');
+        await guest.click('#call-end');
+        await over();
+      } finally {
+        await closePair(pair);
+      }
+
+      console.log(`--- E2E (${label}): an older Ephera is never called ---`);
+      const old = await connectPair({ label: `${label}-old`, guestExtra: `&protoFeatures=${BEFORE_STAGE_46}`, initScript: FAKE_CALL });
+      try {
+        await old.host.waitForFunction(() => {
+          const b = document.getElementById('talk-live');
+          return !b.hidden && b.disabled && b.title === 'The other device runs an older Ephera: reload it there to talk live';
+        }, null, { timeout: 10_000 });
+      } finally {
+        await closePair(old);
+      }
+      console.log(`--- E2E (${label}) PASS: asked first, live both ways, camera, screen alongside, ended from either side, nothing kept ---`);
+    }
+
+    // Stage 46: Tor Browser turns WebRTC off, as a few other browsers can. Such a page has no
+    // RTCPeerConnection at all.
+    const NO_WEBRTC = () => {
+      for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCSessionDescription', 'RTCIceCandidate',
+        'RTCDataChannel', 'RTCRtpSender', 'RTCRtpReceiver', 'RTCRtpTransceiver', 'RTCCertificate']) {
+        try { delete window[name]; } catch {}
+      }
+    };
+
+    // Stage 46: a browser with WebRTC turned off connects through Ephera's relay without being
+    // asked, sealed end to end like any other connection: with an ordinary browser, either way
+    // round, and with one like itself. What needs a direct connection is not offered to it,
+    // and the ordinary browser says why.
+    async function runNoWebRtcScenario() {
+      for (const [who, hostInit, guestInit] of [['joins', null, NO_WEBRTC], ['makes', NO_WEBRTC, null], ['both', NO_WEBRTC, NO_WEBRTC]]) {
+        const label = `no-webrtc-${who}`;
+        const pair = await connectPair({ label, hostInit, guestInit, verify: false });
+        const { host, guest } = pair;
+        try {
+          await waitOnEpheraRelay([host, guest]);
+          await sameSecurityCode(label, [host, guest]);
+          // Files go both ways.
+          await guest.evaluate(() => document.getElementById('ready-download').click());
+          await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+          const there = crypto.randomBytes(300_000);
+          await selectAndSend(host, [{ name: `${label}-there.bin`, mimeType: 'application/octet-stream', buffer: there }]);
+          await expectFingerprintsMatch(label, [['host', host], ['guest', guest]], there);
+          await host.evaluate(() => document.getElementById('ready-download').click());
+          await guest.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+          const back = crypto.randomBytes(300_000);
+          await selectAndSend(guest, [{ name: `${label}-back.bin`, mimeType: 'application/octet-stream', buffer: back }]);
+          await expectFingerprintsMatch(`${label}-back`, [['guest', guest], ['host', host]], back);
+          for (const [name, page, off] of [['host', host, !!hostInit], ['guest', guest, !!guestInit]]) {
+            const ui = await page.evaluate(() => {
+              const el = (id) => document.getElementById(id);
+              return {
+                rtc: typeof window.RTCPeerConnection,
+                offline: el('offline-card') ? el('offline-card').hidden : true,
+                talk: el('talk-live').hidden ? 'hidden' : `${el('talk-live').disabled ? 'off' : 'on'}: ${el('talk-live').title}`,
+                screen: el('show-screen').hidden ? 'hidden' : `${el('show-screen').disabled ? 'off' : 'on'}: ${el('show-screen').title}`,
+                signal: el('product-signal-label').textContent,
+              };
+            });
+            const relayOnly = 'off: Not through Ephera’s relay: it carries files and messages only';
+            const want = off
+              ? { rtc: 'undefined', offline: true, talk: 'hidden', screen: 'hidden', signal: 'Connected, your address hidden' }
+              : { rtc: 'function', offline: ui.offline, talk: relayOnly, screen: relayOnly, signal: 'Connected through a relay' };
+            if (JSON.stringify(ui) !== JSON.stringify(want)) throw new Error(`${label}: the ${name}: ${JSON.stringify(ui)}`);
+          }
+        } finally {
+          await closePair(pair);
+        }
+        console.log(`--- E2E (${label}) PASS: through Ephera's relay unasked, one code, files both ways ---`);
+      }
+
+      // On its own, before any room: the page says how it connects, and offers no pairing
+      // without internet, which needs WebRTC.
+      const ctx = await newContext({});
+      await ctx.addInitScript(NO_WEBRTC);
+      const page = await ctx.newPage();
+      try {
+        await page.goto(`${appBaseUrl}/index.html?e2e=1&dashboard=1`, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => window.__epheraE2E && window.__epheraE2E.preflightSummary === 'Ready through Ephera’s relay (WebRTC is off here)', null, { timeout: 15_000 })
+          .catch(async () => { throw new Error(`no-webrtc: on its own, the page says ${await page.evaluate(() => window.__epheraE2E && window.__epheraE2E.preflightSummary)}`); });
+        const pre = await page.evaluate(() => ({
+          offline: document.getElementById('offline-card') ? document.getElementById('offline-card').hidden : true,
+          webrtc: window.__epheraE2E.preflightWebRTC,
+          ready: window.__epheraE2E.preflightOverall,
+        }));
+        if (!pre.offline || pre.webrtc !== false || pre.ready !== true) throw new Error(`no-webrtc: on its own: ${JSON.stringify(pre)}`);
+      } finally {
+        try { await ctx.close(); } catch {}
+      }
+      console.log('--- E2E (no-webrtc) PASS: on its own, it says it connects through the relay ---');
+    }
+
+    // Stage 46: a note sealed with seven words into a link, and opened from that link on
+    // another page. The note travels in the part of a link that browsers never send, so no
+    // server sees it, and the page that opens it takes it out of its address at once.
+    async function runSealedNoteScenario() {
+      const label = 'sealed-note';
+      const ctx = await newContext({});
+      await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: appBaseUrl });
+      const page = await ctx.newPage();
+      const readerCtx = await newContext({});
+      const reader = await readerCtx.newPage();
+      const note = 'The door code is 4417#, and the spare key is under the blue pot.\nनमस्ते 👋';
+      const state = (p) => p.evaluate(() => {
+        const el = (id) => document.getElementById(id);
+        return {
+          open: el('note-view').open,
+          mode: document.querySelector('input[name="note-mode"]:checked').value,
+          room: el('note-room').hidden ? '' : el('note-room').textContent,
+          go: el('note-go').hidden ? 'hidden' : (el('note-go').disabled ? 'off' : 'on'),
+          made: !el('note-made').hidden,
+          link: el('note-link').textContent,
+          words: el('note-words').textContent,
+          text: el('note-text').value,
+          openCopy: el('note-open-copy').textContent,
+          paste: !el('note-paste-box').hidden,
+          openGo: el('note-open-go').disabled ? 'off' : 'on',
+          shown: el('note-shown-box').hidden ? null : el('note-shown').textContent,
+          says: el('note-state').textContent,
+          href: location.href,
+        };
+      });
+      try {
+        await page.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => !document.getElementById('sealed-card').hidden, null, { timeout: 10_000 });
+
+        console.log(`--- E2E (${label}): sealed into a link ---`);
+        await page.click('#note-start');
+        let s = await state(page);
+        if (!s.open || s.mode !== 'seal' || s.go !== 'off' || s.room !== 'A link holds a short note: a paragraph or so.') throw new Error(`${label}: opened: ${JSON.stringify(s)}`);
+        await page.fill('#note-text', 'x'.repeat(1001));
+        s = await state(page);
+        if (s.go !== 'off' || s.room !== 'Too long for a link: shorten it, or seal it as a file instead.') throw new Error(`${label}: too long: ${JSON.stringify(s)}`);
+        await page.fill('#note-text', note);
+        s = await state(page);
+        if (s.go !== 'on' || s.room !== '9% of what a link can hold.') throw new Error(`${label}: a note typed: ${JSON.stringify(s)}`);
+        await page.click('#note-go');
+        await page.waitForFunction(() => !document.getElementById('note-made').hidden, null, { timeout: 15_000 });
+        s = await state(page);
+        const { link, words } = s;
+        if (!link.startsWith(`${appBaseUrl}/#note=`) || words.split(' ').length !== 7 || s.text !== '' || s.go !== 'hidden'
+          || s.says !== 'Sealed. Send the link any way you like, and the seven words another way.') {
+          throw new Error(`${label}: sealed: ${JSON.stringify(s)}`);
+        }
+        const token = link.slice(link.indexOf('#note=') + 6);
+        await page.click('#note-copy-link');
+        await page.waitForFunction(() => document.getElementById('note-copy-link').textContent === 'Copied', null, { timeout: 5_000 });
+        if ((await page.evaluate(() => navigator.clipboard.readText())) !== link) throw new Error(`${label}: the link was not copied`);
+        await page.click('#note-copy-words');
+        if ((await page.evaluate(() => navigator.clipboard.readText())) !== words) throw new Error(`${label}: the words were not copied`);
+
+        console.log(`--- E2E (${label}): opened from the link, which leaves the address at once ---`);
+        const sent = [];
+        reader.on('request', (r) => sent.push(`${r.url()} ${r.postData() || ''}`));
+        let sockets = 0;
+        reader.on('websocket', () => { sockets += 1; });
+        await reader.goto(link.replace('/#note=', '/index.html?e2e=1#note='), { waitUntil: 'domcontentloaded' });
+        await reader.waitForFunction(() => document.getElementById('note-view').open, null, { timeout: 10_000 });
+        s = await state(reader);
+        if (s.mode !== 'open' || s.paste || s.openCopy !== 'A sealed note was sent to you. Type its seven words to read it.' || s.href.includes('note=') || s.openGo !== 'off') {
+          throw new Error(`${label}: the link opened: ${JSON.stringify(s)}`);
+        }
+        const others = words.split(' ').map((w) => (w === 'acid' ? 'acorn' : 'acid')).join(' ');
+        await reader.fill('#note-open-words', others);
+        await reader.click('#note-open-go');
+        await reader.waitForFunction(() => document.getElementById('note-state').textContent.startsWith('These words do not open this note.'), null, { timeout: 15_000 });
+        if ((await state(reader)).shown !== null) throw new Error(`${label}: shown with the wrong words`);
+        await reader.fill('#note-open-words', words.split(' ').slice(0, 6).join(' '));
+        if ((await state(reader)).openGo !== 'off') throw new Error(`${label}: six words could be tried`);
+        await reader.fill('#note-open-words', `${words.split(' ').slice(0, 2).join(' ')} zzzz `);
+        if ((await state(reader)).says !== 'Word 3 is not one Ephera uses: check it.') throw new Error(`${label}: a word not on the list: ${JSON.stringify(await state(reader))}`);
+        await reader.fill('#note-open-words', words.toUpperCase());
+        await reader.press('#note-open-words', 'Enter');
+        await reader.waitForFunction(() => document.getElementById('note-state').textContent === 'Opened.', null, { timeout: 15_000 });
+        s = await state(reader);
+        if (s.shown !== note) throw new Error(`${label}: opened as ${JSON.stringify(s.shown)}`);
+        if (sockets) throw new Error(`${label}: the page with a note went online while it was open (${sockets} sockets)`);
+        if (sent.some((line) => line.includes(token) || line.includes(token.slice(0, 40)) || line.includes(words.split(' ')[0] + ' '))) throw new Error(`${label}: the note or its words left the page`);
+        await reader.click('#note-close');
+        s = await state(reader);
+        if (s.open || s.shown !== null || await reader.evaluate(() => document.getElementById('note-shown').textContent !== '')) throw new Error(`${label}: kept after closing: ${JSON.stringify(s)}`);
+
+        console.log(`--- E2E (${label}): pasted, damaged, cut short and not a note ---`);
+        await page.evaluate(() => { const r = document.querySelector('input[name="note-mode"][value="open"]'); r.checked = true; r.dispatchEvent(new Event('change')); });
+        s = await state(page);
+        if (!s.paste || s.says !== '' || s.openCopy !== 'Paste the link you were sent, then type its seven words.') throw new Error(`${label}: paste mode: ${JSON.stringify(s)}`);
+        await page.fill('#note-paste', 'https://example.org/#nothing=here');
+        if ((await state(page)).says !== 'That is not a link to a sealed note.') throw new Error(`${label}: not a link to a note`);
+        const flip = token.slice(0, 60) + (token[60] === 'A' ? 'B' : 'A') + token.slice(61);
+        for (const [what, pasted, says] of [
+          ['damaged', `${appBaseUrl}/#note=${flip}`, 'These words do not open this note. Check them, or ask for the link again: it may have been changed on the way.'],
+          ['cut short', `${appBaseUrl}/#note=${token.slice(0, 120)}`, 'This link is damaged or cut short. Ask for it again.'],
+          ['as sent', link, 'Opened.'],
+        ]) {
+          await page.fill('#note-paste', pasted);
+          await page.fill('#note-open-words', words);
+          await page.click('#note-open-go');
+          await page.waitForFunction((t) => document.getElementById('note-state').textContent === t, says, { timeout: 15_000 }).catch(async () => {
+            throw new Error(`${label}: ${what}: ${JSON.stringify(await state(page))}`);
+          });
+        }
+        if ((await state(page)).shown !== note) throw new Error(`${label}: the pasted link opened another note`);
+      } finally {
+        try { await ctx.close(); } catch {}
+        try { await readerCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: sealed into a link, opened only with its words, never sent anywhere ---`);
+    }
+
+    // Stage 46: a device that comes through Tor is not shown nearby, as Tor's few exits are
+    // shared with strangers far away. The rooms say so; the page says why, offers the other
+    // ways in, and does not ask again.
+    async function runTorNearbyScenario() {
+      const label = 'tor-nearby';
+      const ctx = await newContext({});
+      const page = await ctx.newPage();
+      let joins = 0;
+      await page.routeWebSocket(/\/signal(\?|$)/, (ws) => {
+        const server = ws.connectToServer();
+        ws.onMessage((message) => {
+          let msg = null;
+          try { msg = JSON.parse(String(message)); } catch {}
+          if (msg && msg.type === 'nearby-join') {
+            joins += 1;
+            ws.send(JSON.stringify({ type: 'nearby-off', reason: 'tor' }));
+            return;
+          }
+          server.send(message);
+        });
+        server.onMessage((message) => ws.send(message));
+      });
+      try {
+        await page.goto(`${appBaseUrl}/index.html?e2e=1&dashboard=1`, { waitUntil: 'domcontentloaded' });
+        const told = 'Not shown through Tor: everyone on Tor shares a few addresses with strangers, so Ephera cannot tell which devices are near you. Use an invite link or a code instead.';
+        await page.waitForFunction((t) => document.getElementById('nearby-status').textContent === t, told, { timeout: 15_000 });
+        await page.uncheck('#nearby-visible');
+        await page.check('#nearby-visible');
+        await page.waitForTimeout(3000);
+        const s = await page.evaluate(() => ({ status: document.getElementById('nearby-status').textContent, list: document.getElementById('nearby-list').children.length }));
+        if (joins !== 1 || s.status !== told || s.list !== 0) throw new Error(`${label}: ${JSON.stringify({ joins, ...s })}`);
+      } finally {
+        try { await ctx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: not shown nearby through Tor, told why, not asked again ---`);
+    }
+
+    // Stage 46: Tor Browser gives a page a blank picture for whatever it draws. The page then
+    // keeps a photo as it is rather than send a blank one: no editing and no photo from the
+    // camera, each said, and the photo itself still goes byte for byte.
+    const BLANK_PICTURES = () => {
+      const read = CanvasRenderingContext2D.prototype.getImageData;
+      CanvasRenderingContext2D.prototype.getImageData = function getImageData(...args) {
+        const image = read.apply(this, args);
+        image.data.fill(255);
+        return image;
+      };
+    };
+
+    async function runBlankPicturesScenario() {
+      const label = 'blank-pictures';
+      const { host: sender, guest: receiver, hostCtx, guestCtx } = await connectPair({ label, hostInit: BLANK_PICTURES, guestCtxOptions: { acceptDownloads: true } });
+      const DOT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+      try {
+        await receiver.evaluate(() => document.getElementById('ready-download').click());
+        await sender.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        await sender.setInputFiles('#file-input', [{ name: 'dot.png', mimeType: 'image/png', buffer: DOT }]);
+        await sender.waitForFunction(() => !document.getElementById('edit-photos').hidden, null, { timeout: 10_000 });
+        await sender.click('#edit-photos');
+        await sender.waitForFunction(() => !document.getElementById('notice').hidden
+          && document.getElementById('notice-title').textContent === 'Photos cannot be edited in this browser', null, { timeout: 5_000 });
+        if (await sender.evaluate(() => window.__epheraE2E.editor === 'shown')) throw new Error(`${label}: the editor opened on a blank picture`);
+        const download = receiver.waitForEvent('download', { timeout: 20_000 });
+        await sender.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await sender.evaluate(() => document.getElementById('send-file').click());
+        const got = await download;
+        const bytes = fs.readFileSync(await got.path());
+        if (got.suggestedFilename() !== 'dot.png' || !bytes.equals(DOT)) {
+          throw new Error(`${label}: the photo arrived as ${got.suggestedFilename()}, ${bytes.length} bytes`);
+        }
+
+        await installFakeMedia(sender);
+        await sender.click('#open-capture');
+        await sender.waitForFunction(() => window.__epheraE2E.capture === 'live', null, { timeout: 15_000 });
+        await sender.click('#capture-shoot');
+        const told = 'This browser gives web pages a blank picture for what they draw, so no photo can be taken here. A video or a voice note can.';
+        await sender.waitForFunction((t) => document.getElementById('capture-status').textContent === t, told, { timeout: 5_000 });
+        await sender.waitForTimeout(500);
+        const capture = await sender.evaluate(() => window.__epheraE2E.capture);
+        if (capture !== 'live') throw new Error(`${label}: the camera went on to '${capture}'`);
+        await sender.keyboard.press('Escape');
+        await sender.waitForFunction(() => window.__epheraE2E.capture === 'closed', null, { timeout: 10_000 });
+      } finally {
+        try { await hostCtx.close(); } catch {}
+        try { await guestCtx.close(); } catch {}
+      }
+      console.log(`--- E2E (${label}) PASS: with blank pictures, as in Tor Browser, a photo goes as it is and none is made blank ---`);
     }
 
     async function runSealedScenario() {
@@ -8025,6 +8723,8 @@ async function run() {
 
         console.log(`--- E2E (${label}): a file that is not sealed, and one changed on the way ---`);
         await page.setInputFiles('#seal-open-input', [{ name: 'photo.ephera', mimeType: 'application/octet-stream', buffer: crypto.randomBytes(5000) }]);
+        // The page reads the file's first bytes before it says what the file is.
+        await page.waitForFunction(() => document.getElementById('seal-state').textContent !== '', null, { timeout: 5_000 });
         s = await state();
         if (s.text !== 'This is not a sealed file from Ephera.' || s.openGo) throw new Error(`Not sealed: ${JSON.stringify(s)}`);
         // A small file is one piece, checked as soon as it is opened.
@@ -9190,6 +9890,9 @@ async function run() {
       await runInvitePackageInvalidScenario();
       await runAdvancedPanelScenario();
       await runRelayFallbackScenario();
+      await runNoWebRtcScenario();
+      await runSealedNoteScenario();
+      await runCallScenario();
       await runHindiScenario();
       return;
     }
@@ -9269,12 +9972,14 @@ async function run() {
       await runSeveralDevicesScenario();
       await runPreviewScenario();
       await runNearbyScenario();
+      await runTorNearbyScenario();
       await runLocationScenario();
       await runQuantumSafeScenario();
       await runCleanEveryFileScenario();
       await runHideAddressWithoutRelayScenario();
       await runRelayFallbackScenario();
       await runHideAddressOnEpheraRelayScenario();
+      await runNoWebRtcScenario();
       await runAlertsScenario();
       await runInviteLinkCheckScenario();
       await runScanCheckScenario();
@@ -9282,9 +9987,12 @@ async function run() {
       await runSeenOnceMediaScenario();
       await runScreenScenario();
       await runSealedScenario();
+      await runSealedNoteScenario();
+      await runCallScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
+      await runBlankPicturesScenario();
       await runPauseSpeedZipScenario();
       await runAdvancedPanelScenario();
       await runHindiScenario();
@@ -9432,6 +10140,7 @@ async function run() {
       await runSeveralDevicesScenario();
       await runPreviewScenario();
       await runNearbyScenario();
+      await runTorNearbyScenario();
       await runLocationScenario();
       await runQuantumSafeScenario();
       await runCleanEveryFileScenario();
@@ -9442,14 +10151,18 @@ async function run() {
       await runSeenOnceMediaScenario();
       await runScreenScenario();
       await runSealedScenario();
+      await runSealedNoteScenario();
+      await runCallScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
+      await runBlankPicturesScenario();
       await runPauseSpeedZipScenario();
       await runAdvancedPanelScenario();
       await runHindiScenario();
       await runRelayFallbackScenario();
       await runHideAddressOnEpheraRelayScenario();
+      await runNoWebRtcScenario();
 
       if (PERF) {
         await runScenario({
@@ -9665,12 +10378,14 @@ async function run() {
     await runSeveralDevicesScenario();
     await runPreviewScenario();
     await runNearbyScenario();
+    await runTorNearbyScenario();
     await runLocationScenario();
     await runQuantumSafeScenario();
     await runCleanEveryFileScenario();
     await runHideAddressWithoutRelayScenario();
     await runRelayFallbackScenario();
     await runHideAddressOnEpheraRelayScenario();
+    await runNoWebRtcScenario();
     await runRelayLimitScenario();
     await runAlertsScenario();
     await runInviteLinkCheckScenario();
@@ -9679,9 +10394,12 @@ async function run() {
     await runSeenOnceMediaScenario();
     await runScreenScenario();
     await runSealedScenario();
+    await runSealedNoteScenario();
+    await runCallScenario();
     await runForgetScenario();
     await runDisguisedFilesScenario();
     await runCaptureAndPrivacyToolsScenario();
+    await runBlankPicturesScenario();
     await runPauseSpeedZipScenario();
     await runAdvancedPanelScenario();
     await runHindiScenario();

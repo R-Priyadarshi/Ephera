@@ -182,6 +182,8 @@ export class Signaling extends DurableObject {
         remoteAddress: request.headers.get('CF-Connecting-IP') || '',
         encrypted: url.protocol === 'https:',
       },
+      // Stage 46: Cloudflare marks a visitor through Tor (below, and the site's _worker.js).
+      tor: request.headers.get(TOR_HEADER) === '1',
     });
     return new Response(null, { status: 101, webSocket: page });
   }
@@ -304,6 +306,20 @@ function runtimeConfigFor(env) {
 // site's address, so only a visit to the workers.dev address itself is moved.
 const SITE = 'https://ephera.pages.dev';
 
+// Stage 46: a visitor through Tor, which Cloudflare marks with the country code T1. The site's
+// _worker.js (scripts/build-cloudflare.cjs) says so in this header, which it takes from no
+// visitor; here Cloudflare's own mark is read as well, where it reaches the Worker. The rooms
+// do not show such a visitor to others as nearby, as its address is shared with strangers.
+const TOR_HEADER = 'Ephera-Tor';
+
+function markTor(request) {
+  const tor = (request.cf && request.cf.country === 'T1') || request.headers.get(TOR_HEADER) === '1';
+  const headers = new Headers(request.headers);
+  if (tor) headers.set(TOR_HEADER, '1');
+  else headers.delete(TOR_HEADER);
+  return new Request(request, { headers });
+}
+
 export default {
   async fetch(request, env) {
     const { hostname, pathname, search } = new URL(request.url);
@@ -314,7 +330,7 @@ export default {
       // Nearby devices and the limits per visitor go by the address Cloudflare names each
       // visitor with. A socket without one cannot be told apart from strangers: refused.
       if (!request.headers.get('CF-Connecting-IP')) return respond(403, 'Forbidden');
-      return rooms(env).fetch(request);
+      return rooms(env).fetch(markTor(request));
     }
 
     // Stage 43: one relay session's socket goes to that session's own object. The ticket is

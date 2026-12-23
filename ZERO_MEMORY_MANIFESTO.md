@@ -94,7 +94,8 @@ Ephera will **NEVER**:
 - **Prefer WebRTC peer-to-peer** for all data transfer
 - **Servers exist only for signaling, connection coordination, and the relay**
 - **No server may read, keep, or inspect file bytes.** Where two devices cannot reach each other
-  directly, or one hides its address, Ephera's relay (Stage 43) passes their connection on: each
+  directly, one hides its address, or a browser has no WebRTC (Stage 46), Ephera's relay
+  (Stage 43) passes their connection on: each
   message is sealed end to end before it leaves a device, held only while it is passed on, and
   cannot be read, changed, dropped or replayed without the connection ending
 - **End-to-end encryption is mandatory**, not optional
@@ -105,6 +106,12 @@ Ephera will **NEVER**:
   location is removed before sending unless they untick it (Stage 35)
 - **A sealed file is the person's own.** It is made and opened on the device (Stage 45): no
   server sees the file or its words, and Ephera keeps neither, as with any file the person saves
+- **A sealed note never reaches a server.** It is made and opened on the device and travels in
+  the link's fragment (Stage 46), which browsers never send; the page takes it out of the
+  address bar once read, and holds it only while it is on the screen
+- **A call is never recorded.** Talk live (Stage 46) goes between the two devices as WebRTC
+  media, never through Ephera's relay, and nothing of it is kept on either device or anywhere
+  else
 
 ### Memory Discipline
 

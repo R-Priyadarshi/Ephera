@@ -62,6 +62,7 @@ import {
   FEATURE_VIEW,
   FEATURE_VIEW_MEDIA,
   FEATURE_SCREEN,
+  FEATURE_CALL,
 } from './capabilities.js';
 import { makePqOffer, answerPqOffer, finishPqOffer, PQ_OFFER_BYTES, PQ_ANSWER_BYTES } from './pq-link.js';
 import { digestBlob } from './sha256.js';
@@ -96,7 +97,9 @@ import { checkReceivedFile, mediaType, photoType, showableText, HEAD_BYTES } fro
 import { spokenCode } from './spoken-code.js';
 import { Capture, captureSupported } from './capture.js';
 import { SealSheet } from './seal-sheet.js';
-import { PhotoEditor, editable } from './photo-edit.js';
+import { NoteSheet } from './note-sheet.js';
+import { NOTE_KEY, readNoteLink } from './sealed-note.js';
+import { PhotoEditor, editable, canvasReadsBack } from './photo-edit.js';
 import { Pace } from './pace.js';
 import { makeZip, zipName, MAX_ZIP_ENTRIES } from './zip.js';
 import { buildInviteQrPayload } from './invite-qr.js';
@@ -114,6 +117,12 @@ const _dec = new TextDecoder();
 const _enc = new TextEncoder();
 
 const PARAMS = new URLSearchParams(location.search);
+// Stage 46: Tor Browser has no WebRTC, nor has a browser set up the same way: every
+// connection then goes through Ephera's relay, and what needs WebRTC itself is not offered.
+const HAS_WEBRTC = typeof RTCPeerConnection === 'function';
+// Stage 46: a sealed note that came in this page's own link (client/sealed-note.js). It is
+// read here and taken out of the address bar at once (stripNoteFromUrl).
+const PAGE_NOTE = readNoteLink(location.hash);
 const HASH_PARAMS = (() => {
   try {
     const raw = String(location.hash || '').replace(/^#/, '').trim();
@@ -366,6 +375,22 @@ function stripRoomJoinKeyFromUrl() {
   } catch {}
 }
 
+// Stage 46: a sealed note's link, gone from the address bar as soon as it is read, so that
+// neither a reload nor a look at the screen finds it there. Read from the page itself, as a
+// note may also come after the page has opened (a link followed on the same page).
+function stripNoteFromUrl() {
+  try {
+    HASH_PARAMS.delete(NOTE_KEY);
+    const url = new URL(location.href);
+    const hash = new URLSearchParams(String(url.hash || '').replace(/^#/, ''));
+    if (!hash.has(NOTE_KEY)) return;
+    hash.delete(NOTE_KEY);
+    url.hash = hash.toString() ? `#${hash.toString()}` : '';
+    history.replaceState(history.state, '', url.toString());
+  } catch {}
+}
+stripNoteFromUrl();
+
 // Stage 38: an invite link's own secret, read from the fragment only. A test page that makes
 // the room (role=create) makes its links with the one it was given; any other page checks
 // its connection with it.
@@ -532,6 +557,7 @@ const defaultDashboardView = (() => {
   if (PARAMS.get('view') === 'dashboard') return true;
   if (PARAMS.get('autojoin') === '1') return true;
   if (String(PARAMS.get('roomId') || '').trim()) return true;
+  if (PAGE_NOTE) return true;
   return PARAMS.has('e2e');
 })();
 
@@ -739,12 +765,40 @@ const screenVideoEl = document.getElementById('screen-video');
 const screenViewStateEl = document.getElementById('screen-view-state');
 const screenFullBtn = document.getElementById('screen-full');
 const screenStopWatchingBtn = document.getElementById('screen-stop-watching');
-const canShowScreen = window.isSecureContext && !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+const canShowScreen = window.isSecureContext && HAS_WEBRTC && !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
 // This device's screen while it is shown, and each connection's part in a screen: on the
 // showing side 'asked' and then 'showing', on the other 'invited' and then 'watching'.
 let screenStream = null;
 const screenLinks = new Map(); // link -> { transport, role, row, transceiver }
 let screenViewLink = null;
+// Stage 46: a live call ("Talk live" below), one at a time.
+const talkBtn = document.getElementById('talk-live');
+const callViewEl = document.getElementById('call-view');
+const callMediaEl = document.getElementById('call-media');
+const callRemoteEl = document.getElementById('call-remote');
+const callSelfEl = document.getElementById('call-self');
+const callTitleEl = document.getElementById('call-title');
+const callClockEl = document.getElementById('call-clock');
+const callStateEl = document.getElementById('call-state');
+const callAnswerBtn = document.getElementById('call-answer');
+const callDeclineBtn = document.getElementById('call-decline');
+const callMuteBtn = document.getElementById('call-mute');
+const callCameraBtn = document.getElementById('call-camera');
+const callFlipBtn = document.getElementById('call-flip');
+const callEndBtn = document.getElementById('call-end');
+const callAudioEl = document.getElementById('call-audio');
+const canTalk = window.isSecureContext && HAS_WEBRTC && captureSupported();
+// The call, while there is one: { link, transport, role, ... }, `role` going 'calling' then
+// 'live' on the device that called, 'ringing', 'answering', then 'live' on the other.
+let call = null;
+// The microphone is being asked for, to call or to answer.
+let callStarting = false;
+// While it is asked for to call a device: that device, and whether it called this one meanwhile.
+let callStartingFor = null;
+let callCrossed = false;
+// Stage 46: a sealed note opened from this page's link keeps the page off the network
+// (nearby devices) until its sheet closes.
+let noteFromLink = !!PAGE_NOTE;
 const idleWarningEl = document.getElementById('idle-warning');
 const idleWarningTextEl = document.getElementById('idle-warning-text');
 const idleKeepBtn = document.getElementById('idle-keep');
@@ -958,7 +1012,9 @@ let inboundRunGraceTimer = null;
 let inboundRunGraceOver = false;
 
 function syncTransferWakeLock() {
-  const busy = hasLiveTransfers() || links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0);
+  // Stage 46: and while a call is live.
+  const busy = hasLiveTransfers() || links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0)
+    || !!(call && call.role === 'live');
   transferWakeLock.setActive(busy);
   if (E2E_STATE) {
     E2E_STATE.wakeLockWanted = busy;
@@ -1036,6 +1092,8 @@ async function loadRuntimeConfig() {
   }
 
   renderIceState();
+  // Stage 46: whether there is a relay decides if a browser without WebRTC can connect at all.
+  renderPreflight();
   if (loaded) updateJoinLink();
 }
 
@@ -1883,6 +1941,12 @@ function renderIceState() {
     setIceState('Invalid ICE servers JSON');
     return;
   }
+  if (!HAS_WEBRTC) {
+    setIceState(relayAvailable
+      ? 'WebRTC is off in this browser: connections go through Ephera’s relay'
+      : 'WebRTC is off in this browser, and no relay is available');
+    return;
+  }
   const servers = getIceServers();
   const relay = hasTurnIceServer(servers);
   if ((iceRelayOnly || hideAddress) && !relay) {
@@ -1979,14 +2043,28 @@ function connectionIceServers() {
 }
 
 // Stage 43: a device that hides its address, or takes only relays, and has no TURN server
-// connects through Ephera's relay from the start.
+// connects through Ephera's relay from the start; so does one without WebRTC (Stage 46).
 function startsOnEpheraRelay() {
-  return relayAvailable && (iceRelayOnly || hideAddress) && !relaysOnly(getIceServers());
+  return relayAvailable && (!HAS_WEBRTC || ((iceRelayOnly || hideAddress) && !relaysOnly(getIceServers())));
+}
+
+// Why a device starts on Ephera's relay, for the activity list.
+function relayReason() {
+  if (!HAS_WEBRTC) return 'WebRTC is off in this browser';
+  return hideAddress ? 'your address is hidden' : 'relays only';
 }
 
 // A hidden address needs a relay. Without one nothing is started, rather than a direct
 // connection that would give the address away.
 function hidingNeedsRelay() {
+  if (!HAS_WEBRTC && !relayAvailable) {
+    showNotice({
+      tone: 'warn',
+      title: 'No relay to connect through',
+      text: 'This browser has WebRTC turned off, so Ephera connects it through its relay, and none is available right now. Try again later, or use a browser with WebRTC on.',
+    });
+    return true;
+  }
   if (!hideAddress || relayAvailable || connectionIceServers()) return false;
   showNotice({
     tone: 'warn',
@@ -3086,16 +3164,20 @@ function getPreflightState() {
   const secureContext = !!window.isSecureContext;
   const hasDirectoryPicker = typeof window.showDirectoryPicker === 'function';
   const senderFolderUploadCapable = detectSenderFolderUploadCapable();
-  const hasWebRTC = typeof RTCPeerConnection === 'function';
+  const hasWebRTC = HAS_WEBRTC;
   const hasClipboard = !!(navigator.clipboard && typeof navigator.clipboard.writeText === 'function');
   const folderSaveCapable = secureContext && hasDirectoryPicker;
 
   let summary = '';
   let fix = '';
 
-  if (!hasWebRTC) {
+  if (!hasWebRTC && relayAvailable) {
+    // Stage 46: Tor Browser, and any browser with WebRTC turned off.
+    summary = 'Ready through Ephera’s relay (WebRTC is off here)';
+    fix = 'This browser has WebRTC turned off, as Tor Browser does: every connection goes through Ephera’s relay, sealed end to end, and your address is never sent to the other device.';
+  } else if (!hasWebRTC) {
     summary = 'Blocked: WebRTC unavailable';
-    fix = 'WebRTC is required. Use a modern browser with WebRTC enabled.';
+    fix = 'This browser has WebRTC turned off, and no relay is available to connect through. Try again later, or use a browser with WebRTC on.';
   } else if (!folderSaveCapable) {
     summary = 'Ready (files arrive as downloads)';
     if (!secureContext) {
@@ -3120,7 +3202,7 @@ function getPreflightState() {
     hasClipboard,
     summary,
     fix,
-    overallOk: hasWebRTC,
+    overallOk: hasWebRTC || relayAvailable,
     folderSaveHint: folderSaveCapable
       ? ''
       : (!secureContext
@@ -3948,7 +4030,7 @@ function renderExperience(gate) {
     pillState = security.key === 'verified' ? 'secure' : 'open';
     // Said only when it is known: a relayed session is not a direct one.
     pillLabel = link.connectionRoute === 'relay'
-      ? (hideAddress ? 'Connected, your address hidden' : 'Connected through a relay')
+      ? (hideAddress || !HAS_WEBRTC ? 'Connected, your address hidden' : 'Connected through a relay')
       : (link.connectionRoute === 'direct' ? 'Connected directly' : 'Connected');
     pillMeta = security.key === 'verified'
       ? 'Encrypted with your passphrase'
@@ -4194,6 +4276,7 @@ function updateSendButton() {
   }
   renderSeenOnceChoice();
   renderScreenButton();
+  renderTalkButton();
   const gate = seenOnceWanted() ? getPageSendGate(seenOnceGateOptions()) : getPageSendGate();
   sendFileBtn.disabled = !gate.enabled;
   setSendGateReason(gate);
@@ -5375,6 +5458,46 @@ for (const [id, mode] of [['seal-start', 'seal'], ['seal-open-start', 'open']]) 
   if (btn && sealSheet) btn.onclick = () => sealSheet.show(btn, mode);
 }
 
+// Stage 46: sealed notes, from the same card (client/note-sheet.js). A note that comes in the
+// page's own link opens at once and asks for its words; nearby devices wait until it closes.
+const noteViewEl = document.getElementById('note-view');
+const noteSheet = noteViewEl
+  ? new NoteSheet(noteViewEl, {
+    copyText,
+    origin: location.origin,
+    onState: (state) => {
+      if (state === 'closed' && noteFromLink) {
+        noteFromLink = false;
+        syncNearby();
+      }
+      if (E2E_STATE) E2E_STATE.note = state;
+    },
+  })
+  : null;
+const noteStartBtn = document.getElementById('note-start');
+if (noteStartBtn && noteSheet) noteStartBtn.onclick = () => noteSheet.show(noteStartBtn, 'seal');
+
+function openNoteFromLink(token) {
+  if (!noteSheet || !token) return;
+  if (sealSheet) sealSheet.close();
+  noteFromLink = true;
+  syncNearby();
+  requestDashboardView();
+  noteSheet.show(null, 'open', token);
+}
+// A note link followed on a page that is already open changes only the fragment.
+window.addEventListener('hashchange', () => {
+  const token = readNoteLink(location.hash);
+  if (!token) return;
+  stripNoteFromUrl();
+  openNoteFromLink(token);
+});
+
+// Stage 46: connecting without internet swaps WebRTC descriptions by QR code: a browser
+// without WebRTC is not offered it.
+const offlineCardEl = document.getElementById('offline-card');
+if (offlineCardEl && !HAS_WEBRTC) offlineCardEl.hidden = true;
+
 const photoEditor = editorViewEl
   ? new PhotoEditor(editorViewEl, {
     onState: (state) => {
@@ -5388,6 +5511,16 @@ if (editPhotosBtn && photoEditor) {
   editPhotosBtn.onclick = async () => {
     const photos = pendingOutboundEntries.filter((entry) => editable(entry.file)).map((entry) => entry.file);
     if (!photos.length) return;
+    // Stage 46: Tor Browser gives the page a blank picture for what it draws. An edited photo
+    // made from one would go out blank, so the photos stay as they are.
+    if (!canvasReadsBack()) {
+      showNotice({
+        tone: 'warn',
+        title: 'Photos cannot be edited in this browser',
+        text: 'This browser gives web pages a blank picture for what they draw, as Tor Browser does against tracking, so photos cannot be blacked out, cropped or made smaller here. They go as they are.',
+      });
+      return;
+    }
     const changed = await photoEditor.edit(photos, editPhotosBtn);
     if (!changed.size) return;
     setPendingOutboundEntries(pendingOutboundEntries.map((entry) => {
@@ -5778,10 +5911,11 @@ const META_FLAG_APP = 0x08;
 // file, each in a reserved-domain META frame of its own.
 const META_FLAG_PQ = 0x10;
 const META_FLAG_FINGERPRINT = 0x20;
-// Stage 45: what two devices say to each other about a screen, as JSON ("Show my screen").
-// A description of the connection does not fit the 4 KiB of the other frames.
-const META_FLAG_SCREEN = 0x40;
-const SCREEN_FRAME_MAX_BYTES = 16 * 1024;
+// Stage 45: what two devices say to each other about a screen, as JSON ("Show my screen"),
+// and since Stage 46 about a call ("Talk live"). A description of the connection does not fit
+// the 4 KiB of the other frames.
+const META_FLAG_LIVE = 0x40;
+const LIVE_FRAME_MAX_BYTES = 16 * 1024;
 // A file's id in a fingerprint: the 32 hex characters of client/resume.js, as bytes.
 const FILE_ID_BYTES = 16;
 const MAX_RECEIPT_PLAINTEXT_BYTES = 1024;
@@ -5809,6 +5943,8 @@ function createPeerLink() {
   let peerMeaning = null;
   let restartInFlight = false;
   let restartTimer = null;
+  // A restart that waits for a description under way to be answered (Stage 46).
+  let restartWaiting = null;
   let pendingIce = [];
 
   // The peer proved (by sending a handshake frame) that it uses a passphrase,
@@ -6808,11 +6944,11 @@ function createPeerLink() {
 
     const flags = frame[9] & 0xff;
     const metaLen = ((frame[10] << 8) | frame[11]) >>> 0;
-    if (metaLen > (flags === META_FLAG_SCREEN ? SCREEN_FRAME_MAX_BYTES : 4096)) return;
+    if (metaLen > (flags === META_FLAG_LIVE ? LIVE_FRAME_MAX_BYTES : 4096)) return;
     if (12 + metaLen !== frame.byteLength) return;
 
-    if (flags === META_FLAG_SCREEN) {
-      await handleScreenFrame(api, frame.subarray(12, 12 + metaLen));
+    if (flags === META_FLAG_LIVE) {
+      await handleLiveFrame(api, frame.subarray(12, 12 + metaLen));
       return;
     }
 
@@ -7220,6 +7356,18 @@ function createPeerLink() {
           if (!E2E_NO_DIRECT) sendSignal({ candidate }, peerId);
         },
       }, connectionIceServers() || undefined, getRtcConfig() || undefined);
+    // Stage 46: once nothing is waiting for an answer, a restart that waited goes, or else a
+    // screen's or a call's request that waited for its turn. After the event, so that the
+    // answer that made the connection stable is sent first.
+    transport.onSignalingStable = () => setTimeout(() => {
+      if (restartWaiting) {
+        const reason = restartWaiting;
+        restartWaiting = null;
+        triggerIceRestart(reason).catch(() => {});
+        return;
+      }
+      sendWaitingOffer(api);
+    }, 0);
     transport.onOpen = () => {
       transportOpen = true;
       if (transport.relay) relayLimitReached = false;
@@ -7543,6 +7691,7 @@ function createPeerLink() {
    */
   function handleTransportEnded() {
     screenLinkGone(api);
+    callLinkGone(api);
     if (transport && transport.wentSilent) {
       addActivity('conn', `Nothing heard from the other device for ${transport.quietMs / 1000} seconds`);
       if (E2E_STATE) E2E_STATE.silentDrops = (E2E_STATE.silentDrops || 0) + 1;
@@ -7751,7 +7900,7 @@ function createPeerLink() {
   async function startConnection() {
     createTransport();
     if (startsOnEpheraRelay()) {
-      requestRelay(hideAddress ? 'your address is hidden' : 'relays only');
+      requestRelay(relayReason());
       return;
     }
     const offer = await transport.createOffer();
@@ -7790,9 +7939,12 @@ function createPeerLink() {
         }
         if (!transport) createTransport();
         if (startsOnEpheraRelay()) {
-          askForRelay(hideAddress ? 'your address is hidden' : 'relays only');
+          askForRelay(relayReason());
           return;
         }
+        // Stage 46: a restart from the device that made the room, while this one waited for an
+        // answer to a request of its own: the request is taken back and made again after.
+        if (transport.pc && transport.pc.signalingState === 'have-local-offer') liveOfferTakenBack(api);
         const answer = await transport.handleOffer(payload.sdp);
         noteDescriptionRetry();
         sendSignal({ sdp: answer }, peerId);
@@ -7975,6 +8127,13 @@ function createPeerLink() {
       return;
     }
     if (!transport || transport.destroyed) return;
+    // A screen or a call asked for a description over the connection, and it is not answered
+    // yet: the restart waits until it is (transport.onSignalingStable), as two cannot be under
+    // way at once.
+    if (transport.pc && transport.pc.signalingState !== 'stable') {
+      restartWaiting = reason;
+      return;
+    }
 
     restartInFlight = true;
     if (E2E_STATE) {
@@ -10316,6 +10475,7 @@ function createPeerLink() {
   // it holds.
   function destroy() {
     screenLinkGone(api);
+    callLinkGone(api);
     linkEpoch += 1;
     resetLinkBinding();
     resetOutboundQueue();
@@ -12045,9 +12205,20 @@ function screenWhyNot() {
   return 'Once the two devices are connected and checked';
 }
 
-function sendScreenMessage(l, message) {
+function sendLiveMessage(l, message) {
+  // While this device answers a request of that device's, what else it says goes after the
+  // answer (holdLiveMessages).
+  const held = liveHeld.get(l);
+  if (held) {
+    held.push(message);
+    return true;
+  }
+  return sendLiveFrame(l, message);
+}
+
+function sendLiveFrame(l, message) {
   if (!l.transport || !l.transportOpen) return false;
-  const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_SCREEN, _enc.encode(JSON.stringify(message)));
+  const frame = encodeMetaFrame(makeHandshakeTransferId(), META_FLAG_LIVE, _enc.encode(JSON.stringify(message)));
   if (!frame) return false;
   // Small and urgent: ahead of any file waiting to go.
   if (l.transport.sendAtOnce(frame)) return true;
@@ -12055,9 +12226,10 @@ function sendScreenMessage(l, message) {
   return true;
 }
 
-// The one video transceiver a connection uses for a screen, whichever way it goes.
+// The one video transceiver a connection uses for a screen, whichever way it goes: never one
+// that carries a call (Stage 46).
 function screenTransceiver(pc) {
-  return pc.getTransceivers().find((t) => !t.stopped && t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || null;
+  return pc.getTransceivers().find((t) => !t.stopped && !callTransceivers.has(t) && t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || null;
 }
 
 function screenRow(l, direction, title) {
@@ -12112,7 +12284,7 @@ async function startScreen() {
     row.setStatus('Asked to watch');
     row.setOutcome('Nothing is sent until they press Watch.');
     screenLinks.set(l, { transport: l.transport, role: 'asked', row, transceiver: null });
-    sendScreenMessage(l, { t: 'ask' });
+    sendLiveMessage(l, { t: 'ask' });
   }
   addActivity('transfer', 'Showing this screen');
   if (E2E_STATE) E2E_STATE.screenShowing = true;
@@ -12125,7 +12297,7 @@ function stopScreen() {
   screenStream = null;
   for (const [l, st] of screenLinks) {
     if (st.role !== 'asked' && st.role !== 'showing') continue;
-    sendScreenMessage(l, { t: 'end' });
+    sendLiveMessage(l, { t: 'end' });
     endShowing(l, st, 'Stopped. Nothing of it was kept.');
   }
   if (stream) {
@@ -12152,12 +12324,144 @@ function withoutAddresses(sdp) {
   return sdp.replace(/^a=(?:candidate|end-of-candidates)\b.*\r?\n/gm, '');
 }
 
-// A request for the picture that will not be answered is taken back, so the connection can
-// be described again (an ICE restart, a later Watch).
+/* Stage 46: a screen and a call share the connection, and each asks for a new description of
+ * it over the connection itself: 'watch' for a screen, 'pickup' for a call.
+ *
+ * Each request is answered once: with a description ('answer', 'connect'), or with a word that
+ * it was not taken ('end', 'hangup'). The device that asked takes its request back only on
+ * that word, and never on its own when it stops the screen or the call meanwhile: the other
+ * device may be answering it at that very moment, and the two would then describe the
+ * connection differently, which a later restart of the connection would trip over. While a
+ * device answers, whatever else it says to that device waits for the answer to go first, so
+ * that the order alone says whether the request was taken. A request left unanswered for long
+ * is taken back all the same.
+ *
+ * Two requests can cross. The device that made the room (without a server, the one that showed
+ * its code first) keeps its own and leaves the other's unanswered; the other device takes its
+ * own back, answers, and asks again once the connection is stable. A restart of the connection
+ * waits for a request under way (triggerIceRestart), and one that arrives through the rooms is
+ * treated as the other device's. */
+const LIVE_ASK_MS = 15 * 1000;
+// Per connection: this device's request not yet answered ({ transport, kind, timer }), and the
+// messages held back while this device answers one of the other's.
+const liveAsks = new Map();
+const liveHeld = new Map();
+
+function givesWay() {
+  return offline ? !offline.first : !isInitiator;
+}
+
+// A request was just made: it waits for its answer (askSettled).
+function askSent(l, kind) {
+  forgetAsk(l);
+  const ask = { transport: l.transport, kind, timer: null };
+  ask.timer = setTimeout(() => {
+    if (liveAsks.get(l) !== ask) return;
+    liveAsks.delete(l);
+    takeBackOffer(ask.transport);
+    const st = screenLinks.get(l);
+    if (kind === 'watch' && st && st.transport === ask.transport && st.role === 'watching' && !st.answered) {
+      stopWatching(l, 'The screen could not be shown here.');
+    }
+  }, LIVE_ASK_MS);
+  liveAsks.set(l, ask);
+}
+
+// The other device answered this device's request of this kind, or said it was not taken:
+// true when such a request was waiting for it on this connection.
+function askSettled(l, kind) {
+  const ask = liveAsks.get(l);
+  if (!ask) return false;
+  forgetAsk(l);
+  return ask.kind === kind && ask.transport === l.transport && !!l.transport.pc
+    && l.transport.pc.signalingState === 'have-local-offer';
+}
+
+function forgetAsk(l) {
+  const ask = liveAsks.get(l);
+  if (!ask) return;
+  clearTimeout(ask.timer);
+  liveAsks.delete(l);
+}
+
+// This device answers a request of the other's: until releaseLiveMessages, whatever else it
+// says to that device is held back.
+function holdLiveMessages(l) {
+  liveHeld.set(l, []);
+}
+
+function releaseLiveMessages(l) {
+  const held = liveHeld.get(l) || [];
+  liveHeld.delete(l);
+  for (const message of held) sendLiveFrame(l, message);
+}
+
+// An offer from the other device: true when it can be answered now. With one of this device's
+// own under way, the device that gives way takes its own back first; the other keeps its own,
+// and the other device's offer goes unanswered, to be taken back when it sees this one's.
+async function makeRoomForOffer(l, pc) {
+  if (pc.signalingState === 'have-local-offer' && givesWay()) {
+    await pc.setLocalDescription({ type: 'rollback' });
+    liveOfferTakenBack(l);
+  }
+  return pc.signalingState === 'stable';
+}
+
+// This device's own request was taken back for the other device's: whatever made it asks again
+// once the connection is stable (sendWaitingOffer).
+function liveOfferTakenBack(l) {
+  const ask = liveAsks.get(l);
+  forgetAsk(l);
+  if (!ask) return;
+  const st = screenLinks.get(l);
+  if (ask.kind === 'watch' && st && st.role === 'watching' && !st.answered) st.needsOffer = true;
+  if (ask.kind === 'pickup' && call && call.link === l && call.role === 'answering') call.offered = false;
+}
+
+// The connection is stable again: a request that waited for that goes now, one at a time.
+async function sendWaitingOffer(l) {
+  const pc = l.transport && l.transport.pc;
+  if (!pc || pc.signalingState !== 'stable') return;
+  const st = screenLinks.get(l);
+  if (st && st.role === 'watching' && st.needsOffer && st.transport === l.transport) {
+    st.needsOffer = false;
+    try {
+      dropUnagreed(pc);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (screenLinks.get(l) !== st) {
+        takeBackOffer(st.transport);
+        return;
+      }
+      askSent(l, 'watch');
+      sendLiveMessage(l, { t: 'watch', sdp: withoutAddresses(offer.sdp) });
+    } catch {
+      takeBackOffer(st.transport);
+      stopWatching(l, 'The screen could not be shown here.');
+    }
+    return;
+  }
+  if (call && call.link === l && call.role === 'answering' && !call.offered) await sendPickup(call);
+}
+
+// This device's own request that will not be answered is taken back, so the connection can
+// be described again (a restart, a later Watch or call).
 // `transport`: the connection the request was made on, which may since have been replaced.
-function takeBackScreenOffer(transport) {
+function takeBackOffer(transport) {
   const pc = transport && transport.pc;
   if (pc && pc.signalingState === 'have-local-offer') pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+}
+
+// Before this device asks for a description: what earlier requests of its own added and the
+// two devices never agreed on, and no screen or call under way still wants, goes, so that it
+// is not offered again for nothing.
+function dropUnagreed(pc) {
+  for (const t of pc.getTransceivers()) {
+    if (t.stopped || t.mid !== null) continue;
+    if (call && (t === call.audio || t === call.video)) continue;
+    if ([...screenLinks.values()].some((st) => st.transceiver === t)) continue;
+    try { t.stop(); } catch {}
+  }
 }
 
 // The other device pressed Watch: its description asks for the picture.
@@ -12165,28 +12469,48 @@ async function answerWatch(l, st, sdp) {
   const pc = l.transport && l.transport.pc;
   const track = screenStream && screenStream.getVideoTracks()[0];
   if (!pc || !track) {
-    sendScreenMessage(l, { t: 'end' });
+    sendLiveMessage(l, { t: 'end' });
     endShowing(l, st, 'Your screen could not be shown to this device.');
     return;
   }
+  holdLiveMessages(l);
+  let applied = false;
+  let answered = false;
   try {
+    // Both devices asked for a description at once: this one may have to wait for it.
+    if (!(await makeRoomForOffer(l, pc))) {
+      if (pc.signalingState !== 'have-local-offer') throw new Error('Not now');
+      return;
+    }
     await pc.setRemoteDescription({ type: 'offer', sdp: withoutAddresses(sdp) });
+    applied = true;
     const transceiver = screenTransceiver(pc);
     if (!transceiver) throw new Error('No picture was asked for');
     transceiver.direction = 'sendonly';
-    await transceiver.sender.replaceTrack(track);
+    const showing = screenLinks.get(l) === st;
+    await transceiver.sender.replaceTrack(showing ? track : null);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    if (screenLinks.get(l) !== st) return;
+    // Answered even when the screen stopped meanwhile: the other device's request is settled.
+    answered = true;
+    sendLiveFrame(l, { t: 'answer', sdp: withoutAddresses(answer.sdp) });
+    if (screenLinks.get(l) !== st) {
+      transceiver.sender.replaceTrack(null).catch(() => {});
+      return;
+    }
     st.transceiver = transceiver;
     st.role = 'showing';
-    sendScreenMessage(l, { t: 'answer', sdp: withoutAddresses(answer.sdp) });
     st.row.setStatus('Watching');
     st.row.setOutcome('They see your screen now, live. Nothing of it is recorded.', { ok: true });
     addActivity('transfer', 'The other device is watching this screen');
   } catch {
-    sendScreenMessage(l, { t: 'end' });
-    endShowing(l, st, 'Your screen could not be shown to this device.');
+    if (!answered) {
+      if (applied && pc.signalingState === 'have-remote-offer') await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+      sendLiveMessage(l, { t: 'end' });
+    }
+    if (screenLinks.get(l) === st) endShowing(l, st, 'Your screen could not be shown to this device.');
+  } finally {
+    releaseLiveMessages(l);
   }
 }
 
@@ -12218,21 +12542,27 @@ async function watchScreen(l) {
   for (const [other, o] of screenLinks) if (other !== l && o.role === 'watching') stopWatching(other);
   st.row.setActions([]);
   try {
+    dropUnagreed(pc);
     let transceiver = screenTransceiver(pc);
     if (transceiver) transceiver.direction = 'recvonly';
     else transceiver = pc.addTransceiver('video', { direction: 'recvonly' });
+    st.transceiver = transceiver;
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    if (screenLinks.get(l) !== st) return;
-    st.transceiver = transceiver;
+    if (screenLinks.get(l) !== st) {
+      takeBackOffer(st.transport);
+      return;
+    }
     st.role = 'watching';
-    sendScreenMessage(l, { t: 'watch', sdp: withoutAddresses(offer.sdp) });
+    st.answered = false;
+    askSent(l, 'watch');
+    sendLiveMessage(l, { t: 'watch', sdp: withoutAddresses(offer.sdp) });
     openScreenView(l, transceiver.receiver.track);
     st.row.setStatus('Watching');
     st.row.setOutcome('Live, and never recorded.', { ok: true });
   } catch {
-    takeBackScreenOffer(st.transport);
-    sendScreenMessage(l, { t: 'no' });
+    takeBackOffer(st.transport);
+    sendLiveMessage(l, { t: 'no' });
     st.row.setStatus('Ended');
     st.row.setOutcome('The screen could not be shown here.', { warn: true });
     screenLinks.delete(l);
@@ -12243,7 +12573,7 @@ async function watchScreen(l) {
 function declineScreen(l) {
   const st = screenLinks.get(l);
   if (!st || st.role !== 'invited') return;
-  sendScreenMessage(l, { t: 'no' });
+  sendLiveMessage(l, { t: 'no' });
   st.row.setActions([]);
   st.row.setStatus('Declined');
   st.row.setOutcome('Not watched. Nothing was sent.');
@@ -12254,8 +12584,8 @@ function declineScreen(l) {
 function stopWatching(l, outcome = 'You stopped watching. Nothing of it was kept.') {
   const st = screenLinks.get(l);
   if (!st) return;
-  if (st.role === 'watching' || st.role === 'invited') sendScreenMessage(l, { t: 'no' });
-  takeBackScreenOffer(st.transport);
+  if (st.role === 'watching' || st.role === 'invited') sendLiveMessage(l, { t: 'no' });
+  // A request still unanswered waits for its answer (askSettled).
   closeScreenView(l);
   st.row.setActions([]);
   st.row.setStatus('Ended');
@@ -12287,38 +12617,47 @@ function closeScreenView(l) {
 }
 
 // A screen frame from the other device. Only over a connection that is checked, as files are.
-async function handleScreenFrame(l, payload) {
+async function handleLiveFrame(l, payload) {
   let message = null;
   try { message = JSON.parse(_dec.decode(payload)); } catch {}
-  if (!message || !SCREEN_MESSAGES.has(message.t)) return;
-  if (message.sdp !== undefined && (typeof message.sdp !== 'string' || !message.sdp.startsWith('v=0') || message.sdp.length > SCREEN_FRAME_MAX_BYTES)) return;
+  if (!message || !(SCREEN_MESSAGES.has(message.t) || CALL_MESSAGES.has(message.t))) return;
+  if (message.sdp !== undefined && (typeof message.sdp !== 'string' || !message.sdp.startsWith('v=0') || message.sdp.length > LIVE_FRAME_MAX_BYTES)) return;
   if (!l.transport || !l.transport.pc || l.transport.relay || !l.getSendGateState({ ignoreFiles: true }).enabled) return;
+  if (CALL_MESSAGES.has(message.t)) {
+    await handleCallMessage(l, message);
+    return;
+  }
   const st = screenLinks.get(l);
   // What belonged to a connection that has since been replaced is gone with it.
   if (st && st.transport !== l.transport) screenLinkGone(l);
   const now = screenLinks.get(l);
 
   if (message.t === 'ask') {
-    if (now && (now.role === 'asked' || now.role === 'showing')) sendScreenMessage(l, { t: 'busy' });
+    if (now && (now.role === 'asked' || now.role === 'showing')) sendLiveMessage(l, { t: 'busy' });
     else if (!now) inviteToWatch(l);
   } else if (message.t === 'watch') {
-    if (!now) sendScreenMessage(l, { t: 'end' });
-    else if (now.role === 'asked' && message.sdp) await answerWatch(l, now, message.sdp);
+    // Every request is answered: here, by a word that it was not taken.
+    if (now && now.role === 'asked' && message.sdp) await answerWatch(l, now, message.sdp);
+    else sendLiveMessage(l, { t: 'end' });
   } else if (message.t === 'answer') {
-    const pc = l.transport.pc;
-    if (!now || now.role !== 'watching' || !message.sdp || pc.signalingState !== 'have-local-offer') return;
+    // Applied even when this device stopped watching meanwhile, so both describe the
+    // connection alike.
+    if (!message.sdp || !askSettled(l, 'watch')) return;
     try {
-      await pc.setRemoteDescription({ type: 'answer', sdp: withoutAddresses(message.sdp) });
+      await l.transport.pc.setRemoteDescription({ type: 'answer', sdp: withoutAddresses(message.sdp) });
+      if (screenLinks.get(l) === now && now && now.role === 'watching') now.answered = true;
     } catch {
-      stopWatching(l, 'The screen could not be shown here.');
+      takeBackOffer(l.transport);
+      if (screenLinks.get(l) === now && now) stopWatching(l, 'The screen could not be shown here.');
     }
   } else if (message.t === 'no') {
     if (now && (now.role === 'asked' || now.role === 'showing')) {
       endShowing(l, now, now.role === 'showing' ? 'They stopped watching.' : 'They chose not to watch. Nothing was sent.');
     }
   } else if (message.t === 'end') {
+    // A request of this device's that was waiting was not taken.
+    if (askSettled(l, 'watch')) takeBackOffer(l.transport);
     if (now && (now.role === 'invited' || now.role === 'watching')) {
-      takeBackScreenOffer(now.transport);
       closeScreenView(l);
       now.row.setActions([]);
       now.row.setStatus('Ended');
@@ -12339,7 +12678,8 @@ function screenLinkGone(l) {
     endShowing(l, st, 'The connection to this device ended.');
     return;
   }
-  takeBackScreenOffer(st.transport);
+  if (liveAsks.has(l) && liveAsks.get(l).transport === st.transport) forgetAsk(l);
+  takeBackOffer(st.transport);
   closeScreenView(l);
   st.row.setActions([]);
   st.row.setStatus('Ended');
@@ -12382,6 +12722,680 @@ document.addEventListener('keydown', (event) => {
   event.preventDefault();
   stopWatching(screenViewLink);
 });
+
+/* ---------- Talk live (Stage 46) ----------
+ *
+ * A call between this device and one it is connected to: voice, and each person's camera
+ * once they turn it on. The other device is asked first, and nothing is sent until it
+ * presses Answer: it then asks for the call with a description of its own, over the
+ * connection itself, as Watch does for a screen, and this device answers with its
+ * microphone. No server takes part. The sound and the pictures go in the connection whose
+ * certificates the security code is worked out from, encrypted by it end to end, and nothing
+ * is recorded anywhere. Ephera's relay carries data only, so a connection through it is not
+ * offered a call. One call at a time; a screen can be shown during one.
+ *
+ * Each connection keeps one sound and one picture transceiver for calls, made by the device
+ * that answers the first call on it and used again for every later one. A camera turned on
+ * or off, or switched, changes what one of them sends; the connection is not described again.
+ */
+const CALL_MESSAGES = new Set(['ring', 'pickup', 'connect', 'decline', 'engaged', 'hangup', 'mic', 'cam']);
+const CALL_RING_MS = 45 * 1000;
+// The device called gives up a little later than the one calling, which says when it does.
+const CALL_RING_GRACE_MS = 5 * 1000;
+const CALL_CONNECT_MS = 15 * 1000;
+const CALL_MID_RE = /^[\x21-\x7e]{1,64}$/;
+// The transceivers that carry calls, on every connection: never a screen's.
+const callTransceivers = new WeakSet();
+
+// The devices this one can call now: one ticked, connected, checked and not on the relay.
+function callTargets() {
+  return sendTargets().filter((l) => l.transport && l.transport.pc && !l.transport.relay
+    && peerSupportsFeature(l.peerCapabilities, FEATURE_CALL)
+    && l.getSendGateState({ ignoreFiles: true }).enabled);
+}
+
+function renderTalkButton() {
+  if (!talkBtn) return;
+  talkBtn.hidden = !canTalk || !links.some((l) => l.transportOpen);
+  if (call) {
+    talkBtn.textContent = 'Hang up';
+    talkBtn.disabled = false;
+    talkBtn.title = '';
+    return;
+  }
+  talkBtn.textContent = 'Talk live';
+  const targets = callTargets();
+  const ready = targets.length === 1 && !callStarting;
+  talkBtn.disabled = !ready;
+  talkBtn.title = ready ? 'Talk with the other device, live: nothing is sent until they answer' : talkWhyNot(targets);
+}
+
+function talkWhyNot(targets) {
+  if (targets.length > 1) return 'Tick one device to talk live with';
+  const open = sendTargets().filter((l) => l.transportOpen);
+  if (open.length && open.every((l) => l.transport && l.transport.relay)) return 'Not through Ephera’s relay: it carries files and messages only';
+  if (open.length && open.every((l) => !peerSupportsFeature(l.peerCapabilities, FEATURE_CALL))) return 'The other device runs an older Ephera: reload it there to talk live';
+  return 'Once the two devices are connected and checked';
+}
+
+function stopTracks(stream) {
+  for (const track of stream ? stream.getTracks() : []) track.stop();
+}
+
+// Asked for at once, while the press still counts as the person's own.
+function getMicrophone() {
+  if (IS_E2E && typeof window.__e2eMic === 'function') return window.__e2eMic();
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    video: false,
+  });
+}
+
+function getCamera(facing) {
+  if (IS_E2E && typeof window.__e2eCamera === 'function') return window.__e2eCamera(facing);
+  return navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+  });
+}
+
+// "4:07", or "1:02:09" past an hour.
+function callClock(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = String(total % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+
+function newCall(l, role) {
+  const row = addTransferRow({ direction: role === 'calling' ? 'out' : 'in', title: 'Live call', device: l, ours: true });
+  row.setProgress(-1);
+  return {
+    link: l,
+    transport: l.transport,
+    role,
+    row,
+    mic: null,
+    camera: null,
+    facing: 'user',
+    cameras: 0,
+    cameraBusy: false,
+    muted: false,
+    peerMuted: false,
+    peerCamera: false,
+    offered: false,
+    startedAt: 0,
+    timer: null,
+    clock: null,
+    audio: null,
+    video: null,
+  };
+}
+
+function armCallTimer(c, ms, onTimeout) {
+  clearTimeout(c.timer);
+  c.timer = setTimeout(() => { if (call === c) onTimeout(); }, ms);
+}
+
+// How long a call rings before the device that called gives up; tests ring for less.
+function callRingMs() {
+  const t = IS_E2E ? window.__e2eRingMs : null;
+  return Number.isFinite(t) && t > 0 ? t : CALL_RING_MS;
+}
+
+async function startCall() {
+  if (call) {
+    hangUp();
+    return;
+  }
+  const targets = callTargets();
+  if (callStarting || targets.length !== 1) return;
+  const target = targets[0];
+  callStarting = true;
+  callStartingFor = target;
+  callCrossed = false;
+  renderTalkButton();
+  let mic = null;
+  try {
+    mic = await getMicrophone();
+  } catch {
+    setStatus('The microphone was not allowed, so no call was made');
+  } finally {
+    callStarting = false;
+  }
+  const crossed = callCrossed && callStartingFor === target;
+  callStartingFor = null;
+  callCrossed = false;
+  const now = callTargets();
+  if (!mic || !mic.getAudioTracks()[0] || call || now.length !== 1 || now[0] !== target) {
+    stopTracks(mic);
+    renderTalkButton();
+    // The other device's call, held while this one asked for the microphone, rings now.
+    if (crossed && !call && target.transportOpen) ringIn(target);
+    return;
+  }
+  const c = newCall(target, 'calling');
+  c.mic = mic;
+  call = c;
+  c.row.setStatus('Ringing');
+  c.row.setOutcome('Nothing is sent until they answer.');
+  sendLiveMessage(c.link, { t: 'ring' });
+  armCallTimer(c, callRingMs(), () => {
+    sendLiveMessage(c.link, { t: 'hangup', why: 'unanswered' });
+    endCall('No answer. Nothing was sent.');
+  });
+  addActivity('transfer', 'Calling the other device');
+  if (E2E_STATE) E2E_STATE.call = c.role;
+  renderCall();
+  // Both pressed Talk live at once, and the other device's call came while this one asked for
+  // the microphone: one call is made of the two, as in handleCallMessage.
+  if (crossed && givesWay()) {
+    answering(c);
+    await sendPickup(c);
+  }
+}
+
+function ringIn(l) {
+  // A call from the very device this one is about to call: taken up once the microphone is
+  // there (startCall).
+  if (callStarting && !call && callStartingFor === l) {
+    callCrossed = true;
+    return;
+  }
+  if (call || callStarting) {
+    sendLiveMessage(l, { t: 'engaged' });
+    return;
+  }
+  // A browser with no microphone for the page, such as some apps' own: the caller is told.
+  if (!canTalk) {
+    sendLiveMessage(l, { t: 'decline', why: 'unable' });
+    const row = addTransferRow({ direction: 'in', title: 'Live call', device: l, ours: true });
+    row.setStatus('Not possible here');
+    row.setOutcome('The other device wanted to talk live, which this browser cannot do. Nothing was sent.');
+    return;
+  }
+  const c = newCall(l, 'ringing');
+  call = c;
+  c.row.setStatus('Waiting for you');
+  c.row.setOutcome('The other device wants to talk live. Nothing is sent until you answer, and nothing of it is kept.');
+  armCallTimer(c, callRingMs() + CALL_RING_GRACE_MS, () => {
+    sendLiveMessage(c.link, { t: 'hangup' });
+    endCall('Missed. Nothing was sent.');
+  });
+  tellArrival('call');
+  if (E2E_STATE) {
+    E2E_STATE.call = c.role;
+    E2E_STATE.callsRung = (E2E_STATE.callsRung || 0) + 1;
+  }
+  renderCall();
+}
+
+async function answerCall() {
+  const c = call;
+  if (!c || c.role !== 'ringing' || callStarting) return;
+  callStarting = true;
+  renderCall();
+  let mic = null;
+  try {
+    mic = await getMicrophone();
+  } catch {} finally {
+    callStarting = false;
+  }
+  if (call !== c || c.role !== 'ringing') {
+    stopTracks(mic);
+    return;
+  }
+  if (!mic || !mic.getAudioTracks()[0]) {
+    stopTracks(mic);
+    sendLiveMessage(c.link, { t: 'hangup' });
+    endCall('The microphone was not allowed, so the call could not start.');
+    return;
+  }
+  c.mic = mic;
+  answering(c);
+  await sendPickup(c);
+}
+
+// The device that answers asks for the call; it waits for the connection's answer.
+function answering(c) {
+  c.role = 'answering';
+  c.offered = false;
+  armCallTimer(c, CALL_CONNECT_MS, () => {
+    sendLiveMessage(c.link, { t: 'hangup' });
+    endCall('The call could not be connected.');
+  });
+  if (E2E_STATE) E2E_STATE.call = c.role;
+  renderCall();
+}
+
+// The two transceivers this connection keeps for calls: those of an earlier call on it, or
+// new ones.
+function callPair(pc, c) {
+  const kept = pc.getTransceivers().filter((t) => !t.stopped && callTransceivers.has(t));
+  const audio = (c.audio && !c.audio.stopped && c.audio) || kept.find((t) => t.receiver.track.kind === 'audio');
+  const video = (c.video && !c.video.stopped && c.video) || kept.find((t) => t.receiver.track.kind === 'video');
+  return [
+    audio || pc.addTransceiver('audio', { direction: 'sendrecv' }),
+    video || pc.addTransceiver('video', { direction: 'sendrecv' }),
+  ];
+}
+
+async function sendPickup(c) {
+  const l = c.link;
+  const pc = l.transport && l.transport.pc;
+  if (call !== c || c.role !== 'answering' || c.offered) return;
+  if (!pc || l.transport !== c.transport) {
+    endCall('The connection to this device ended.');
+    return;
+  }
+  // Another description is under way: this one goes once it is answered (sendWaitingOffer).
+  if (pc.signalingState !== 'stable') return;
+  try {
+    dropUnagreed(pc);
+    const [audio, video] = callPair(pc, c);
+    callTransceivers.add(audio);
+    callTransceivers.add(video);
+    c.audio = audio;
+    c.video = video;
+    audio.direction = 'sendrecv';
+    video.direction = 'sendrecv';
+    await audio.sender.replaceTrack(c.mic.getAudioTracks()[0]);
+    await video.sender.replaceTrack(c.camera);
+    c.offered = true;
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    // Ended before the request went: nobody else has seen it.
+    if (call !== c || c.role !== 'answering') {
+      takeBackOffer(c.transport);
+      return;
+    }
+    askSent(l, 'pickup');
+    sendLiveMessage(l, { t: 'pickup', sdp: withoutAddresses(offer.sdp), mids: [audio.mid, video.mid] });
+  } catch {
+    takeBackOffer(c.transport);
+    if (call !== c) return;
+    sendLiveMessage(l, { t: 'hangup' });
+    endCall('The call could not be connected.');
+  }
+}
+
+// On the device that called: the other one answered, and asks for the call. The request is
+// answered once, whatever happens meanwhile (see liveAsks).
+async function takePickup(l, message) {
+  const c = call;
+  const pc = l.transport.pc;
+  const mids = Array.isArray(message.mids) && message.mids.length === 2 && message.mids.every((mid) => typeof mid === 'string' && CALL_MID_RE.test(mid)) ? message.mids : null;
+  const ours = !!c && c.link === l && c.role === 'calling';
+  if (!ours || !message.sdp || !mids || mids[0] === mids[1]) {
+    sendLiveMessage(l, { t: 'hangup' });
+    if (ours) endCall('The call could not be connected.');
+    return;
+  }
+  // Answered: the call no longer rings out.
+  clearTimeout(c.timer);
+  c.timer = null;
+  holdLiveMessages(l);
+  let applied = false;
+  let answered = false;
+  try {
+    if (!(await makeRoomForOffer(l, pc))) {
+      if (pc.signalingState !== 'have-local-offer') throw new Error('Not now');
+      return;
+    }
+    await pc.setRemoteDescription({ type: 'offer', sdp: withoutAddresses(message.sdp) });
+    applied = true;
+    const all = pc.getTransceivers();
+    const audio = all.find((t) => !t.stopped && t.mid === mids[0] && t.receiver.track.kind === 'audio');
+    const video = all.find((t) => !t.stopped && t.mid === mids[1] && t.receiver.track.kind === 'video');
+    if (!audio || !video) throw new Error('No call was asked for');
+    callTransceivers.add(audio);
+    callTransceivers.add(video);
+    audio.direction = 'sendrecv';
+    video.direction = 'sendrecv';
+    if (call === c) {
+      c.audio = audio;
+      c.video = video;
+      await audio.sender.replaceTrack(c.mic.getAudioTracks()[0]);
+      await video.sender.replaceTrack(c.camera);
+    }
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    // Answered even when the call ended meanwhile: the other device's request is settled.
+    answered = true;
+    sendLiveFrame(l, { t: 'connect', sdp: withoutAddresses(answer.sdp) });
+    if (call === c) goLive(c);
+    else for (const t of [audio, video]) t.sender.replaceTrack(null).catch(() => {});
+  } catch {
+    if (!answered) {
+      if (applied && pc.signalingState === 'have-remote-offer') await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+      sendLiveMessage(l, { t: 'hangup' });
+    }
+    if (call === c) endCall('The call could not be connected.');
+  } finally {
+    releaseLiveMessages(l);
+  }
+}
+
+// On the device that answered: the connection is described for the call. Applied even when
+// the call ended here meanwhile, so both describe the connection alike.
+async function takeConnect(l, message) {
+  if (!message.sdp || !askSettled(l, 'pickup')) return;
+  const c = call && call.link === l && call.role === 'answering' ? call : null;
+  try {
+    await l.transport.pc.setRemoteDescription({ type: 'answer', sdp: withoutAddresses(message.sdp) });
+    if (c && call === c) goLive(c);
+  } catch {
+    takeBackOffer(l.transport);
+    if (!c || call !== c) return;
+    sendLiveMessage(l, { t: 'hangup' });
+    endCall('The call could not be connected.');
+  }
+}
+
+function goLive(c) {
+  clearTimeout(c.timer);
+  c.timer = null;
+  c.role = 'live';
+  c.startedAt = Date.now();
+  if (callAudioEl) {
+    callAudioEl.srcObject = new MediaStream([c.audio.receiver.track]);
+    callAudioEl.play().catch(() => {});
+  }
+  if (callRemoteEl) {
+    callRemoteEl.srcObject = new MediaStream([c.video.receiver.track]);
+    callRemoteEl.play().catch(() => {});
+  }
+  c.clock = setInterval(renderCallClock, 1000);
+  c.row.setStatus('Talking');
+  c.row.setOutcome('Live, and never recorded.', { ok: true });
+  addActivity('transfer', 'Talking live with the other device');
+  if (E2E_STATE) E2E_STATE.call = c.role;
+  syncTransferWakeLock();
+  renderCall();
+}
+
+function hangUp() {
+  const c = call;
+  if (!c) return;
+  sendLiveMessage(c.link, { t: c.role === 'ringing' ? 'decline' : 'hangup' });
+  if (c.role === 'live') endCall(`You ended the call after ${callClock(Date.now() - c.startedAt)}. Nothing of it was kept.`);
+  else if (c.role === 'ringing') endCall('Declined. Nothing was sent.');
+  else endCall('You ended the call. Nothing was sent.');
+}
+
+// The call is over, whoever ended it: the microphone and the camera are let go at once.
+function endCall(outcome) {
+  const c = call;
+  if (!c) return;
+  call = null;
+  clearTimeout(c.timer);
+  clearInterval(c.clock);
+  // A request for the call still unanswered waits for its answer (askSettled).
+  for (const t of [c.audio, c.video]) if (t && !t.stopped) t.sender.replaceTrack(null).catch(() => {});
+  stopTracks(c.mic);
+  if (c.camera) c.camera.stop();
+  for (const el of [callAudioEl, callRemoteEl, callSelfEl]) if (el) el.srcObject = null;
+  c.row.setStatus('Ended');
+  c.row.setOutcome(outcome, { ok: true });
+  c.row.setActions([]);
+  if (E2E_STATE) E2E_STATE.call = 'ended';
+  syncTransferWakeLock();
+  renderCall();
+}
+
+function toggleMute() {
+  const c = call;
+  if (!c || c.role !== 'live') return;
+  c.muted = !c.muted;
+  for (const track of c.mic.getAudioTracks()) track.enabled = !c.muted;
+  sendLiveMessage(c.link, { t: 'mic', on: !c.muted });
+  renderCall();
+}
+
+async function toggleCamera() {
+  const c = call;
+  if (!c || c.role !== 'live' || c.cameraBusy) return;
+  c.cameraBusy = true;
+  renderCall();
+  try {
+    if (c.camera) {
+      const track = c.camera;
+      c.camera = null;
+      await c.video.sender.replaceTrack(null).catch(() => {});
+      track.stop();
+      sendLiveMessage(c.link, { t: 'cam', on: false });
+      return;
+    }
+    let stream = null;
+    try {
+      stream = await getCamera(c.facing);
+    } catch {
+      setStatus('The camera was not allowed');
+      return;
+    }
+    const track = stream.getVideoTracks()[0];
+    if (call !== c || !track) {
+      stopTracks(stream);
+      return;
+    }
+    try { track.contentHint = 'motion'; } catch {}
+    await c.video.sender.replaceTrack(track);
+    // The call ended while the camera was being turned on: it goes off at once.
+    if (call !== c) {
+      track.stop();
+      return;
+    }
+    c.camera = track;
+    sendLiveMessage(c.link, { t: 'cam', on: true });
+    // A phone's front and back cameras: offered to switch between once there is more than one.
+    navigator.mediaDevices.enumerateDevices().then((devices) => {
+      c.cameras = devices.filter((d) => d.kind === 'videoinput').length;
+      if (call === c) renderCall();
+    }).catch(() => {});
+  } finally {
+    c.cameraBusy = false;
+    if (call === c) renderCall();
+  }
+}
+
+async function flipCamera() {
+  const c = call;
+  if (!c || !c.camera || c.cameraBusy) return;
+  c.cameraBusy = true;
+  renderCall();
+  const facing = c.facing === 'user' ? 'environment' : 'user';
+  // A phone gives one camera at a time: the one in use goes first.
+  c.camera.stop();
+  try {
+    const stream = await getCamera(facing);
+    const track = stream.getVideoTracks()[0];
+    if (call !== c || !track) {
+      stopTracks(stream);
+      return;
+    }
+    try { track.contentHint = 'motion'; } catch {}
+    await c.video.sender.replaceTrack(track);
+    if (call !== c) {
+      track.stop();
+      return;
+    }
+    c.camera = track;
+    c.facing = facing;
+  } catch {
+    c.camera = null;
+    c.video.sender.replaceTrack(null).catch(() => {});
+    sendLiveMessage(c.link, { t: 'cam', on: false });
+  } finally {
+    c.cameraBusy = false;
+    if (call === c) renderCall();
+  }
+}
+
+function renderCallClock() {
+  if (!callClockEl) return;
+  const live = call && call.role === 'live';
+  callClockEl.hidden = !live;
+  callClockEl.textContent = live ? callClock(Date.now() - call.startedAt) : '';
+}
+
+function renderCall() {
+  renderTalkButton();
+  if (openCaptureBtn) {
+    // The camera and the microphone are the call's while it lasts.
+    openCaptureBtn.disabled = !!call;
+    openCaptureBtn.title = call ? 'Not during a live call' : '';
+  }
+  if (!callViewEl) return;
+  const c = call;
+  callViewEl.hidden = !c;
+  if (!c) {
+    callViewEl.classList.remove('is-ringing');
+    renderCallClock();
+    syncCallRoom();
+    return;
+  }
+  const name = c.link.deviceName ? deviceLabel(c.link) : '';
+  const live = c.role === 'live';
+  callViewEl.classList.toggle('is-ringing', c.role === 'ringing');
+  if (c.role === 'calling') callTitleEl.textContent = name ? `Calling ${name}…` : 'Calling the other device…';
+  else if (c.role === 'ringing') callTitleEl.textContent = name ? `${name} wants to talk live` : 'The other device wants to talk live';
+  else callTitleEl.textContent = name ? `Talking live with ${name}` : 'Talking live with the other device';
+  let state;
+  if (c.role === 'calling') state = 'Ringing. Nothing is sent until they answer.';
+  else if (c.role === 'ringing') state = callStarting ? 'Asking for the microphone…' : 'Nothing is sent until you answer, and nothing of it is kept.';
+  else if (c.role === 'answering') state = 'Connecting…';
+  else {
+    const parts = ['Live, and never recorded'];
+    if (c.muted) parts.push('your microphone is off');
+    if (c.peerMuted) parts.push('their microphone is off');
+    state = parts.join(' · ');
+  }
+  if (callStateEl.textContent !== state) callStateEl.textContent = state;
+  renderCallClock();
+
+  callAnswerBtn.hidden = c.role !== 'ringing';
+  callAnswerBtn.disabled = callStarting;
+  callDeclineBtn.hidden = c.role !== 'ringing';
+  callMuteBtn.hidden = !live;
+  callMuteBtn.textContent = c.muted ? 'Unmute' : 'Mute';
+  callMuteBtn.setAttribute('aria-pressed', String(c.muted));
+  callCameraBtn.hidden = !live;
+  callCameraBtn.disabled = c.cameraBusy;
+  callCameraBtn.textContent = c.camera ? 'Camera off' : 'Camera on';
+  callCameraBtn.setAttribute('aria-pressed', String(!!c.camera));
+  callFlipBtn.hidden = !live || !c.camera || c.cameras < 2;
+  callFlipBtn.disabled = c.cameraBusy;
+  callEndBtn.hidden = c.role === 'ringing';
+
+  const remote = live && c.peerCamera;
+  const self = live && !!c.camera;
+  callMediaEl.hidden = !(remote || self);
+  callRemoteEl.hidden = !remote;
+  callMediaEl.classList.toggle('is-self-only', self && !remote);
+  callSelfEl.hidden = !self;
+  callSelfEl.classList.toggle('is-mirrored', c.facing === 'user');
+  const shown = callSelfEl.srcObject && callSelfEl.srcObject.getVideoTracks()[0];
+  if (self && shown !== c.camera) {
+    callSelfEl.srcObject = new MediaStream([c.camera]);
+    callSelfEl.play().catch(() => {});
+  } else if (!self && shown) {
+    callSelfEl.srcObject = null;
+  }
+  syncCallRoom();
+}
+
+// The page keeps room at its foot for the call, so that nothing stays under it.
+function syncCallRoom() {
+  const room = callViewEl && !callViewEl.hidden ? callViewEl.offsetHeight + 24 : 0;
+  document.documentElement.style.setProperty('--call-room', `${room}px`);
+}
+
+// A call frame from the other device. Only over a checked connection (handleLiveFrame).
+async function handleCallMessage(l, message) {
+  const c = call && call.link === l ? call : null;
+  // What belonged to a connection that has since been replaced is gone with it.
+  if (c && c.transport !== l.transport) {
+    callLinkGone(l);
+    return;
+  }
+  switch (message.t) {
+    case 'ring':
+      if (!c) ringIn(l);
+      else if (c.role === 'calling' && givesWay()) {
+        // Both pressed Talk live at once: this device answers the other's call with the
+        // microphone it already has.
+        answering(c);
+        await sendPickup(c);
+      }
+      break;
+    case 'pickup':
+      await takePickup(l, message);
+      break;
+    case 'connect':
+      await takeConnect(l, message);
+      break;
+    case 'decline':
+      if (!c || c.role !== 'calling') break;
+      endCall(message.why === 'unable'
+        ? 'The other device cannot talk live from the browser it uses. Nothing was sent.'
+        : 'They chose not to answer. Nothing was sent.');
+      break;
+    case 'engaged':
+      if (c && c.role === 'calling') endCall('The other device is on another call. Try again later.');
+      break;
+    case 'hangup':
+      // A request for the call that was waiting was not taken.
+      if (askSettled(l, 'pickup')) takeBackOffer(l.transport);
+      if (!c) break;
+      if (c.role === 'live') endCall(`The other device ended the call after ${callClock(Date.now() - c.startedAt)}. Nothing of it was kept.`);
+      else if (c.role === 'ringing') endCall(message.why === 'unanswered' ? 'Missed. Nothing was sent.' : 'The other device stopped calling. Nothing was sent.');
+      else endCall('The call ended. Nothing was sent.');
+      break;
+    case 'mic':
+    case 'cam':
+      if (!c || (c.role !== 'live' && c.role !== 'answering') || typeof message.on !== 'boolean') break;
+      if (message.t === 'mic') c.peerMuted = !message.on;
+      else c.peerCamera = message.on;
+      renderCall();
+      break;
+    default:
+      break;
+  }
+}
+
+// A connection ended or was replaced: a call on it ends with it.
+function callLinkGone(l) {
+  forgetAsk(l);
+  if (call && call.link === l) endCall('The connection to this device ended. Nothing of it was kept.');
+}
+
+if (talkBtn && canTalk) talkBtn.onclick = startCall;
+if (callAnswerBtn) callAnswerBtn.onclick = answerCall;
+if (callDeclineBtn) callDeclineBtn.onclick = hangUp;
+if (callEndBtn) callEndBtn.onclick = hangUp;
+if (callMuteBtn) callMuteBtn.onclick = toggleMute;
+if (callCameraBtn) callCameraBtn.onclick = () => { toggleCamera(); };
+if (callFlipBtn) callFlipBtn.onclick = () => { flipCamera(); };
+for (const el of [callRemoteEl, callSelfEl]) if (el) el.addEventListener('contextmenu', (event) => event.preventDefault());
+if (callViewEl && typeof ResizeObserver === 'function') new ResizeObserver(syncCallRoom).observe(callViewEl);
+// Tests read what has gone each way for the call, on its connection.
+if (E2E_STATE) {
+  E2E_STATE.callStats = async () => {
+    const out = { audioIn: 0, audioOut: 0, videoIn: 0, videoOut: 0 };
+    const pc = call && call.transport && call.transport.pc;
+    if (!pc) return out;
+    (await pc.getStats()).forEach((stat) => {
+      if (stat.type === 'inbound-rtp') out[stat.kind === 'audio' ? 'audioIn' : 'videoIn'] += stat.bytesReceived || 0;
+      if (stat.type === 'outbound-rtp') out[stat.kind === 'audio' ? 'audioOut' : 'videoOut'] += stat.bytesSent || 0;
+    });
+    return out;
+  };
+  // ...and how many transceivers each connection keeps, which later calls use again.
+  E2E_STATE.transceivers = () => links.map((l) => (l.transport && l.transport.pc
+    ? l.transport.pc.getTransceivers().filter((t) => !t.stopped).length
+    : 0));
+}
 
 /* ---------- What a received file really is (Stage 38, client/file-check.js) ---------- */
 
@@ -12458,6 +13472,8 @@ function outboundOfferListing(entry) {
 
 // A small square picture of an image file, as JPEG bytes, or null.
 async function makeOfferThumbnail(file) {
+  // Tor Browser hands back a blank picture: better none than a white square.
+  if (!canvasReadsBack()) return null;
   const bitmap = await createImageBitmap(file, { resizeHeight: OFFER_THUMB_PX * 2, resizeQuality: 'medium' });
   try {
     const side = Math.min(bitmap.width, bitmap.height);
@@ -12710,7 +13726,7 @@ function setOfflineState(text, ok = null) {
 }
 
 function beginOfflinePairing(first) {
-  if (offline || activeRoomId || ws || roomEntryInFlight) return false;
+  if (offline || activeRoomId || ws || roomEntryInFlight || !HAS_WEBRTC) return false;
   if (hideAddress) {
     showNotice({
       tone: 'warn',
@@ -13562,7 +14578,7 @@ document.addEventListener('paste', handlePaste);
 const DEVICE_WORDS = { phone: 'Phone', tablet: 'Tablet', computer: 'Computer' };
 
 function nearbyWanted() {
-  return !!(!nearbyHeldForStartUp && dashboardRequested && !activeRoomId && !ws && !roomEntryInFlight && !offline
+  return !!(!nearbyHeldForStartUp && !noteFromLink && dashboardRequested && !activeRoomId && !ws && !roomEntryInFlight && !offline
     && (!nearbyVisibleEl || nearbyVisibleEl.checked));
 }
 
@@ -13578,6 +14594,11 @@ function renderNearby(state) {
   let status;
   if (nearbyVisibleEl && !nearbyVisibleEl.checked) {
     status = 'Hidden: devices on this network cannot see this one, and it does not look for them.';
+  } else if (state.unavailable) {
+    // Stage 46: this device comes through Tor (client/nearby.js).
+    status = state.unavailable === 'tor'
+      ? 'Not shown through Tor: everyone on Tor shares a few addresses with strangers, so Ephera cannot tell which devices are near you. Use an invite link or a code instead.'
+      : 'Nearby devices are not available here. Use an invite link or a code instead.';
   } else if (!state.on) {
     status = 'Looking for devices on this network…';
   } else if (state.asking) {
@@ -14035,11 +15056,12 @@ document.addEventListener('keydown', (event) => {
 });
 
 // Closing or reloading mid-transfer loses the transfer for good, so ask first; the same for a
-// file being sealed or opened (Stage 45). The teardown itself runs on pagehide, i.e. only once
+// file being sealed or opened (Stage 45), and a live call (Stage 46). The teardown itself runs on pagehide, i.e. only once
 // the page really goes.
 window.addEventListener('beforeunload', (event) => {
   if (quickExiting) return;
-  if (!hasLiveTransfers() && !(sealSheet && sealSheet.busy) && !links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0)) return;
+  if (!hasLiveTransfers() && !(sealSheet && sealSheet.busy) && !(call && call.role === 'live')
+    && !links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0)) return;
   event.preventDefault();
   // Legacy browsers need a return value to show their own generic prompt.
   event.returnValue = '';
@@ -14054,9 +15076,10 @@ window.addEventListener('pagehide', () => {
 });
 
 // Stage 45: a sealed file's words, and whatever the sheet held, go with the page. They do not
-// belong to a session, so a session ending leaves them be.
+// belong to a session, so a session ending leaves them be. So do a sealed note's (Stage 46).
 function forgetSealed() {
   if (sealSheet) sealSheet.close();
+  if (noteSheet) noteSheet.close();
 }
 
 /* ---------- Forgets on its own (Stage 38) ----------
@@ -14081,12 +15104,13 @@ function idleTimes() {
 
 // Anything on its way, or waiting to continue, counts as use.
 function idleBusy() {
-  return hasLiveTransfers() || anyLinkRecovering() || screenBusy() || !!(sealSheet && sealSheet.busy) || links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0);
+  return hasLiveTransfers() || anyLinkRecovering() || screenBusy() || !!call || callStarting
+    || !!(sealSheet && sealSheet.busy) || !!(noteSheet && noteSheet.busy) || links.some((l) => l.outboundResumables.size > 0 || l.inboundPartials.size > 0);
 }
 
 // A page that never had a session or a file has nothing to forget.
 function somethingToForget() {
-  if (activeRoomId || offline || messageInputEl.value || (sealSheet && sealSheet.isOpen)
+  if (activeRoomId || offline || messageInputEl.value || (sealSheet && sealSheet.isOpen) || (noteSheet && noteSheet.isOpen)
     || (Array.isArray(pendingOutboundEntries) && pendingOutboundEntries.length > 0)) idleTouched = true;
   return idleTouched;
 }
@@ -14898,3 +15922,5 @@ if (!IS_E2E) {
 
 nearbyHeldForStartUp = false;
 syncNearby();
+// Stage 46: the note in this page's own link, once everything is in place.
+if (PAGE_NOTE) openNoteFromLink(PAGE_NOTE);

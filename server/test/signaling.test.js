@@ -1612,6 +1612,39 @@ async function testNearbyDeclineBusyLapseAndLimits() {
   });
 }
 
+// Stage 46: through Tor a device's address is an exit's, shared with strangers far away. Such a
+// device is told nearby is off and shown to nobody. Cloudflare's mark for Tor (country T1)
+// counts on the same terms as its visitor address: only from Cloudflare.
+async function testNearbyIsOffThroughTor() {
+  await withServer({ trustProxy: true }, async ({ url }) => {
+    const exit = '185.220.101.4';
+    const fromCloudflare = { 'X-Forwarded-For': `${exit}, 104.22.17.40`, 'CF-Connecting-IP': exit };
+    const join = async (headers) => {
+      const ws = await openClientWithOptions(url, { headers });
+      const box = inbox(ws);
+      ws.send(JSON.stringify({ type: 'nearby-join', device: 'phone' }));
+      return { ws, box };
+    };
+    const tor = await join({ ...fromCloudflare, 'CF-IPCountry': 'T1' });
+    const unmarked = await join({ ...fromCloudflare, 'CF-IPCountry': 'DE' });
+    const claimed = await join({ 'X-Forwarded-For': '198.51.100.70', 'CF-IPCountry': 'T1' });
+    try {
+      assert.deepStrictEqual(await tor.box.take('nearby-off'), { type: 'nearby-off', reason: 'tor' });
+      // A device without the mark is grouped as before, and never with one through Tor.
+      await unmarked.box.take('nearby-you');
+      assert.deepStrictEqual(await peersUntil(unmarked.box, () => true), []);
+      // The mark from anyone but Cloudflare is only what the sender wrote.
+      await claimed.box.take('nearby-you');
+      // Asked again, the device through Tor is refused again, and sent nothing else.
+      tor.ws.send(JSON.stringify({ type: 'nearby-join', device: 'phone' }));
+      await tor.box.take('nearby-off');
+      assert.ok(!tor.box.raw.some((text) => /nearby-(you|peers)/.test(text)), 'a device through Tor was grouped');
+    } finally {
+      for (const x of [tor, unmarked, claimed]) { try { x.ws.close(); } catch {} }
+    }
+  });
+}
+
 // Stage 33: join codes. The server hands out and checks only the room number.
 async function askRoomCode(ws, label) {
   ws.send(JSON.stringify({ type: 'room-code' }));
@@ -1977,6 +2010,7 @@ async function runSignalingTestSuite() {
   await testNearbyFindsDevicesOnTheSameNetwork();
   await testNearbyRequestAndRoomHandover();
   await testNearbyDeclineBusyLapseAndLimits();
+  await testNearbyIsOffThroughTor();
   await testJoinCodeWorksOnce();
   await testJoinCodeEndsWithItsRoom();
   await testJoinCodeCostsMore();

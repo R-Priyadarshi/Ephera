@@ -104,8 +104,10 @@ async function readLayout(page, mode) {
       const parent = document.querySelector(selector);
       if (!parent || !visible(parent)) return;
       // A modal dialog (Stage 40), or a view that covers the page as one (Stage 45), sits over
-      // the page by design, not beside its siblings; what is inside it is checked like the rest.
-      const children = [...parent.children].filter((child) => visible(child) && !child.matches(':modal, [aria-modal="true"]'));
+      // the page by design, not beside its siblings; so does a call, docked at the window's foot
+      // with room kept for it at the page's end (Stage 46). What is inside each is checked like
+      // the rest.
+      const children = [...parent.children].filter((child) => visible(child) && !child.matches(':modal, [aria-modal="true"], #call-view'));
       for (let first = 0; first < children.length; first += 1) {
         for (let second = first + 1; second < children.length; second += 1) {
           const a = children[first].getBoundingClientRect();
@@ -135,6 +137,8 @@ async function readLayout(page, mode) {
         '.sheet[open] .sheet-tools',
         '.sheet[open] .segmented',
         '.sheet[open] .sheet-foot',
+        '#call-view',
+        '.call-actions',
       ]) {
         checkSiblingOverlaps(selector);
       }
@@ -671,8 +675,9 @@ async function runViewport(browser, baseUrl, width) {
     assert(start.sealedTop >= start.choicesEnd, `dashboard start ${width}px: sealed files start at ${start.sealedTop}px, before the two choices end (${start.choicesEnd}px)`);
     // Stage 44 added the Privacy and Terms links under it, a tap tall: about 48px at 320px.
     // Stage 45 added the sealed file's card after both choices: at 320px the page is 3,203px
-    // in the system font and 3,276px in DejaVu Sans.
-    assert(start.height < 3350, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
+    // in the system font and 3,276px in DejaVu Sans. Stage 46 added Seal a note to it: 3,310px
+    // and 3,383px.
+    assert(start.height < 3450, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-start-${width}.png`), fullPage: true });
 
     // 1b. Stage 45: the sealed file's window fits this width, both ways round, with words.
@@ -688,6 +693,25 @@ async function runViewport(browser, baseUrl, width) {
     assertLayout(await readLayout(page, 'dashboard'), `opening a sealed file ${width}px`);
     await page.locator('#seal-close').click();
     await page.locator('#seal-view').waitFor({ state: 'hidden' });
+
+    // 1c. Stage 46: the sealed note's window fits this width, sealed and opened again.
+    await page.locator('#note-start').click();
+    await page.locator('#note-view').waitFor({ state: 'visible' });
+    await page.locator('#note-text').fill('The door code is 4071, and the spare key is under the blue pot by the gate.');
+    await page.locator('#note-go').click();
+    await page.locator('#note-made').waitFor({ state: 'visible', timeout: 20_000 });
+    await assertVisible(page, ['#note-view .segmented', '#note-link', '#note-copy-link', '#note-words', '#note-copy-words', '#note-again', '#note-close'], `sealed note ${width}px`);
+    assertLayout(await readLayout(page, 'dashboard'), `sealed note ${width}px`);
+    const sealedNote = { link: await page.locator('#note-link').textContent(), words: await page.locator('#note-words').textContent() };
+    await page.locator('#note-view .segmented label').nth(1).click();
+    await page.locator('#note-paste').fill(sealedNote.link);
+    await page.locator('#note-open-words').fill(sealedNote.words);
+    await page.locator('#note-open-go').click();
+    await page.locator('#note-shown-box').waitFor({ state: 'visible', timeout: 20_000 });
+    await assertVisible(page, ['#note-paste', '#note-open-words', '#note-shown', '#note-copy-shown'], `opened note ${width}px`);
+    assertLayout(await readLayout(page, 'dashboard'), `opened note ${width}px`);
+    await page.locator('#note-close').click();
+    await page.locator('#note-view').waitFor({ state: 'hidden' });
 
     // 2. Host: invite + passphrase.
     await page.locator('#launchpad-host').click();
@@ -917,6 +941,68 @@ async function runViewport(browser, baseUrl, width) {
       assertLayout(await readLayout(peer, 'dashboard'), `watching a screen ${width}px`);
       await peer.locator('#screen-stop-watching').click();
       await page.waitForFunction(() => document.querySelector('#show-screen').textContent === 'Show my screen', null, { timeout: 10_000 });
+
+      // 4b''. Stage 46: a call at this width, in English and in Hindi: ringing on the other
+      // device, then live with both cameras on. It is docked at the window's foot, and the page
+      // keeps room at its end so that the call covers nothing for good.
+      const callMedia = () => {
+        navigator.mediaDevices.getUserMedia = async (constraints) => {
+          if (constraints && constraints.video) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 640;
+            canvas.height = 480;
+            const ctx = canvas.getContext('2d');
+            let n = 0;
+            setInterval(() => { ctx.fillStyle = `hsl(${(n += 7) % 360} 60% 50%)`; ctx.fillRect(0, 0, 640, 480); }, 66);
+            return canvas.captureStream(15);
+          }
+          const ctx = new AudioContext();
+          const tone = ctx.createOscillator();
+          const sink = ctx.createMediaStreamDestination();
+          tone.connect(sink);
+          tone.start();
+          return sink.stream;
+        };
+      };
+      const callFits = (device, selectors) => async (what) => {
+        await assertVisible(device, selectors, `${what} ${width}px`);
+        assertLayout(await readLayout(device, 'dashboard'), `${what} ${width}px`);
+        // At once: the page scrolls smoothly otherwise, and would be measured on its way.
+        const covered = await device.evaluate(() => {
+          window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+          const call = document.querySelector('#call-view').getBoundingClientRect();
+          return Math.round(document.querySelector('.footer').getBoundingClientRect().bottom - call.top);
+        });
+        assert(covered <= 0, `${what} ${width}px: at the page's end the call covers ${covered}px of it`);
+      };
+      const alsoInHindi = async (device, check, what) => {
+        await check(what);
+        await device.locator('#language-switch').click();
+        await device.waitForFunction(() => document.documentElement.lang === 'hi' && document.querySelector('#call-end').textContent !== 'Hang up');
+        await device.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+        await check(`${what} in Hindi`);
+        await device.locator('#language-switch').click();
+        await device.waitForFunction(() => document.documentElement.lang === 'en');
+      };
+      await page.evaluate(callMedia);
+      await peer.evaluate(callMedia);
+      await page.waitForFunction(() => !document.querySelector('#talk-live').disabled, null, { timeout: 10_000 });
+      await page.locator('#talk-live').click();
+      await peer.locator('#call-answer').waitFor({ state: 'visible', timeout: 10_000 });
+      await alsoInHindi(peer, callFits(peer, ['#call-view', '#call-title', '#call-answer', '#call-decline']), 'ringing');
+      await peer.locator('#call-answer').click();
+      await page.waitForFunction(() => !document.querySelector('#call-clock').hidden, null, { timeout: 20_000 });
+      await page.locator('#call-camera').click();
+      await peer.waitForFunction(() => !document.querySelector('#call-camera').hidden, null, { timeout: 10_000 });
+      await peer.locator('#call-camera').click();
+      await page.waitForFunction(() => {
+        const remote = document.querySelector('#call-remote');
+        return !document.querySelector('#call-media').hidden && !document.querySelector('#call-self').hidden && remote.videoWidth > 0;
+      }, null, { timeout: 20_000 });
+      await alsoInHindi(page, callFits(page, ['#call-view', '#call-media', '#call-remote', '#call-self', '#call-clock', '#call-mute', '#call-camera', '#call-end']), 'talking live');
+      await page.locator('#call-end').click();
+      await peer.waitForFunction(() => document.querySelector('#call-view').hidden, null, { timeout: 10_000 });
+      assert.strictEqual(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--call-room').trim()), '0px', `after the call ${width}px: room is still kept for it`);
 
       // 4c. Stage 41: the speed limit and the zip choice fit this width, and so does Pause,
       // beside the overall line or under it, with the line still on the first screen.
@@ -1401,7 +1487,7 @@ async function runPrivacyAndTerms(browser, baseUrl) {
     { path: 'terms', title: 'Terms of use · Ephera', heading: 'Terms of use', other: '/privacy' },
   ];
   // Names that read the same in every language.
-  const SAME = /Ephera|R Priyadarshi|ephera\.pages\.dev|Cloudflare|Render|STUN|TURN|IP/g;
+  const SAME = /Ephera|R Priyadarshi|ephera\.pages\.dev|Cloudflare|Render|Tor Browser|Tor|STUN|TURN|IP/g;
   const read = (page) => page.evaluate(() => {
     const inSentence = (el) => el.closest('.doc-body :is(p, li)');
     const texts = [];
@@ -1954,6 +2040,17 @@ async function runHindi(browser, baseUrl, width) {
     assert.deepStrictEqual(await englishLeft('#seal-view'), [], `${label}: English left in the sealed file's window`);
     await page.locator('#seal-close').click();
     await page.locator('#seal-view').waitFor({ state: 'hidden' });
+    // Stage 46: the sealed note's window, in Hindi too.
+    await page.locator('#note-start').click();
+    await page.locator('#note-view').waitFor({ state: 'visible' });
+    await page.locator('#note-text').fill('दरवाज़े का कोड 4071 है, और चाबी नीले गमले के नीचे है।');
+    await page.locator('#note-go').click();
+    await page.locator('#note-made').waitFor({ state: 'visible', timeout: 20_000 });
+    await settled();
+    await checkLayout('sealed note', 'dashboard');
+    assert.deepStrictEqual(await englishLeft('#note-view'), [], `${label}: English left in the sealed note's window`);
+    await page.locator('#note-close').click();
+    await page.locator('#note-view').waitFor({ state: 'hidden' });
     await page.locator('#launchpad-host').click();
     await page.locator('#invite-card').waitFor({ state: 'visible' });
     await page.waitForFunction(() => document.querySelector('#join-link').value.length > 20);

@@ -619,6 +619,163 @@ body.body-shell-dashboard {
   display: none;
 }
 
+/* ---------- Talk live (Stage 46) ---------- */
+
+/* Docked at the foot of the window, so the page stays in use during a call: above a screen
+   being watched, below the idle warning. */
+.call-view {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 65;
+  display: grid;
+  gap: 12px;
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-top);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+
+.call-view.is-ringing {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.call-media {
+  position: relative;
+  min-height: 0;
+  aspect-ratio: 4 / 3;
+  max-height: 50dvh;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: #000;
+}
+
+.call-remote {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.call-self {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 30%;
+  aspect-ratio: 3 / 4;
+  border: 1px solid var(--line-bright);
+  border-radius: var(--radius-sm);
+  background: #111;
+  object-fit: cover;
+}
+
+/* With only this device's camera on, its picture takes the whole space. */
+.call-media.is-self-only .call-self {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 0;
+  object-fit: contain;
+}
+
+/* A camera that faces the person is shown as a mirror would show it. */
+.call-self.is-mirrored {
+  transform: scaleX(-1);
+}
+
+.call-bar {
+  display: grid;
+  gap: 10px;
+}
+
+.call-title {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.call-clock {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+}
+
+.call-state {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--text-soft);
+}
+
+.call-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.call-actions .btn {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 560px) {
+  .call-view {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: auto;
+  }
+}
+
+/* Room at the foot of the page for the call, so it covers nothing for good. */
+.dashboard-shell {
+  padding-bottom: var(--call-room, 0px);
+}
+
+/* ---------- Sealed notes (Stage 46) ---------- */
+
+.note-link {
+  margin: 0;
+  max-height: 7.5em;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.note-shown {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--inset);
+}
+
+.note-shown .fine,
+.note-shown .actions {
+  margin: 0;
+}
+
+.note-shown-text {
+  margin: 0;
+  max-height: 40dvh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hint.hint-warn {
+  color: var(--warn);
+}
+
 /* ---------- Camera and voice, black out and crop (Stage 40) ---------- */
 
 .sheet {

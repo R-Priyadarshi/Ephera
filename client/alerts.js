@@ -16,6 +16,8 @@ const TEXT = Object.freeze({
   // Stage 45: a photo, a video, a recording or a text to see once, and a screen to watch.
   'seen-once': 'Something arrived to see once',
   screen: 'A device wants to show you its screen',
+  // Stage 46.
+  call: 'A device wants to talk live',
   received: 'Files received',
   'not-received': 'Some files did not arrive',
   delivered: 'Files delivered',

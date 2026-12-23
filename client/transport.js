@@ -125,6 +125,8 @@ class EpheraTransport {
     this.onClose = null;
     this.onError = null;
     this.onState = null;
+    // Stage 46: the connection has no description under way any more (app.js).
+    this.onSignalingStable = null;
 
     // Stage 4: Fair scheduling across concurrent sendStream() calls.
     this._producers = [];
@@ -237,6 +239,9 @@ class EpheraTransport {
         this._bindChannel();
       };
 
+      // An offer from the device that made the room wins over one of this device's own that is
+      // not answered yet (Stage 46): this one is taken back first, as every browser allows.
+      if (!fresh && this.pc.signalingState === 'have-local-offer') await this.pc.setLocalDescription({ type: 'rollback' });
       // An offer this browser cannot read fails here, and would again: not retried.
       await this.pc.setRemoteDescription(offer);
       await this._drainPendingIce();
@@ -550,6 +555,7 @@ class EpheraTransport {
     this.onClose = null;
     this.onError = null;
     this.onState = null;
+    this.onSignalingStable = null;
 
     this._listeners.open.clear();
     this._listeners.close.clear();
@@ -581,6 +587,7 @@ class EpheraTransport {
       try {
         this.pc.onicecandidate = null;
         this.pc.oniceconnectionstatechange = null;
+        this.pc.onsignalingstatechange = null;
         this.pc.ondatachannel = null;
         this.pc.close();
       } catch {}
@@ -600,6 +607,11 @@ class EpheraTransport {
       if (e.candidate && this.signaling) {
         this.signaling.sendCandidate(e.candidate);
       }
+    };
+
+    const pc = this.pc;
+    pc.onsignalingstatechange = () => {
+      if (this.pc === pc && pc.signalingState === 'stable' && this.onSignalingStable) this.onSignalingStable();
     };
 
     this.pc.oniceconnectionstatechange = () => {

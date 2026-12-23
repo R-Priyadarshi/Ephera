@@ -49,7 +49,16 @@ function headersFile(files) {
 const WORKER_PATHS = ['/signal', '/relay', '/healthz', '/readyz', '/runtime-config'];
 const PAGES_WORKER = `// Pages runs this only for ${WORKER_PATHS.join(', ')} (_routes.json), and
 // passes each to the Worker that keeps the rooms. Everything else is a file.
-export default { fetch: (request, env) => env.ROOMS.fetch(request) };
+// A visitor through Tor, which Cloudflare marks with the country code T1, is said to be one in
+// Ephera-Tor, and no other visitor can say so (Stage 46).
+export default {
+  fetch(request, env) {
+    const headers = new Headers(request.headers);
+    if (request.cf && request.cf.country === 'T1') headers.set('Ephera-Tor', '1');
+    else headers.delete('Ephera-Tor');
+    return env.ROOMS.fetch(new Request(request, { headers }));
+  },
+};
 `;
 
 function build(clientDir) {

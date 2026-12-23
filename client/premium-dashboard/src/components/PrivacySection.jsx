@@ -12,6 +12,7 @@ const groups = [
       ['Quantum-safe', 'On current browsers the keys are also agreed with ML\u2011KEM\u2011768, so a recording made today stays closed even to a future quantum computer.'],
       ['Checked, not assumed', 'Each invite link carries a secret of its own that never reaches the server, and the two devices use it to prove nobody is in between. Both screens also show a security code the cameras can compare.'],
       ['Honest about the route', 'The page says whether the two devices are connected directly or through a relay.'],
+      ['Works in Tor Browser', 'Tor Browser turns off direct connections, so Ephera\'s own relay carries everything, sealed end to end. The server then sees only a Tor address.'],
       ['Four words for a call', 'The security code also reads as four short words, to compare out loud. They are not a secret; the passphrase is.']
     ]
   },
@@ -22,7 +23,7 @@ const groups = [
       ['Nothing stored', 'No upload, no account, no history, and no copy on a server. Nothing is kept in the browser either.'],
       ['Sealed from the server', 'It helps the two browsers find each other. Where a network blocks a direct route, it carries sealed pieces it cannot open, and it never learns a file name or the passphrase.'],
       ['Seen once', 'Send a photo, a video, a recording, a text or a message to be seen once: it is shown or played, never saved, and gone when it is closed.'],
-      ['Sealed files', 'Lock files with seven words and send them any way you like, with no room and no server. Without the words, nothing that carries them can open them.'],
+      ['Sealed files and notes', 'Lock files, or a short note, with seven words and send them any way you like, with no room and no server. A note goes inside the link itself, in the part browsers never send. Without the words, nothing that carries them can open them.'],
       ['Clears itself', 'A page left unused for ten minutes warns you, then leaves the room and clears everything. Never during a transfer.'],
       ['Quick exit', 'One press, or Esc twice, leaves the room and blanks the tab at once, and Back does not bring it back.']
     ]
@@ -36,16 +37,19 @@ const groups = [
       ['A fingerprint for every file', 'Both screens show the same fingerprint when what arrived is exactly what was sent.'],
       ['Disguised files caught', 'A program dressed up as a photo or a document is pointed out before you accept it.'],
       ['Black out before sending', 'Cover a face, a name or a number with solid black, or crop, on your own device. Unlike a blur, nothing under it can be brought back.'],
-      ['Your screen, when you choose', 'Show your screen live to a connected device. Nothing is sent until it presses Watch, you pick what it sees, and Ephera records nothing of it.']
+      ['Your screen, when you choose', 'Show your screen live to a connected device. Nothing is sent until it presses Watch, you pick what it sees, and Ephera records nothing of it.'],
+      ['Talk live', 'Call a connected device, with voice or video. It rings first, the call goes straight between the two, encrypted, and nothing of it is recorded. No account, no phone number.']
     ]
   }
 ];
 
 const limits = [
-  'To send straight to a device, both need the page open at the same time: nothing waits on a server for later. A sealed file can go any other way instead.',
+  'To send straight to a device, both need the page open at the same time: nothing waits on a server for later. A sealed file or note can go any other way instead.',
+  'A sealed note\'s link cannot delete itself once read: anyone with the link and its seven words can open it again.',
   'If the connection drops, the file continues from where it stopped. If a tab is closed, an unfinished file has to be sent again from the start.',
   'To receive very large files, use Chrome or Edge on a computer: they save straight to a folder. Other browsers keep a file in memory until it is complete, up to a limit shown when you choose how to receive.',
   'Quantum-safe keys need a browser from about 2024 on. With an older one, the passphrase protects the files alone.',
+  'Talk live and Show my screen are not offered through Ephera\'s relay, which carries files and messages only, so neither works in Tor Browser.',
   'Nothing can stop someone taking a screenshot of what they are shown.'
 ];
 

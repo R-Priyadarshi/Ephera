@@ -32,7 +32,11 @@
   // The Privacy and Terms pages (Stage 44) need the language and nothing else from here.
   if (root.hasAttribute('data-doc')) return;
   const joinLink = params.get('autojoin') === '1' || Boolean(String(params.get('roomId') || '').trim());
+  // Stage 46: a sealed note's link (client/sealed-note.js) opens on the dashboard, asking for
+  // the note's words.
+  const noteLink = /(?:^#|&)note=[A-Za-z0-9_-]/.test(window.location.hash);
   const opensDashboard = joinLink
+    || noteLink
     || params.get('dashboard') === '1'
     || params.get('view') === 'dashboard'
     || params.has('e2e');

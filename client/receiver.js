@@ -30,11 +30,12 @@ const ALIVE_FRAME_BYTES = 9;
 
 // Keep META bounded; the sender caps at 2048 bytes (plaintext) + tag.
 const MAX_META_BYTES = 4096;
-// Stage 45: what two devices say to each other about a screen carries a description of the
-// connection, larger than any other control frame (app.js META_FLAG_SCREEN). Only in the
-// control domain (transfer id with its high bit set), and only this flag.
-const META_FLAG_SCREEN = 0x40;
-const MAX_SCREEN_META_BYTES = 16 * 1024;
+// Stage 45: what two devices say to each other about a screen, and since Stage 46 about a
+// call, carries a description of the connection, larger than any other control frame (app.js
+// META_FLAG_LIVE). Only in the control domain (transfer id with its high bit set), and only
+// this flag.
+const META_FLAG_LIVE = 0x40;
+const MAX_LIVE_META_BYTES = 16 * 1024;
 
 /* ---------- Decode helpers ---------- */
 
@@ -235,9 +236,9 @@ class EpheraReceiver {
 
         const flags = decodeMetaFlags(frame);
         const metaLen = decodeMetaLength(frame);
-        const screen = flags === META_FLAG_SCREEN && (transferId[0] & 0x80) !== 0;
+        const live = flags === META_FLAG_LIVE && (transferId[0] & 0x80) !== 0;
 
-        if (metaLen > (screen ? MAX_SCREEN_META_BYTES : MAX_META_BYTES)) {
+        if (metaLen > (live ? MAX_LIVE_META_BYTES : MAX_META_BYTES)) {
           this._fail('meta frame too large');
           return;
         }

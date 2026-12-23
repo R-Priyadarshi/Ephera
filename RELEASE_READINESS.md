@@ -134,7 +134,15 @@ only for videos, recordings and texts as well as photos; and Show my screen, liv
 that presses Watch) follows on 2026-12-23. A sealed file never reaches a server. Between
 devices, the new kinds to see once go only to a device that offers `view-media-v1`, and the
 screen's messages only to one that offers `screen-v1`; everything else stays as it was. Its
-gates are under "Gates".
+gates are under "Gates". It went live on 2026-12-23 (`a9efc9e`). Only the files were deployed:
+the Worker had not changed. The live check passed (all 70 files and the headers the same), and
+so did the smoke test and every job of `CI`.
+
+Stage 46 (Talk live, a call between two connected devices; a sealed note, locked with seven
+words into a link; and Tor Browser, or any browser without WebRTC, through Ephera's relay)
+follows on 2026-12-23. A call's messages go only to a device that offers `call-v1`, and a
+sealed note never reaches a server. The rooms answer a visit through Tor with `nearby-off`, so
+the Worker changes as well as the files. Its gates are under "Gates".
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -660,6 +668,54 @@ picture not shown by WebKit within 20 s), and never again; the cause was not fou
 A failed check now also prints each page's screen button and the picture it is showing. Run
 again, the gate passed in all 9 pairings.
 
+Then, on Stage 46 (Talk live, sealed notes, and Tor Browser), these were run again and passed,
+on Node 22: the zero-memory scan; `npm test`, with the sealed note's own tests (round trips at
+every size, in Hindi and with emoji, each at the smallest size and with a new salt; the longest
+link; and every refusal, a newer version and rounds out of range before any work), the rooms'
+(a device marked as coming through Tor gets `nearby-off` and is shown to nobody; the mark
+claimed from outside Cloudflare is ignored) and the Cloudflare copy's (a visitor's own
+`Ephera-Tor` dropped; Cloudflare's own mark making `nearby-off`); the layout gate, and again
+with DejaVu Sans, with the sealed note's window sealed and opened at every width and in Hindi,
+and a call ringing and then live with both cameras on at every width, in English and Hindi,
+never over the end of the page; the fast E2E (74 scenario checks) and the full E2E (101 and the
+GC check), among them a call (asked first, with nothing sent; voice both ways; mute; the camera
+on, switched and off; a screen during it; declined, unanswered and missed; both pressing at
+once; a hang-up racing the answer; a dropped connection; an older device), Ephera in a browser
+without WebRTC (joining, making a room, both at once, files each way through Ephera's relay
+with the same security code), a sealed note (sealed, opened from its link with the fragment
+gone from the address bar, the wrong words refused, nothing sent anywhere, closing clearing
+it), nearby devices off through Tor, and a page given blank pictures; every text those two
+showed in Hindi (9,845 and 13,109), checked for English left in it; the cross-browser gate, 15
+pairings: the 6 direct ones each now also making a call both ways, each side hearing the other
+by the browser's own count of sound packets, the 3 through Ephera's relay offering neither a
+call nor a screen, and 6 with a Firefox set up as Tor Browser 16 is at its Safer level (WebRTC,
+camera and microphone off, fingerprinting resisted, no JIT, WebAssembly or downloaded fonts),
+which made a room by link for each engine and joined each one's room by code, through the
+relay, with files both ways; and a note sealed in each of the four opened in every other; the
+offline gate, all 9 pairings; the checks of Stages 41, 42 and 45 across engines (9, 9 and 6
+pairings); the Cloudflare copy's tests and its remote E2E (17 fast, 73 full); the 100 MB
+performance check (peak heap growth about 1.6 MB on the sending page and 1.0 MB on the
+receiving one, back near the baseline after GC, peak `bufferedAmount` 2.94 MB); and the soak.
+The scan, `npm test`, the fast E2E and the layout gate passed on Node 20 too. The relay gate
+ran again too, against a coturn 4.6.2 container on this machine with a secret made for the run:
+the full E2E with `relay-runtime-config` and Hide my address through the relay, 103 scenario
+checks. Found on the way: closing the sealed note's window cleared what it held, but the page
+went on showing the note, the link and the words, out of sight, until it was opened again; the
+page is cleared as it closes now. In a browser without WebRTC, the browser check was drawn
+before the page knew that Ephera's relay was there, and stayed at "Blocked: WebRTC
+unavailable"; it is drawn again once the page knows. Show my screen was offered in a browser
+without WebRTC, where it cannot work; it is not now. Stopping a screen at the moment the other
+device pressed Watch could leave the next screen unable to show; a request that carries an
+offer now gets exactly one reply (`docs/ARCHITECTURE_FREEZE_STAGE_46.0.md`). In the tests: the
+layout gate measured the call's place while the page was still scrolling smoothly to its end,
+and now scrolls there at once; its check for English left in the Privacy page in Hindi now
+knows Tor Browser and Tor as names; and the sealed file's test read the page before the page
+had read a file's first bytes, which a busy machine showed once, in the run of every gate; it
+now waits for the page's answer. With the button to seal a note, the start page at 320 px is
+3,310 px tall in the system font and 3,383 px in DejaVu Sans, and the layout gate's limit moved
+from 3,350 px to 3,450 px. Run again with both changes, the fast E2E and the layout gate in
+DejaVu Sans passed.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -669,9 +725,9 @@ again, the gate passed in all 9 pairings.
 | Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data, and the comparison's seven columns and eight rows, folded to three on a phone until asked. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
-| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, and since Stage 45 shows a screen both ways |
+| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, since Stage 45 shows a screen both ways, and since Stage 46 makes a call both ways. Since Stage 46, too, a Firefox set up as Tor Browser is at its Safer level connects with each engine through Ephera's relay, and a note sealed in any of the four opens in every other |
 | Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks`. Again on Stage 37, all 9 pairings, the file that was cut off with one fingerprint on both devices, and on Stage 38 |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37 and 38, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79 and 84 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37, 38 and 46, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79, 84 and 103 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
 | Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full). Again on Stage 37 (8 fast, 50 full) and Stage 38 (8 fast, 55 full) |
 | Live check | `npm run verify:live -- <site>` | pass on Stage 35, in `npm test` (a repository made for the test: its newest commit, an older one, too few commits, a changed file, a missing file, a weaker header and bad usage), and against the app server serving this stage, committed in a scratch clone: all 48 files and the four security headers the same. On GitHub, the `Live check` workflow runs it against the public site every hour; it passed after the Stage 35 deploy (`1bdf984`), all 48 files the same. On Stage 36, against the test address and then the public site (`305955f`), all 49 files the same |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
@@ -715,6 +771,19 @@ Also checked, outside the gates:
   time, for that reason.
 - Relay settings in an invite link are read from the fragment, removed from the address bar, and
   never appear in a request (checked in Chrome).
+- Tor Browser 16.0.4 for Linux (Firefox 153), its signature checked with the Tor Browser
+  Developers' key, driven through Marionette with its own Tor client, against the test address
+  at its Standard and Safer levels (Stage 46). Tor's own check saw the visit come through Tor,
+  and Cloudflare showed no challenge. The page found no WebRTC and no camera or microphone,
+  said "Ready through Ephera's relay (WebRTC is off here)", showed nearby devices as off
+  through Tor (Cloudflare's mark, seen for real), and offered no call, screen, camera or
+  connecting without internet; at Safer, MathML was off, as that level turns it off. A note
+  sealed there opened in Chromium. A room made there by link and joined from Chromium connected
+  through Ephera's relay, each page naming the route in its own words; messages went both ways,
+  3 MiB arrived in Tor Browser with the same fingerprint on both devices, and 1 MiB came back
+  byte for byte. In one earlier run the page had not shown nearby devices as off within 60 s,
+  and what it showed instead was not recorded; in the five runs since, which record it on a
+  failure, it showed them as off every time.
 
 ## Not Verified
 
@@ -790,6 +859,15 @@ Also checked, outside the gates:
   Linux with this machine's Devanagari fonts. How Android, iOS and Windows draw it with their
   own fonts, and whether the wording reads naturally to everyone who uses it, have not been
   seen.
+- **Talk live on real devices** (Stage 46). Calls ran between Chromium, Firefox and WebKit on
+  Linux, with a drawn picture and a tone in place of a camera and a microphone, and each side
+  heard the other by the browser's own count of sound packets. A call between two phones, on
+  two networks, echo from a loudspeaker, Switch camera on a phone with two cameras, and a call
+  while a phone locks its screen have not been tried.
+- **Tor Browser elsewhere** (Stage 46). Tor Browser 16.0.4 for Linux was run against the test
+  address at Standard and Safer. Tor Browser on Android, Windows and macOS has not been tried.
+  Cloudflare showed it no challenge; whether it ever shows one to a Tor visitor is up to
+  Cloudflare.
 
 ## Still To Do
 

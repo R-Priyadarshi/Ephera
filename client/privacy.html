@@ -46,6 +46,7 @@
       <p>Where the two networks block a direct route, Ephera’s relay passes it along. It is sealed on your device before it leaves, under keys only the two devices hold, so the relay cannot open it, and the relay keeps nothing.</p>
       <p>Either way, what you send ends up only on the device you send it to.</p>
       <p>If you show your screen, it goes only to the device that pressed Watch, encrypted on the way, and nothing of it is recorded. It never goes through Ephera’s relay.</p>
+      <p>If you talk live, the call goes only to the device that answered, encrypted on the way, and nothing of it is recorded. It never goes through Ephera’s relay either.</p>
 
       <h2>What Ephera’s servers see</h2>
       <p>To bring two devices together, the server briefly handles:</p>
@@ -61,6 +62,7 @@
       <h2>Your address and the other device</h2>
       <p>When two devices connect directly, each one learns the other’s IP address. That is how a direct connection works.</p>
       <p>To keep yours from the other device, turn on “Hide my address from the other device” before you connect. The connection then goes through a relay, which sees both addresses and passes on only sealed data.</p>
+      <p>In Tor Browser, every connection goes through Ephera’s relay, and Ephera’s servers see a Tor address in place of yours. Nearby devices are turned off there, since many people share each Tor address.</p>
 
       <h2>Who else takes part</h2>
       <ul>
@@ -71,10 +73,11 @@
       </ul>
 
       <h2>Camera, microphone, screen and your files</h2>
-      <p>Ephera turns on your camera or microphone only when you ask it to, to scan a code or to record something to send. What it sees and hears stays on your device unless you send it.</p>
+      <p>Ephera turns on your camera or microphone only when you ask it to: to scan a code, to record something to send, or for a call. What it sees and hears stays on your device, unless you send it or it is part of a call, which goes only to the device you are talking with.</p>
       <p>It takes your screen only when you press Show my screen and choose what to show, and stops as soon as you stop or nobody is watching.</p>
       <p>Files you choose are read in your browser and go only to the device you are connected to. Ephera never uploads them anywhere else.</p>
       <p>A sealed file is sealed and opened in your browser: no server sees the file or its seven words, and Ephera keeps neither.</p>
+      <p>A sealed note is sealed and opened in your browser too. It travels inside the link, in the part after the # that browsers never send to a server, so Ephera’s servers never receive it, and whatever carries the link sees only sealed text.</p>
 
       <h2>Nothing to hand over</h2>
       <p>Ephera keeps no personal data, so there is nothing to look up, correct, hand over or delete.</p>

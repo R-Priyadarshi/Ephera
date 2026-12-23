@@ -97,11 +97,12 @@ async function checkEndpoints(cf, node) {
 }
 
 // A page's socket, with every message it receives kept in order. `address` stands in for the
-// visitor's address, which Cloudflare's network puts in CF-Connecting-IP.
-function open(cf, { origin = cf.base, answerPings = true, address } = {}) {
+// visitor's address, which Cloudflare's network puts in CF-Connecting-IP. `base` is the site's
+// address unless the test speaks to the Worker itself, as the site's _worker.js does.
+function open(cf, { base = cf.base, origin = base, answerPings = true, address, headers: more = {} } = {}) {
   return new Promise((resolve, reject) => {
-    const headers = { Origin: origin, ...(address ? { 'CF-Connecting-IP': address } : {}) };
-    const ws = new WebSocket(`${cf.base.replace('http', 'ws')}/signal`, { headers });
+    const headers = { Origin: origin, ...(address ? { 'CF-Connecting-IP': address } : {}), ...more };
+    const ws = new WebSocket(`${base.replace('http', 'ws')}/signal`, { headers });
     const page = { ws, inbox: [], waiters: [], pings: 0, closed: null };
     const deliver = () => {
       for (const w of page.waiters.slice()) {
@@ -315,6 +316,38 @@ async function checkNearby(cf) {
   for (const page of pages) page.ws.close();
 }
 
+// Stage 46: the site says a visitor came through Tor in Ephera-Tor, from Cloudflare's own mark
+// (country T1), and a visitor cannot say so itself: the header it writes is taken off. Told
+// so, the rooms show that device to nobody nearby.
+async function checkTor(cf) {
+  const address = '203.0.113.9';
+  const said = { 'Ephera-Tor': '1' };
+  const pages = [await open(cf, { address, headers: said }), await open(cf, { address })];
+  const ids = [];
+  for (const page of pages) {
+    page.ws.send(JSON.stringify({ type: 'nearby-join', device: 'phone' }));
+    ids.push((await take(page, 'nearby-you')).id);
+  }
+  let peers = [];
+  const deadline = Date.now() + 5000;
+  while (!peers.includes(ids[0]) && Date.now() < deadline) {
+    peers = ((await take(pages[1], 'nearby-peers')).peers || []).map((p) => p.id);
+  }
+  assert.deepStrictEqual(peers, [ids[0]], 'a visitor that says it came through Tor is grouped as any other');
+
+  const tor = await open(cf, { base: cf.workerBase, address, headers: said });
+  tor.ws.send(JSON.stringify({ type: 'nearby-join', device: 'phone' }));
+  assert.deepStrictEqual(await take(tor, 'nearby-off'), { type: 'nearby-off', reason: 'tor' });
+  await sleep(300);
+  assert.ok(!tor.inbox.some((m) => m.type === 'nearby-you' || m.type === 'nearby-peers'), 'a device through Tor was grouped');
+  pages[1].ws.send(JSON.stringify({ type: 'nearby-leave' }));
+  pages[1].ws.send(JSON.stringify({ type: 'nearby-join', device: 'phone' }));
+  await take(pages[1], 'nearby-you');
+  peers = ((await take(pages[1], 'nearby-peers')).peers || []).map((p) => p.id);
+  assert.ok(!peers.some((id) => !ids.includes(id)), 'a device through Tor was shown nearby');
+  for (const page of [...pages, tor]) page.ws.close();
+}
+
 async function checkBadSettings() {
   const cf = await startSite({ ICE_SERVERS_JSON: 'not json' });
   try {
@@ -347,6 +380,8 @@ async function main() {
     console.log('  a page that stops answering pings is let go; one that answers stays');
     await checkNearby(cf);
     console.log('  devices on one network see each other, and only them');
+    await checkTor(cf);
+    console.log('  a device through Tor, as Cloudflare marks it, is shown to nobody nearby; nobody can claim it');
     await checkMoved(cf);
     console.log("  the Worker's own address sends visitors on to the site");
   } finally {

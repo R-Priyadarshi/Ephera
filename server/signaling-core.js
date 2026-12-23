@@ -261,18 +261,21 @@ function isCloudflareAddress(value) {
   return family !== 0 && CLOUDFLARE.check(ip, family === 6 ? 'ipv6' : 'ipv4');
 }
 
+// The address the outermost trusted proxy saw the request come from: '' when none is trusted.
+function trustedEntry(req, trustedProxyHops) {
+  const hops = parseTrustedProxyHops(trustedProxyHops, 0);
+  if (hops <= 0) return '';
+  const chain = forwardedForChain(req && req.headers ? req.headers : null);
+  return chain.length === 0 ? '' : stripForwardedPort(chain[Math.max(0, chain.length - hops)]);
+}
+
 function getClientIp(req, trustedProxyHops = 0) {
   const remote = rateLimitKeyForAddress(req && req.socket && typeof req.socket.remoteAddress === 'string'
     ? req.socket.remoteAddress
     : '') || 'unknown';
 
-  const hops = parseTrustedProxyHops(trustedProxyHops, 0);
-  if (hops <= 0) return remote;
-
-  const chain = forwardedForChain(req && req.headers ? req.headers : null);
-  if (chain.length === 0) return remote;
-
-  const entry = stripForwardedPort(chain[Math.max(0, chain.length - hops)]);
+  const entry = trustedEntry(req, trustedProxyHops);
+  if (!entry) return remote;
   // Only a request that a trusted proxy saw arrive from Cloudflare carries Cloudflare's word:
   // from anywhere else the header is whatever the sender wrote.
   if (isCloudflareAddress(entry)) {
@@ -280,6 +283,15 @@ function getClientIp(req, trustedProxyHops = 0) {
     if (visitor) return visitor;
   }
   return rateLimitKeyForAddress(entry) || remote;
+}
+
+// Stage 46: whether the visitor came through Tor, whose exits many strangers share. Cloudflare
+// marks such a visitor with the country code T1, believed on the same terms as its address;
+// the Cloudflare copy of the rooms is told in req.tor.
+function cameThroughTor(req, trustedProxyHops = 0) {
+  if (req && req.tor === true) return true;
+  const entry = trustedEntry(req, trustedProxyHops);
+  return !!entry && isCloudflareAddress(entry) && req.headers['cf-ipcountry'] === 'T1';
 }
 
 function effectiveRequestProtocol(req) {
@@ -830,6 +842,7 @@ function attachSignaling(wss, options = {}) {
     }
 
     const clientIp = getClientIp(req, trustedProxyHops);
+    const viaTor = cameThroughTor(req, trustedProxyHops);
     if ((ipConnectionCounts.get(clientIp) || 0) >= maxConnectionsPerIp) {
       dropSocket(socket, 1013);
       return;
@@ -1295,7 +1308,10 @@ function attachSignaling(wss, options = {}) {
         }
 
         case 'nearby-join':
-          nearby.join(socket, clientIp, message.device);
+          // Devices are seen nearby by their address. Through Tor that is a stranger's too, far
+          // away: such a device is not grouped with anyone, and is told so.
+          if (viaTor) safeSend(socket, { type: 'nearby-off', reason: 'tor' });
+          else nearby.join(socket, clientIp, message.device);
           break;
 
         case 'nearby-leave':

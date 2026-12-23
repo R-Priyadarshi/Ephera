@@ -158,6 +158,7 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
 - `client/nearby.js`
   - Stage 32: `NearbyClient`, the connection that shows devices on the same network while
     the first screen is open, asks and answers, and hands over or joins a room.
+    Stage 46: off for a visit through Tor, which the rooms answer with `nearby-off`.
 - `client/offer.js`
   - Stage 33: the offer a batch is announced with (names, sizes, small pictures), read with
     hard limits, and `OfferAdmission`, which lets in only the files an accepted offer lists.
@@ -210,6 +211,13 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
   - Stage 45: `SealSheet`, the sheet on the first screen that seals and opens: the files, the
     words, where the bytes go (a file the person names, or download mode's memory), and
     letting everything go when it closes.
+- `client/sealed-note.js`
+  - Stage 46: sealed notes. A note of up to 1,000 bytes, padded to one of five sizes and
+    sealed with a sealed file's words and key into the `#note=` fragment of a link; opening it
+    refuses each way a link can be wrong with a `SealedError`.
+- `client/note-sheet.js`
+  - Stage 46: `NoteSheet`, the sheet that seals a note into a link and opens one, from the
+    page's own address or a pasted link, and clears everything when it closes.
 - `client/route.js`
   - Stage 28: whether a connection is direct or goes through a relay, from the candidate pair
     in use in the connection's own statistics. Candidate types only.
@@ -390,6 +398,9 @@ All tests here run against the real engine stack using loopback transports (fast
     refused, impossible on a phone or in a browser that throws, and taken back.
 - `client/test/sealed.test.js`
   - Stage 45: sealed files round trip, and every change, cut, swap or wrong word is refused.
+- `client/test/sealed-note.test.js`
+  - Stage 46: sealed notes round trip at every size, and every changed byte, cut, padding,
+    version, round count or wrong word is refused.
 
 ## `server/` (Stateless Signaling)
 
@@ -401,6 +412,8 @@ All tests here run against the real engine stack using loopback transports (fast
   - Stage 35: the signaling protocol, apart from any one kind of server (`attachSignaling`):
     everything listed under `server/signaling.js` below. Runs on `ws` here and on a Durable
     Object on Cloudflare (`cloudflare/worker/worker.js`), where pings are `{"type":"ping"}` messages.
+    Stage 46: `cameThroughTor()`, from the mark the Worker passes on, or behind a trusted
+    Cloudflare proxy from `CF-IPCountry: T1`; such a visitor is shown to nobody as nearby.
 - `server/runtime-config.js`, `server/security-headers.js`
   - Stage 35: the ICE/TURN settings behind `/runtime-config`, and the headers every response
     carries, shared by `server/serve.js` and the Cloudflare copy. Stage 43: `RELAY` (on unless

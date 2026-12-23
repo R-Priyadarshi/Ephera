@@ -2,6 +2,39 @@
 
 ## 2026-12-23
 
+### Talk live, sealed notes, and Tor Browser (Stage 46)
+
+- **Talk live.** Once a device is connected, next to Send, on a phone or a computer: a call by
+  voice, with video if you like, and no account or phone number. The other device rings, and
+  nothing is sent until it presses Answer; a call nobody answers stops after 45 seconds and
+  says so on both. Mute, Camera on and, with two cameras, Switch camera; Hang up ends it for
+  both, and so does a dropped connection, with the microphone and the camera off at once. One
+  device at a time, a screen can be shown during it, and files keep moving. The call goes
+  straight between the two, inside the connection the security code checks, and nothing of it
+  is recorded. It is not offered through Ephera's relay, and a device on an older Ephera is
+  told to reload.
+- **Sealed notes.** On the first screen, Seal a note locks a few lines of text, up to 1,000
+  bytes, with seven words made for it, into a link. The note travels inside the link, after
+  the #, which browsers never send to a server: nothing stores it, and whatever carries the
+  link sees only sealed text. The words and the key are a sealed file's (72 bits, 600,000
+  rounds of PBKDF2, AES-256-GCM), and the note is padded to one of five sizes, so the link's
+  length says little about it. Opening the link asks for the words, and Ephera takes the note
+  out of the address bar at once; Open a note takes a link that came as text. The note is
+  shown on the device only and is gone from the page when the sheet closes. A link cannot
+  delete itself once read, and the page says so.
+- **Tor Browser, and any browser with WebRTC turned off.** Ephera's relay now carries the whole
+  connection, sealed end to end: rooms are made and joined, and files and messages go, as
+  anywhere else, and both devices say the route. Talk live and Show my screen, which need
+  WebRTC, are not offered, and the other device says why. Cloudflare marks visits that come
+  through Tor, and only that mark counts: the rooms then keep nearby devices off, as many
+  people share each Tor address. Where a browser gives pages blank pictures, as Tor Browser
+  does against tracking, Black out or crop and smaller copies say they cannot work, photos go
+  as they are, and the camera takes no blank photo.
+- **Fixed:** stopping a shown screen at the moment the other device pressed Watch could leave
+  the next screen unable to show. A request to watch, or to answer a call, now gets exactly one
+  reply, and requests that cross are settled in turn.
+- The landing page, the guide, and the Privacy and Terms pages say all of this, in Hindi too.
+
 ### Sealed files, Show only for more than photos, and Show my screen (Stage 45)
 
 - **Sealed files, for when the other person is not there now.** On the first screen, with no

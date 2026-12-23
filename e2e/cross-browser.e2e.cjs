@@ -20,9 +20,20 @@
  * whose picture has to move on the other side. WebKit's test build makes no frames from a
  * canvas, so where it shows its screen the check ends at the picture being sent.
  *
+ * Then each pairing talks live both ways (Stage 46): one rings, the other answers, and each
+ * hears the other, by the browser's own count of the sound that arrives. The microphone is a
+ * tone, and every microphone is off once the call ends.
+ *
  * Then each engine connects once more as the host with its address hidden, so through
- * Ephera's relay (Stage 43), to the next engine, and the same files go both ways. A screen
- * is not offered there: the relay carries data only.
+ * Ephera's relay (Stage 43), to the next engine, and the same files go both ways. Neither a
+ * screen nor a call is offered there: the relay carries data only.
+ *
+ * Then a Firefox set up as Tor Browser is at its Safer level (WebRTC, the camera and the
+ * microphone off; fingerprinting resisted, which gives pages blank pictures; no JIT) connects
+ * to each engine through Ephera's relay, as the host and as the device that joins, and the
+ * same files go both ways (Stage 46).
+ *
+ * And a note sealed in each engine, the Tor-like Firefox among them, opens in every other.
  *
  * Before the pairings, each engine walks through the front door on its own:
  * the landing page behind the intro that opens by itself, the landing page
@@ -253,6 +264,92 @@ function fakeScreen() {
   };
 }
 
+// In place of the microphone: a steady tone. Its tracks are kept, to see that a call turns
+// them off when it ends.
+function fakeMicrophone() {
+  if (!navigator.mediaDevices || window.__micTracks) return;
+  window.__micTracks = [];
+  navigator.mediaDevices.getUserMedia = async (constraints) => {
+    if (!constraints || !constraints.audio || constraints.video) throw new DOMException('Only a microphone here', 'NotFoundError');
+    const ctx = new AudioContext();
+    const tone = ctx.createOscillator();
+    const sink = ctx.createMediaStreamDestination();
+    tone.connect(sink);
+    tone.start();
+    window.__micTracks.push(...sink.stream.getAudioTracks());
+    return sink.stream;
+  };
+}
+
+// Every connection a call is described on, kept to read the browser's own statistics.
+function keepConnections() {
+  if (window.__pcs) return;
+  window.__pcs = new Set();
+  const proto = RTCPeerConnection.prototype;
+  for (const name of ['setLocalDescription', 'setRemoteDescription']) {
+    const native = proto[name];
+    proto[name] = function keep(...args) {
+      window.__pcs.add(this);
+      return native.apply(this, args);
+    };
+  }
+}
+
+function soundPacketsIn(page) {
+  return page.evaluate(async () => {
+    let packets = 0;
+    for (const pc of window.__pcs || []) {
+      if (pc.connectionState === 'closed') continue;
+      (await pc.getStats()).forEach((report) => {
+        if (report.type === 'inbound-rtp' && (report.kind || report.mediaType) === 'audio') packets += report.packetsReceived || 0;
+      });
+    }
+    return packets;
+  });
+}
+
+// Sound keeps arriving: at least 20 more packets, 0.4 s of it, within 7.5 s.
+async function hearsTheOther(what, page) {
+  const start = await soundPacketsIn(page);
+  let now = start;
+  for (let i = 0; i < 30 && now - start < 20; i++) {
+    await page.waitForTimeout(250);
+    now = await soundPacketsIn(page);
+  }
+  assert.ok(now - start >= 20, `${what}: ${now - start} packets of sound arrived`);
+}
+
+// One side calls and the other answers, and each hears the other; then the one called hangs
+// up, and every microphone is off. Then the other way, and the one calling hangs up.
+async function callBothWays(label, a, b) {
+  for (const [caller, callee, ender] of [[a, b, b], [b, a, b]]) {
+    const what = `${label}: ${caller.engine.name} calls ${callee.engine.name}`;
+    for (const side of [caller, callee]) {
+      await side.page.evaluate(fakeMicrophone);
+      await side.page.evaluate(keepConnections);
+    }
+    await caller.page.waitForFunction(() => {
+      const button = document.getElementById('talk-live');
+      return !button.hidden && !button.disabled && button.textContent === 'Talk live';
+    }, null, { timeout: 10_000 });
+    await caller.page.locator('#talk-live').click();
+    await callee.page.locator('#call-answer').waitFor({ state: 'visible', timeout: 10_000 });
+    await callee.page.locator('#call-answer').click();
+    for (const side of [caller, callee]) {
+      await side.page.waitForFunction(() => !document.getElementById('call-clock').hidden, null, { timeout: 20_000 })
+        .catch((err) => { throw new Error(`${what}: not live on ${side.engine.name} (${String(err && err.message ? err.message : err).split('\n')[0]})`); });
+    }
+    await hearsTheOther(`${what}, heard by ${callee.engine.name}`, callee.page);
+    await hearsTheOther(`${what}, heard by ${caller.engine.name}`, caller.page);
+    await ender.page.locator('#call-end').click();
+    for (const side of [caller, callee]) {
+      await side.page.waitForFunction(() => document.getElementById('call-view').hidden, null, { timeout: 10_000 });
+      const left = await side.page.evaluate(() => window.__micTracks.filter((track) => track.readyState !== 'ended').length);
+      assert.strictEqual(left, 0, `${what}: a microphone stayed on in ${side.engine.name} after the call`);
+    }
+  }
+}
+
 // One side shows its screen and the other watches it move, then stops; then the other way.
 async function screenBothWays(label, a, b) {
   for (const [sharer, viewer] of [[a, b], [b, a]]) {
@@ -362,12 +459,18 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
       ].join('\n'));
     }
 
-    if (hideAddress) {
-      await hostPage.waitForFunction(
-        () => document.getElementById('product-signal-label').textContent === 'Connected, your address hidden',
-        null,
-        { timeout: 15_000 },
-      );
+    // Through Ephera's relay, each says so: a device that hides its address, or has no WebRTC,
+    // that its address is hidden, and the other that it goes through a relay.
+    const relayed = hideAddress || !host.caps.webrtc || !joiner.caps.webrtc;
+    if (relayed) {
+      for (const [page, engine] of [[hostPage, host], [joinPage, joiner]]) {
+        const own = (engine === host && hideAddress) || !engine.caps.webrtc;
+        await page.waitForFunction(
+          (text) => document.getElementById('product-signal-label').textContent === text,
+          own ? 'Connected, your address hidden' : 'Connected through a relay',
+          { timeout: 15_000 },
+        );
+      }
     }
 
     // The folder choice must only be offered where the browser can honour it.
@@ -398,16 +501,20 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
       ];
       backward = await sendAndVerify({ label: `${label} (joiner sends)`, from: joinPage, to: hostPage, files: backwardFiles });
 
-      // 5. A screen, both ways; never through Ephera's relay.
-      if (hideAddress) {
-        for (const page of [hostPage, joinPage]) {
-          await page.waitForFunction(() => {
-            const button = document.getElementById('show-screen');
-            return !button.hidden && button.disabled && button.title === 'Not through Ephera’s relay: it carries files and messages only';
-          }, null, { timeout: 10_000 });
+      // 5. A screen and a call, both ways; never through Ephera's relay, and not even offered
+      //    where there is no WebRTC.
+      if (relayed) {
+        for (const [page, engine] of [[hostPage, host], [joinPage, joiner]]) {
+          await page.waitForFunction((webrtc) => ['show-screen', 'talk-live'].every((id) => {
+            const button = document.getElementById(id);
+            return webrtc
+              ? !button.hidden && button.disabled && button.title === 'Not through Ephera’s relay: it carries files and messages only'
+              : button.hidden;
+          }), engine.caps.webrtc, { timeout: 10_000 });
         }
       } else {
         await screenBothWays(label, { page: hostPage, engine: host }, { page: joinPage, engine: joiner });
+        await callBothWays(label, { page: hostPage, engine: host }, { page: joinPage, engine: joiner });
       }
     } catch (err) {
       const [hostView, joinView] = await Promise.all([snapshot(hostPage), snapshot(joinPage)]);
@@ -427,10 +534,105 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
     assert.deepStrictEqual(joinErrors, [], `${label}: errors in the ${joiner.name} console`);
 
     const rate = (r) => `${(r.bytes / (1024 * 1024)).toFixed(1)} MiB in ${(r.ms / 1000).toFixed(1)}s`;
-    console.log(`PASS ${label}: host sent ${rate(forward)}, joiner sent ${rate(backward)}, all hashes match${hideAddress ? ', no screen through the relay' : ', a screen shown both ways'}`);
+    console.log(`PASS ${label}: host sent ${rate(forward)}, joiner sent ${rate(backward)}, all hashes match${relayed ? ', no screen or call through the relay' : ', a screen shown and a call made both ways'}`);
   } finally {
     await hostContext.close().catch(() => {});
     await joinContext.close().catch(() => {});
+  }
+}
+
+// A Firefox set up as Tor Browser 16 is at its Safer level, from Tor Browser's own settings:
+// WebRTC, the camera and the microphone off, and fingerprinting resisted, which among much else
+// gives pages a blank picture for what they draw (000-tor-browser.js); and no JIT, MathML,
+// Graphite or SVG fonts (SecurityLevel.sys.mjs), nor, as NoScript does, WebAssembly or fonts
+// from the site. Safer is Standard and more, so what works here works at Standard too.
+const TOR_BROWSER_SAFER = {
+  'media.peerconnection.enabled': false,
+  'media.navigator.enabled': false,
+  'privacy.resistFingerprinting': true,
+  'javascript.options.ion': false,
+  'javascript.options.baselinejit': false,
+  'javascript.options.native_regexp': false,
+  'javascript.options.asmjs': false,
+  'javascript.options.wasm': false,
+  'mathml.disabled': true,
+  'gfx.font_rendering.graphite.enabled': false,
+  'gfx.font_rendering.opentype_svg.enabled': false,
+  'gfx.downloadable_fonts.enabled': false,
+};
+
+async function launchTorLike(playwright, baseUrl) {
+  const browser = await playwright.firefox.launch({ headless: true, firefoxUserPrefs: TOR_BROWSER_SAFER });
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/healthz`, { waitUntil: 'domcontentloaded' });
+    const caps = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ff0000';
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return {
+        webrtc: typeof RTCPeerConnection === 'function',
+        media: !!navigator.mediaDevices,
+        wasm: typeof WebAssembly === 'object',
+        folderPicker: typeof window.showDirectoryPicker === 'function',
+        subtle: !!(window.crypto && window.crypto.subtle),
+        red: r > 200 && g < 60 && b < 60,
+      };
+    });
+    assert.strictEqual(caps.webrtc, false, 'WebRTC is still on in the Firefox set up as Tor Browser');
+    assert.strictEqual(caps.media, false, 'The camera and microphone are still offered in the Firefox set up as Tor Browser');
+    assert.strictEqual(caps.wasm, false, 'WebAssembly is still on in the Firefox set up as Tor Browser');
+    assert.strictEqual(caps.red, false, 'The Firefox set up as Tor Browser reads back what it draws');
+    console.log('engine tor-safer: Firefox as Tor Browser at Safer: WebRTC, camera and microphone off, blank pictures, no JIT');
+    return { name: 'tor-safer', browser, caps };
+  } finally {
+    await context.close();
+  }
+}
+
+// A note sealed in one engine opens in every other: the same words, the same bytes.
+async function sealedNotesAcross(baseUrl, engines) {
+  const NOTE = 'Account 0123 4567 8901, IFSC SBIN0000001\nखाता — 🔐 and a second line';
+  const pages = new Map();
+  try {
+    for (const engine of engines) {
+      const context = await engine.browser.newContext({ viewport: { width: 1280, height: 900 } });
+      pages.set(engine, { context, errors: [] });
+    }
+    for (const sealer of engines) {
+      const page = await pages.get(sealer).context.newPage();
+      watchErrors(page, pages.get(sealer).errors);
+      await page.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'domcontentloaded' });
+      await page.locator('#note-start').click();
+      await page.locator('#note-text').fill(NOTE);
+      await page.locator('#note-go').click();
+      await page.locator('#note-made').waitFor({ state: 'visible', timeout: 20_000 });
+      const link = await page.locator('#note-link').textContent();
+      const words = await page.locator('#note-words').textContent();
+      await page.close();
+      for (const opener of engines) {
+        if (opener === sealer) continue;
+        const what = `a note sealed in ${sealer.name}, opened in ${opener.name}`;
+        const reader = await pages.get(opener).context.newPage();
+        watchErrors(reader, pages.get(opener).errors);
+        await reader.goto(link, { waitUntil: 'domcontentloaded' });
+        await reader.locator('#note-open-words').waitFor({ state: 'visible', timeout: 15_000 });
+        assert.ok(!/note=/.test(await reader.evaluate(() => location.href)), `${what}: the note stayed in the address bar`);
+        await reader.locator('#note-open-words').fill(words);
+        await reader.locator('#note-open-go').click();
+        await reader.locator('#note-shown-box').waitFor({ state: 'visible', timeout: 20_000 })
+          .catch(async () => { throw new Error(`${what}: not opened (${await reader.locator('#note-state').textContent()})`); });
+        assert.strictEqual(await reader.locator('#note-shown').textContent(), NOTE, `${what}: the note changed`);
+        await reader.close();
+      }
+    }
+    for (const [engine, { errors }] of pages) assert.deepStrictEqual(errors, [], `sealed notes: errors in the ${engine.name} console`);
+    console.log(`PASS sealed notes: each sealed in ${engines.map((e) => e.name).join(', ')} and opened in every other`);
+  } finally {
+    for (const { context } of pages.values()) await context.close().catch(() => {});
   }
 }
 
@@ -448,6 +650,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${app.port}`;
   let engines = [];
   let skipped = [];
+  let torBrowser = null;
 
   try {
     ({ engines, skipped } = await launchEngines(playwright, { names: ENGINES, required: REQUIRED, baseUrl }));
@@ -458,6 +661,10 @@ async function main() {
     for (const engine of engines) {
       await runFrontDoor({ baseUrl, engine });
     }
+
+    const torLike = engines.some((e) => e.name === 'firefox') ? await launchTorLike(playwright, baseUrl) : null;
+    if (torLike) torBrowser = torLike.browser;
+    await sealedNotesAcross(baseUrl, torLike ? [...engines, torLike] : engines);
 
     // Every ordered pair of different engines, so each one is exercised both
     // as the device that creates the room and as the one that joins it.
@@ -477,10 +684,19 @@ async function main() {
       await runPair({ baseUrl, host, joiner, byCode: false, hideAddress: true });
       ran += 1;
     }
+    // Without WebRTC, as in Tor Browser: as the host by link, and joining by code.
+    if (torLike) {
+      for (const other of engines) {
+        await runPair({ baseUrl, host: torLike, joiner: other, byCode: false });
+        await runPair({ baseUrl, host: other, joiner: torLike, byCode: true });
+        ran += 2;
+      }
+    }
 
     console.log(`PASS cross-browser gate: ${ran} pairing(s) across ${engines.map((e) => e.name).join(', ')}${skipped.length ? `; skipped ${skipped.map((s) => s.name).join(', ')}` : ''}`);
   } finally {
     for (const engine of engines) await engine.browser.close().catch(() => {});
+    if (torBrowser) await torBrowser.close().catch(() => {});
     await stopProcess(app.proc);
   }
 }

@@ -272,6 +272,7 @@ export {
   SEAL_ROUNDS,
   SEAL_WORDS,
   SealedError,
+  deriveKey,
   isSealWords,
   looksSealed,
   makeSealWords,

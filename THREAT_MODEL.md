@@ -478,6 +478,31 @@ for over that connection's data channel.
 | Watch through Ephera's relay | Not offered; the relay carries data only |
 | Large or malformed screen messages | 16 KiB at most, only in the reserved domain and only on a checked connection; anything else ends the connection as any bad frame does |
 
+### 2.13 Talk live, sealed notes, browsers without WebRTC (Stage 46)
+
+A call sends sound and, once asked for, a picture as WebRTC media on the connection the
+security code checks; its messages go over that connection's data channel, as a screen's do. A
+sealed note is made and opened on the device: seven words drawn by the page (72 bits),
+PBKDF2-HMAC-SHA-256 with 600,000 rounds and a new 16-byte salt, and AES-256-GCM over the note
+padded to one of five sizes, with the 18-byte header as associated data; the result is the
+link's fragment. A browser without WebRTC connects only through Ephera's relay (Stage 43), with
+everything sealed end to end.
+
+| Attack | Outcome |
+|--------|---------|
+| Call a device that did not ask | It rings first; nothing is sent until it presses Answer, and Decline or 45 seconds send nothing |
+| Answer a call nobody made | A `pickup` is taken only for the call this device is making to that one; anything else gets `hangup` |
+| Turn on a microphone or camera from the other device | Only a press on this device turns either on; the other device can only ring |
+| Learn an address from a call's descriptions | They carry no candidates: the call goes the way the connection already does |
+| Talk through Ephera's relay | Not offered; the relay carries data only |
+| Read a sealed note from a server, a proxy or a link preview | The note is only the fragment, which browsers never send; the page makes no request with it, and a preview fetches the page without it |
+| Open a note without the words | 72 bits, and each guess costs 600,000 rounds of HMAC-SHA-256 |
+| Change a note's link on the way | Any changed byte fails the opening; a link cut short or padded wrong is called damaged |
+| Guess a note from its link | The link tells only which of five sizes the note was padded to |
+| Make a link that holds the page for minutes | Rounds outside 100,000 to 10,000,000, or a size not among the five, are refused before any work |
+| See strangers through Tor as nearby | A visit Cloudflare marks as through Tor is shown to nobody and shown nobody; a visitor's own claim of the mark is dropped by the site |
+| Learn a Tor user's own address | The rooms and the relay see a Tor exit; the other device sees the relay's address |
+
 ---
 
 ## 3. Memory Safety Analysis
@@ -714,6 +739,9 @@ connect by swapping QR codes (Stage 36)
 | That a screen shown cannot be recorded | The watching device can record its own screen; Ephera records nothing (Stage 45) |
 | That a screen is quantum-safe | It has WebRTC's own encryption, not Ephera's layer: frame-level encryption is not in every browser yet (Stage 45) |
 | That lost words for a sealed file can be found | Nobody holds them, Ephera included |
+| That a call cannot be recorded | Either device can record what it plays; Ephera records nothing (Stage 46) |
+| That a call is quantum-safe | It has WebRTC's own encryption, not Ephera's layer, as a screen does (Stage 46) |
+| That a sealed note's link forgets itself | It cannot: anyone with the link and the words can open it again, and the link stays wherever it was sent (Stage 46) |
 | That clearing a page clears what was saved | A page that clears itself clears what it shows and holds; files saved or downloaded stay where they were put, and the browser's list of downloads is the browser's |
 | That every harmful file is caught | Only a file dressed as something it is not is named; Ephera is not a virus scanner |
 

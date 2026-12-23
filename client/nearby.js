@@ -41,11 +41,13 @@ export class NearbyClient {
     this.wanted = false;
     this.failures = 0;
     this.retryTimer = null;
+    // Stage 46: why the server will not show this device nearby ('tor'), for the page's life.
+    this.unavailable = '';
     this._reset();
   }
 
   _reset() {
-    this.state = { on: false, self: null, peers: [], asking: null, asked: null, note: '' };
+    this.state = { on: false, self: null, peers: [], asking: null, asked: null, note: '', unavailable: this.unavailable };
   }
 
   _emit() {
@@ -58,7 +60,7 @@ export class NearbyClient {
 
   start() {
     this.wanted = true;
-    if (this.ws || this.retryTimer) return;
+    if (this.ws || this.retryTimer || this.unavailable) return;
     let ws;
     try {
       ws = new this.WebSocketImpl(this.url);
@@ -156,6 +158,20 @@ export class NearbyClient {
         const self = readDevice({ ...msg, device: this.device });
         if (self) s.self = self;
         s.on = true;
+        break;
+      }
+      // Stage 46: the server does not group this device with others, as it comes through Tor,
+      // whose users share a few addresses with strangers far away. Nothing more is asked.
+      case 'nearby-off': {
+        this.unavailable = msg.reason === 'tor' ? 'tor' : 'off';
+        const ws = this.ws;
+        this.ws = null;
+        if (ws) {
+          ws.onmessage = null;
+          ws.onclose = null;
+          try { ws.close(); } catch {}
+        }
+        this._reset();
         break;
       }
       case 'nearby-peers': {

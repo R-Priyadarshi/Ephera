@@ -64,6 +64,9 @@ export const DEFAULT_FEATURES = Object.freeze([
   // A device can watch the other one's screen, negotiated over the connection itself
   // (Stage 45). Optional: a peer that does not advertise it is never asked to watch.
   'screen-v1',
+  // A live call, negotiated over the connection itself as a screen is (Stage 46). Optional: a
+  // peer that does not advertise it is never called.
+  'call-v1',
 ]);
 
 export const FEATURE_FLOW_CONTROL = 'flow-v1';
@@ -79,6 +82,7 @@ export const FEATURE_LINK_KEY = 'link-key-v1';
 export const FEATURE_VIEW = 'view-once-v1';
 export const FEATURE_VIEW_MEDIA = 'view-media-v1';
 export const FEATURE_SCREEN = 'screen-v1';
+export const FEATURE_CALL = 'call-v1';
 
 export function peerSupportsFeature(peerCaps, feature) {
   const caps = sanitizeCapabilities(peerCaps);

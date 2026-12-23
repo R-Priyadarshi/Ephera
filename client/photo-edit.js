@@ -28,6 +28,29 @@ function clampRect(a, b, width, height) {
 }
 
 /**
+ * Whether this browser hands back what a page draws (Stage 46). Tor Browser, and Firefox when
+ * told to resist fingerprinting, give a blank picture instead unless the person allows it,
+ * and a photo made from one would go out blank. The slight noise Firefox's own protection
+ * adds does not count against it.
+ */
+export function canvasReadsBack() {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2;
+    canvas.height = 1;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 1, 1);
+    ctx.fillStyle = '#0000ff';
+    ctx.fillRect(1, 0, 1, 1);
+    const [r0, g0, b0, , r1, g1, b1] = ctx.getImageData(0, 0, 2, 1).data;
+    return r0 > 200 && g0 < 60 && b0 < 60 && r1 < 60 && g1 < 60 && b1 > 200;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The photo as it will be sent: `boxes` blacked out, cut to `crop`, at most `maxSide`
  * pixels on its longer side. Resolves to a File, or null if the browser could not write it.
  */
