@@ -14,7 +14,7 @@ export default function FinalCta({ onLaunchDashboard, scrollToSection }) {
           <div className="mx-auto max-w-3xl text-center">
             <h2 className="landing-title">Send your first file.</h2>
             <p className="landing-copy-soft mx-auto mt-6 max-w-xl text-center">
-              Create a room, open the invite on the other device, and press Send. It takes about a minute.
+              Create a room and open the invite on the other device. Then send, write, talk or show your screen. It takes about a minute.
             </p>
             <div className="mt-9 flex flex-col items-center justify-center gap-4 sm:flex-row">
               <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-primary">

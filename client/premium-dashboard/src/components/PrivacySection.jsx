@@ -37,7 +37,7 @@ const groups = [
       ['A fingerprint for every file', 'Both screens show the same fingerprint when what arrived is exactly what was sent.'],
       ['Disguised files caught', 'A program dressed up as a photo or a document is pointed out before you accept it.'],
       ['Black out before sending', 'Cover a face, a name or a number with solid black, or crop, on your own device. Unlike a blur, nothing under it can be brought back.'],
-      ['Your screen, when you choose', 'Show your screen live to a connected device. Nothing is sent until it presses Watch, you pick what it sees, and Ephera records nothing of it.'],
+      ['Your screen, when you choose', 'Show your screen live to a connected device. Nothing is sent until it presses Watch, you pick what it sees, and Ephera records nothing of it. A phone, whose browser cannot show its screen live, sends a recording of it to be seen once.'],
       ['Talk live', 'Call a connected device, with voice or video. It rings first, the call goes straight between the two, encrypted, and nothing of it is recorded. No account, no phone number.']
     ]
   }
@@ -61,7 +61,7 @@ export default function PrivacySection() {
           <p className="landing-kicker">Privacy</p>
           <h2 className="landing-title mt-4">Nobody in between. Nothing left behind.</h2>
           <p className="landing-body mt-6 max-w-[40rem]">
-            Files go from one device to the other, and that is all. Here is what protects them on the way, and where the limits are.
+            Files, messages, calls and screens go from one device to the other, and that is all. Here is what protects them on the way, and where the limits are.
           </p>
         </div>
 
@@ -93,7 +93,7 @@ export default function PrivacySection() {
               <li key={limit}>{limit}</li>
             ))}
           </ul>
-          <p className="landing-card-title mt-7">Ephera moves files. It does not keep them.</p>
+          <p className="landing-card-title mt-7">Ephera carries what you send and say. It keeps none of it.</p>
         </div>
       </div>
     </section>

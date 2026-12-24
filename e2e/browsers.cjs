@@ -212,6 +212,26 @@ async function snapshot(page) {
   }
 }
 
+// Cards and rows rise in as they arrive (Stage 48), and a person presses a button once it has
+// come to rest. Pressed while it still moves, Playwright scrolls to it again, smoothly on this
+// page, and WebKit and Firefox can then lose the press.
+function settled(page) {
+  return page.evaluate(() => Promise.race([
+    Promise.all(document.getAnimations()
+      .filter((a) => a.effect && a.effect.getComputedTiming().iterations !== Infinity)
+      .map((a) => a.finished.catch(() => {}))),
+    new Promise((resolve) => { setTimeout(resolve, 3000); }),
+  ]));
+}
+
+// Brought into view at once first, as a person scrolls to a button before pressing it: when
+// Playwright has to scroll to it, it scrolls as the page does, smoothly.
+async function press(locator, options) {
+  await locator.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await settled(locator.page());
+  await locator.click(options);
+}
+
 async function countDelivered(page) {
   return page.evaluate(() => (document.querySelector('#transfers').textContent.match(/offered it as a download/g) || []).length);
 }
@@ -223,7 +243,7 @@ async function countDelivered(page) {
 async function sendAndVerify({ label, from, to, files }) {
   const deliveredBefore = await countDelivered(from);
 
-  await to.locator('#ready-download').click();
+  await press(to.locator('#ready-download'));
   await from.locator('#file-input').setInputFiles(files);
   await from.waitForFunction(() => !document.querySelector('#send-file').disabled, null, { timeout: 30_000 });
 
@@ -233,14 +253,14 @@ async function sendAndVerify({ label, from, to, files }) {
 
   const startedAt = Date.now();
   try {
-    await from.locator('#send-file').click();
+    await press(from.locator('#send-file'));
     // The receiving device asks before each batch. It lists what is coming, names intact,
     // and a click takes it, in every engine.
     const accept = to.locator('#transfers').getByRole('button', { name: 'Accept', exact: true });
     await accept.waitFor({ state: 'visible', timeout: 30_000 });
     const listed = await to.locator('#transfers .transfer-in .offer-name').allTextContents();
     assert.deepStrictEqual(listed.slice().sort(), files.map((file) => file.name).sort(), `${label}: the offer listed ${JSON.stringify(listed)}`);
-    await accept.click();
+    await press(accept);
     await from.waitForFunction(
       (expected) => (document.querySelector('#transfers').textContent.match(/offered it as a download/g) || []).length >= expected,
       deliveredBefore + files.length,
@@ -321,6 +341,7 @@ function watchRequests(page, baseUrl) {
 module.exports = {
   launchEngines,
   parseList,
+  press,
   sendAndVerify,
   sha256,
   snapshot,

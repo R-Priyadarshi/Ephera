@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Ephera",
   "short_name": "Ephera",
-  "description": "Send files straight from one device to another. No account and no upload: the file goes from your browser to the other one, encrypted, and nothing is kept on a server.",
+  "description": "Send files straight from one device to another, and message, call or share a screen. No account and no upload: encrypted all the way, and nothing is kept on a server.",
   "lang": "en",
   "dir": "ltr",
   "start_url": "/?dashboard=1",

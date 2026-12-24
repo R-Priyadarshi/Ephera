@@ -48,6 +48,8 @@
   --radius-md: 14px;
   --radius-sm: 10px;
   --tap: 44px;
+  /* The quiet lines: of cards, dividers and rows. */
+  --hairline: 1px;
 
   --shadow-card: 0 18px 48px rgba(1, 8, 16, 0.42);
 
@@ -63,26 +65,29 @@
 
 /* Stage 40: the app follows the device. Light when it is set to light, and stronger lines
    and quieter text made louder when it asks for more contrast. Every text colour here is at
-   least 4.5:1 on every surface. The landing page keeps its own colours (landing-react.css). */
+   least 4.5:1 on every surface (client/test/colors.test.js). The landing page keeps its own
+   colours (landing-react.css). Stage 48: the light page is a warm alabaster under pure white
+   cards, drawn with fine lines of a warm brown and warm charcoal text; the accent stays
+   Ephera's teal. */
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f2f6fa;
-    --bg-glow-a: rgba(47, 139, 255, 0.1);
-    --bg-glow-b: rgba(20, 184, 166, 0.08);
+    --bg: #faf9f6;
+    --bg-glow-a: rgba(214, 186, 140, 0.16);
+    --bg-glow-b: rgba(0, 115, 158, 0.05);
 
     --surface: #ffffff;
-    --surface-top: #f8fbfe;
-    --inset: #e9f0f6;
-    --hover: rgba(11, 34, 54, 0.05);
+    --surface-top: #ffffff;
+    --inset: #f3f0ea;
+    --hover: rgba(58, 44, 28, 0.045);
 
-    --line: rgba(15, 45, 75, 0.13);
-    --line-strong: rgba(15, 45, 75, 0.26);
-    --line-bright: rgba(15, 45, 75, 0.4);
-    --wash: #0b2236;
+    --line: rgba(110, 85, 52, 0.14);
+    --line-strong: rgba(110, 85, 52, 0.24);
+    --line-bright: rgba(110, 85, 52, 0.38);
+    --wash: #3a2c1c;
 
-    --text: #0b1b2b;
-    --text-soft: #334a5f;
-    --text-dim: #566b7f;
+    --text: #1f1b16;
+    --text-soft: #4a4239;
+    --text-dim: #6b6258;
 
     --accent: #00739e;
     --accent-bright: #005f84;
@@ -90,15 +95,15 @@
     --mint: #0f766e;
     --ok: #047857;
     --ok-ink: #ffffff;
-    --warn: #a85200;
+    --warn: #a15000;
     --danger: #c0262d;
 
     --ok-wash: rgba(4, 120, 87, 0.1);
-    --warn-wash: rgba(168, 82, 0, 0.1);
+    --warn-wash: rgba(161, 80, 0, 0.1);
     --danger-wash: rgba(192, 38, 45, 0.09);
     --accent-wash: rgba(0, 115, 158, 0.1);
 
-    --shadow-card: 0 12px 32px rgba(15, 45, 75, 0.1);
+    --shadow-card: 0 1px 2px rgba(58, 44, 28, 0.04), 0 14px 32px -18px rgba(58, 44, 28, 0.16);
   }
 
   /* landing-react.css comes later and sets the body's colours for the landing page. */
@@ -120,10 +125,25 @@
 
 @media (prefers-color-scheme: light) and (prefers-contrast: more) {
   :root {
-    --line: rgba(15, 45, 75, 0.42);
-    --line-strong: rgba(15, 45, 75, 0.68);
-    --text-soft: #1d3044;
-    --text-dim: #2f4458;
+    --line: rgba(110, 85, 52, 0.45);
+    --line-strong: rgba(110, 85, 52, 0.7);
+    --text-soft: #2f2a24;
+    --text-dim: #3f382f;
+  }
+}
+
+/* On a sharp screen the light page's quiet lines are one device pixel thin; with more
+   contrast asked for they stay whole. Buttons, fields and choices keep theirs. */
+@media (prefers-color-scheme: light) and (min-resolution: 2dppx),
+  (prefers-color-scheme: light) and (-webkit-min-device-pixel-ratio: 2) {
+  :root {
+    --hairline: 0.5px;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --hairline: 1px;
   }
 }
 
@@ -285,7 +305,7 @@ body.body-shell-dashboard {
   align-items: center;
   gap: 16px;
   padding: 10px 20px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: var(--hairline) solid var(--line);
   background: color-mix(in srgb, var(--bg) 90%, transparent);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
@@ -327,7 +347,7 @@ body.body-shell-dashboard {
   min-height: var(--tap);
   margin-left: auto;
   padding: 6px 14px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: 999px;
   background: var(--inset);
 }
@@ -531,7 +551,7 @@ body.body-shell-dashboard {
   display: grid;
   gap: 8px;
   padding: 14px 16px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-md);
   background: var(--inset);
 }
@@ -754,7 +774,7 @@ body.body-shell-dashboard {
   display: grid;
   gap: 8px;
   padding: 14px 16px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-md);
   background: var(--inset);
 }
@@ -837,7 +857,7 @@ body.body-shell-dashboard {
   place-items: center;
   min-height: min(48vh, 420px);
   overflow: hidden;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-md);
   background: var(--inset);
 }
@@ -896,7 +916,7 @@ body.body-shell-dashboard {
   gap: 4px;
   justify-self: start;
   padding: 4px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: 999px;
   background: var(--inset);
 }
@@ -984,7 +1004,7 @@ body.body-shell-dashboard {
   display: grid;
   gap: 8px;
   padding-top: 14px;
-  border-top: 1px solid var(--line);
+  border-top: var(--hairline) solid var(--line);
 }
 
 .message-actions {
@@ -1035,7 +1055,7 @@ body.body-shell-dashboard {
 }
 
 .btn:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.985);
 }
 
 .btn:disabled {
@@ -1351,7 +1371,7 @@ body.body-shell-dashboard {
   gap: 8px;
   min-width: 0;
   padding: 8px 10px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: 999px;
   color: var(--text-dim);
   font-size: 0.82rem;
@@ -1434,7 +1454,7 @@ body.body-shell-dashboard {
   gap: 14px;
   min-width: 0;
   padding: clamp(18px, 1rem + 1.2vw, 26px);
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-lg);
   background: linear-gradient(180deg, var(--surface-top), var(--surface));
   box-shadow: var(--shadow-card);
@@ -1590,7 +1610,7 @@ body.body-shell-dashboard {
 .hide-address {
   grid-column: 1 / -1;
   padding: 14px 18px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-md);
   background: var(--inset);
 }
@@ -1679,7 +1699,7 @@ body.body-shell-dashboard {
 
 .join-code-box {
   padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: var(--hairline) solid var(--line);
 }
 
 .join-code-row {
@@ -1721,7 +1741,7 @@ body.body-shell-dashboard {
 
 .invite-qr {
   padding: 16px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--wash) 2.5%, transparent);
 }
@@ -1752,7 +1772,7 @@ body.body-shell-dashboard {
 }
 
 .disclosure {
-  border-top: 1px solid var(--line);
+  border-top: var(--hairline) solid var(--line);
 }
 
 .disclosure > summary,
@@ -1799,19 +1819,16 @@ details[open] > summary::before {
 
 /* ---------- Step 3: transfer ---------- */
 
-/* Send runs down the right. Receive is the shorter card, so Live goes under it, and the second
-   row takes whatever more Send needs, which keeps Live close under Receive. */
 .transfer-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: auto 1fr;
   gap: 20px;
   align-items: start;
 }
 
-#send-card {
-  grid-column: 2;
-  grid-row: 1 / span 2;
+/* Live, with its messages, runs under Receive and Send. */
+#live-card {
+  grid-column: 1 / -1;
 }
 
 .choices {
@@ -1833,7 +1850,7 @@ details[open] > summary::before {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 
 .choice::before {
@@ -1859,6 +1876,14 @@ details[open] > summary::before {
 
 .choice:hover:not(:disabled) {
   background: var(--hover);
+}
+
+/* A choice can be pressed as a whole, so it lifts a little under a pointer. */
+@media (hover: hover) {
+  .choice:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.55);
+  }
 }
 
 .choice:disabled {
@@ -2051,6 +2076,8 @@ body[data-drop]::after {
 }
 
 .overall-fill {
+  position: relative;
+  overflow: hidden;
   width: 0;
   height: 100%;
   border-radius: inherit;
@@ -2096,7 +2123,7 @@ body[data-drop]::after {
   gap: 8px;
   min-width: 0;
   padding: 12px 14px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-md);
   background: var(--inset);
 }
@@ -2152,7 +2179,7 @@ body[data-drop]::after {
   flex: none;
   max-width: 100%;
   padding: 3px 8px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: 999px;
   color: var(--text-soft);
   font-size: 0.75rem;
@@ -2325,7 +2352,7 @@ body[data-drop]::after {
 /* ---------- Advanced ---------- */
 
 .advanced {
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--surface) 60%, transparent);
 }
@@ -2350,7 +2377,7 @@ body[data-drop]::after {
 }
 
 .panel {
-  border-top: 1px solid var(--line);
+  border-top: var(--hairline) solid var(--line);
 }
 
 .panel-body {
@@ -2415,7 +2442,7 @@ body[data-drop]::after {
   justify-content: space-between;
   gap: 12px;
   padding: 8px 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: var(--hairline) solid var(--line);
 }
 
 .checklist dt {
@@ -2448,7 +2475,7 @@ body[data-drop]::after {
   max-height: 320px;
   margin: 0;
   padding: 12px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--inset);
   font-family: var(--font-mono);
@@ -2480,7 +2507,7 @@ body[data-drop]::after {
   gap: 8px;
   min-width: 0;
   padding: 12px 14px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-md);
   background: var(--inset);
 }
@@ -2504,7 +2531,7 @@ body[data-drop]::after {
 .ledger-status,
 .ledger-title-pill {
   padding: 2px 8px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: 999px;
   overflow-wrap: anywhere;
 }
@@ -2558,7 +2585,7 @@ body[data-drop]::after {
   gap: 2px;
   max-height: 360px;
   padding: 8px 10px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--inset);
   overflow: auto;
@@ -2701,7 +2728,7 @@ body[data-drop]::after {
 
 .doc-foot {
   padding: 12px 0 40px;
-  border-top: 1px solid var(--line);
+  border-top: var(--hairline) solid var(--line);
   font-size: 0.9rem;
 }
 
@@ -2712,16 +2739,6 @@ body[data-drop]::after {
   .transfer-grid,
   .invite-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  /* One column: Receive, Send, then Live. */
-  .transfer-grid {
-    grid-template-rows: none;
-  }
-
-  #send-card {
-    grid-column: auto;
-    grid-row: auto;
   }
 
   /* Up to a small tablet the brand and the buttons share a row and the status pill gets its
@@ -2838,6 +2855,121 @@ body[data-drop]::after {
   }
 }
 
+/* ---------- Motion (Stage 48) ----------
+   Each screen's cards rise into place as it opens, one after another; a device that connects
+   sends a ring out of the dot; a run that is moving has a soft sheen; a file that arrived gets
+   a tick; and windows fade in. Opacity and transform only, played once but for the sheen, and
+   none of it for people who ask for less motion (below). Closing stays instant, but for a
+   seen-once item, which dissolves (closeSeenOnce). */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.stage-connect > *,
+#invite-card,
+#offline-pair-card,
+#security-card,
+#live-soon,
+.transfer-grid > .card,
+#transfers-card,
+.transfer,
+.call-view,
+.sheet[open] .sheet-panel {
+  animation: rise-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--i, 0) * 45ms) backwards;
+}
+
+.stage-connect > :nth-child(2),
+.transfer-grid > :nth-child(2),
+#security-card {
+  --i: 1;
+}
+
+.stage-connect > :nth-child(3),
+.transfer-grid > :nth-child(3),
+#live-soon {
+  --i: 2;
+}
+
+.stage-connect > :nth-child(4),
+#transfers-card {
+  --i: 3;
+}
+
+.stage-connect > :nth-child(n + 5) {
+  --i: 4;
+}
+
+/* A row added later comes in at once, whatever the card's place. */
+.transfer {
+  --i: 0;
+}
+
+.seen-once,
+.screen-view,
+.sheet[open] {
+  animation: fade-in 0.2s ease-out backwards;
+}
+
+@keyframes ring-out {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent);
+  }
+  60% {
+    box-shadow: 0 0 0 11px color-mix(in srgb, var(--ok) 0%, transparent);
+  }
+}
+
+.conn-pill[data-state="secure"] .conn-dot,
+.conn-pill[data-state="open"] .conn-dot {
+  animation: ring-out 1.1s ease-out;
+}
+
+@keyframes sheen {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.overall-row[data-tone="live"] .overall-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
+  animation: sheen 1.6s ease-in-out infinite;
+}
+
+/* Drawn as a pen would: the short stroke, then the long one. */
+@keyframes tick-draw {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+}
+
+.transfer[data-done] .transfer-status::before {
+  content: "";
+  display: inline-block;
+  width: 0.7em;
+  height: 0.34em;
+  margin: 0 0.55em 0 0.1em;
+  vertical-align: 0.22em;
+  border-left: 2px solid var(--ok);
+  border-bottom: 2px solid var(--ok);
+  transform: rotate(-45deg);
+  animation: tick-draw 0.34s ease-out 0.06s backwards;
+}
+
 /* People who ask for less motion get none, anywhere on the page. */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -2904,7 +3036,7 @@ body[data-drop]::after {
   gap: 12px;
   min-height: var(--tap);
   padding: 8px 6px 8px 12px;
-  border: 1px solid var(--line);
+  border: var(--hairline) solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--inset);
 }

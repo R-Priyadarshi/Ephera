@@ -148,7 +148,17 @@ and the headers the same), and so did the smoke test and every job of `CI`.
 
 Stage 47 (Talk live and Show my screen in a card of their own, Live, which says why a button is
 off) follows on 2026-12-24. Nothing that passes between devices or servers changes; its gates
-are under "Gates".
+are under "Gates". It went live on 2026-12-24 (`dc07fc5`). Only the files were deployed: the
+Worker had not changed. The live check passed (all 72 files and the headers the same), and so
+did the smoke test and every job of `CI`.
+
+Stage 48 (the Live card waiting, greyed out, before a device is connected; messages moved into
+it; where a browser cannot show its screen live, a recording of it sent to be seen once; motion
+across the app; a warmer light mode; a section on Live on the landing page; the landing page's
+bar keeping its words whole on a phone; and a screen or a camera that WebKit left blank now
+drawn) follows on 2026-12-24. A recording goes as any video to see once does; the request for a
+whole frame is all that is new between devices, and nothing changes between devices and
+servers. Its gates are under "Gates".
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -744,6 +754,105 @@ machine with a secret made for the run: 103 scenario checks. On the test address
 smoke test passed, and a computer-sized page and a phone-sized one joined by code both showed
 the card, the phone's with Talk live alone, as a phone's browser cannot show its screen.
 
+Then, on Stage 48 (the Live card waiting, greyed out, before a device is connected, the messages
+moved into it, a recording of the screen where a browser cannot show it live, motion across the
+app, a warmer light mode, a section on Live on the landing page, the landing page's bar keeping
+its words whole on a phone, and a picture that is not drawn asked for whole), these were run
+again and passed, on Node 22, after the last change to the app: the zero-memory scan; `npm test`,
+with the new test of both themes' contrast (every text colour at least 5.29:1 in the dark and
+4.61:1 in the light); the landing page's prerendered HTML, with its section on Live and the
+guide's messages under Live and a phone's screen recording; the layout gate, and again with
+DejaVu Sans, with the waiting card after the sealed file's and its buttons greyed out at every
+width from 320 to 768 px, gone once a device is connected, the messages then in the Live card,
+the landing page's bar one row with no word broken at every width and in Hindi, and clipped at
+none; the fast E2E (75 scenario checks) and the full E2E (102 and the GC check), among them the
+new screen recording, where a page without `getDisplayMedia`, as a phone's browser has none,
+finds the waiting card offering Send a message, Talk live and Send a screen recording, all greyed
+out, and once connected sends a recording that the other device sees once, with nothing to
+download, while the file chosen under Send stays chosen; there the transfer screen's cards rise
+in one after another, the connect dot rings, what arrived has its tick, none of it moves with
+less motion asked for, and the recording dissolves when closed with its button; the call, where
+at 1280 px the card runs under Receive and Send (the same edges, 20 px under the taller); and
+Ephera through its relay with one or both browsers lacking WebRTC, where a browser that has it
+sees the card say why both buttons are off and one without is offered a recording; every text
+those two showed in Hindi (9,988 and 13,515), checked for English left in it; the cross-browser
+gate, in three parts of two engines each that between them hold its 15 pairings, each screen
+shown twice and the cameras on in both calls, where every pairing through Ephera's relay finds
+the card saying why its buttons are off, and the Firefox set up as Tor Browser is offered a
+recording instead; the offline gate, all 9 pairings; the checks of Stages 41, 42 and 45 across
+engines (9, 9 and 6 pairings); the Cloudflare copy's tests and its remote E2E (17 fast, 74 full);
+the 100 MB performance check (peak heap growth about 1.1 MB on the sending page and 1.0 MB on the
+receiving one, back near the baseline after GC, peak `bufferedAmount` 2.99 MB); and the soak. The
+scan, `npm test`, the fast E2E and the layout gate passed on Node 20 too. The relay gate ran
+again, against a coturn 4.6.2 container on this machine with a secret made for the run: 104
+scenario checks. The fast E2E and the Stage 42 set each stopped once, at the same moment, while
+four groups of checks and a build shared this machine and a page had not started within its time;
+both passed when run again.
+
+The checks across engines first failed, once in the Stage 42 set (Firefox sending to WebKit)
+and once in the Stage 41 set (Firefox to Firefox), and again when those pairings ran on their
+own: the receiving page never took the file. It was the tests, not the app. A row now rises in
+as it arrives, and Playwright, pressing Accept while the row still moved, scrolled to it again,
+smoothly, since the page scrolls smoothly; WebKit then focused the button and scrolled back by
+about 420 px between the press and the release, which landed on the row instead, and a Firefox
+page lost its press in the same place. The same pairings on Stage 47's code passed 11 times in
+11. Firefox to WebKit passed 4 times in 4 with the page's smooth scrolling turned off, and 5 in
+5 once Accept was pressed after its row had arrived. The offline gate then lost a press of
+Download when finished once, Chromium to Firefox, made while the transfer screen's cards rose
+in; in later runs the cross-browser gate lost its first press of a sealed note, made as the
+first screen's cards rose in, and the offline gate once lost a press of Send in WebKit with
+nothing moving (no offer was made, and the app's own checks for sending had passed). Every
+press in the tests across engines now brings its button into view at once, so Playwright need
+not scroll to it as smoothly as this page scrolls, and waits for the page to come to rest, as a
+person scrolls to a button and presses it (`press` in `e2e/browsers.cjs`). A press lost this way
+takes a scroll made by a script just before it; Safari does not focus a button that is clicked
+or tapped. In one early run of the Stage 41 set a Firefox page showed no join code within 15 s;
+the cause was not found, and it has not come back in five full runs of that set since.
+
+Two failures were older than this stage. In a run of the cross-browser gate, a call from
+Chromium to WebKit never went live: WebKit answered, was refused the microphone, and said so.
+The test puts a steady tone in place of the microphone by setting `getUserMedia` on
+`navigator.mediaDevices`, and WebKit forgets a property set on that object once it cleans up
+memory (Firefox and Chromium keep it), so the page had asked for the real microphone, which a
+test browser refuses. In rounds of eight calls between WebKit and Chromium, 3, 4 and 5 rounds
+in 6 failed on this stage's code and 1 in 6 on Stage 47's; with the tone set on the prototype,
+which WebKit keeps, 6 in 6 passed. The stand-in screen is set the same way. In the next run,
+the Firefox set up as Tor Browser read back the red it had drawn, which its settings blank.
+Firefox lets about one such read in a hundred through (2 in 212 here, the first after a launch
+no likelier), so the gate reads up to three pages and takes one blank picture as the protection
+on; and that browser is now closed when a check of it fails, which had kept the run from ending
+until its time ran out.
+
+One failure was the app's, and older than this stage. In two runs, one before this stage, a
+screen shown to WebKit stayed blank: the sharing side said it was being watched, and the other
+had its window open on nothing. Shown again and again in one room, the first screen of eight was
+seen and none of the other seven, in 6 rooms of 6, while WebKit received and decoded every frame.
+The camera went the same way: on Stage 47's code, the second to fourth calls on one connection
+stayed blank from Chromium, and from Firefox took 7.0 s, 7.8 s and more than the 8 s allowed.
+Without Ephera, a WebKit video attached after its picture had begun drew nothing, and nor did 16
+of 16 pages that started their first at the same moment, for 9 s, with about 220 frames decoded
+in each. What brought the picture, there and in all 16, was a whole frame from the sender.
+Switching the track off and on, tried first, only seemed to: the video then has a size, but stays
+black. So the page now asks the sender for a whole frame when frames come and none is drawn. In
+the app, 34 of 34 screens shown to WebKit in the same rooms (24 from Chromium, 10 from Firefox)
+and 4 of 4 cameras then moved, in colour, a repeated screen after 1.3 s (median); 4 of 4 screens
+in Firefox did without its ever asking. The cross-browser gate had shown each screen once and no
+camera: it now shows each twice, turns the cameras on in both calls, and reads the colours drawn.
+Reading that code turned up one more fault, rarer: a screen could go out on a line left by a
+request that was taken back, and never be seen. Both checks in the screen scenario, and the limit
+on how often an encoder starts anew, fail with their part of the fix taken out. Safari itself has
+not been tried.
+
+On the test address, `stage48.ephera.pages.dev`, with rooms of its own, the files served were
+the ones built, the smoke test passed, and a computer-sized page and a phone-sized one without
+`getDisplayMedia` showed the waiting card, the computer's also while the other device came;
+joined by code, the computer's card ran under Receive and Send with Talk live and Show my
+screen, and the phone's offered Talk live and Send a screen recording, with the line saying how.
+On a device set to light the page there was `#faf9f6` under white cards, the browser's bar the
+same colour on the app and `#050b14` on the landing page, and a card's line 1 px on an ordinary
+screen and, in WebKit, half a pixel at 2x and one device pixel at 3x; a file sent across showed
+its tick on Received.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -753,7 +862,7 @@ the card, the phone's with Talk live alone, as a phone's browser cannot show its
 | Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data, and the comparison's seven columns and eight rows, folded to three on a phone until asked. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
-| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, since Stage 45 shows a screen both ways, and since Stage 46 makes a call both ways. Since Stage 46, too, a Firefox set up as Tor Browser is at its Safer level connects with each engine through Ephera's relay, and a note sealed in any of the four opens in every other. Since Stage 47, through Ephera's relay the Live card says why its buttons are off, and without WebRTC there is no card |
+| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, since Stage 45 shows a screen both ways (twice each since Stage 48), and since Stage 46 makes a call both ways (with the cameras on since Stage 48). Since Stage 46, too, a Firefox set up as Tor Browser is at its Safer level connects with each engine through Ephera's relay, and a note sealed in any of the four opens in every other. Since Stage 47, through Ephera's relay the Live card says why its buttons are off, and without WebRTC there is no card; since Stage 48 there is one there too, offering a recording of the screen |
 | Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks`. Again on Stage 37, all 9 pairings, the file that was cut off with one fingerprint on both devices, and on Stage 38 |
 | TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37, 38 and 46, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79, 84 and 103 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
 | Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full). Again on Stage 37 (8 fast, 50 full) and Stage 38 (8 fast, 55 full) |

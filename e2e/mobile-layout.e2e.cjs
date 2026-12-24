@@ -172,6 +172,7 @@ async function readLayout(page, mode) {
         '#receive-card',
         '#send-card',
         '#live-card',
+        '#live-soon',
         '#transfers-card',
         '.advanced',
       ]) {
@@ -359,6 +360,26 @@ async function assertLandingContent(page, label, { example = false } = {}) {
 // Text that leaves the card it sits in, or is squeezed into a sliver one word wide, is a
 // layout failure the checks above do not see: nothing overflows the page. Works on
 // geometry alone, so sections that have not faded in yet are covered too.
+// Stage 48: the landing page's bar is one row, and no button in it breaks a word; where the
+// name and the buttons do not both fit, the name gives way.
+async function assertLandingBar(page, label) {
+  const bar = await page.evaluate(() => {
+    const lines = (el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return new Set(Array.from(range.getClientRects()).filter((b) => b.width > 0).map((b) => Math.round(b.top))).size;
+    };
+    const surface = document.querySelector('.landing-nav-surface');
+    const buttons = Array.from(surface.querySelectorAll('.landing-button')).filter((b) => b.getClientRects().length);
+    return {
+      broken: buttons.filter((b) => lines(b) > 1).map((b) => b.innerText.trim()),
+      row: Math.round(surface.firstElementChild.getBoundingClientRect().height),
+      wider: surface.scrollWidth > surface.clientWidth,
+    };
+  });
+  assert(!bar.broken.length && bar.row <= 48 && !bar.wider, `${label}: the bar: ${JSON.stringify(bar)}`);
+}
+
 async function readLandingText(page) {
   return page.evaluate(() => {
     const root = document.querySelector('#landing-react-root');
@@ -635,6 +656,7 @@ async function runViewport(browser, baseUrl, width) {
       width < 640 ? 'Start' : 'Start a transfer',
       `landing ${width}px: the button in the bar`,
     );
+    await assertLandingBar(page, `landing ${width}px`);
     // A landing visit needs neither QR library, and nothing from anywhere else.
     assert.deepStrictEqual(requests.paths().filter((entry) => entry.startsWith('/vendor/')), [], `landing ${width}px: QR libraries in the page load`);
     assert.deepStrictEqual(requests.outside(), [], `landing ${width}px: requests that left the site`);
@@ -670,15 +692,20 @@ async function runViewport(browser, baseUrl, width) {
         choicesEnd: Math.round(Math.max(box('#host-card').bottom, box('#join-card').bottom)),
         offlineTop: Math.round(box('#offline-card').top),
         sealedTop: Math.round(box('#sealed-card').top),
+        soonTop: Math.round(box('#live-soon').top),
+        sealedEnd: Math.round(box('#sealed-card').bottom),
+        soon: Array.from(document.querySelectorAll('#live-soon button')).filter((b) => !b.hidden).map((b) => b.disabled),
       };
     });
     assert(start.offlineTop >= start.choicesEnd, `dashboard start ${width}px: connecting without internet starts at ${start.offlineTop}px, before the two choices end (${start.choicesEnd}px)`);
     assert(start.sealedTop >= start.choicesEnd, `dashboard start ${width}px: sealed files start at ${start.sealedTop}px, before the two choices end (${start.choicesEnd}px)`);
+    // Stage 48: Live waits after the cards, greyed out, until a device is connected.
+    assert(start.soonTop > start.sealedEnd && start.soon.length === 3 && start.soon.every(Boolean), `dashboard start ${width}px: the waiting Live card: ${JSON.stringify(start)}`);
     // Stage 44 added the Privacy and Terms links under it, a tap tall: about 48px at 320px.
     // Stage 45 added the sealed file's card after both choices: at 320px the page is 3,203px
     // in the system font and 3,276px in DejaVu Sans. Stage 46 added Seal a note to it: 3,310px
-    // and 3,383px.
-    assert(start.height < 3450, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
+    // and 3,383px. Stage 48 added the waiting Live card after the sealed file's: 3,717px and 3,791px.
+    assert(start.height < 3850, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-start-${width}.png`), fullPage: true });
 
     // 1b. Stage 45: the sealed file's window fits this width, both ways round, with words.
@@ -935,9 +962,13 @@ async function runViewport(browser, baseUrl, width) {
         navigator.mediaDevices.getDisplayMedia = async () => canvas.captureStream(15);
       });
       await page.waitForFunction(() => !document.querySelector('#show-screen').disabled, null, { timeout: 10_000 });
-      // Both sit in the Live card, which comes after Send in one column.
-      await assertVisible(page, ['#live-card #talk-live', '#live-card #show-screen'], `live card ${width}px`);
-      const liveAfterSend = await page.evaluate(() => {
+      // Both sit in the Live card with the messages, which comes after Send in one column, and
+      // the waiting one is gone.
+      await assertVisible(page, ['#live-card #talk-live', '#live-card #show-screen', '#live-card #message-input'], `live card ${width}px`);
+      await assertHidden(page, ['#live-soon'], `live card ${width}px`);
+      const liveAfterSend = await page.evaluate(async () => {
+        // Where the cards come to rest, once they have risen into place.
+        await Promise.all(document.getAnimations().filter((a) => a.effect && a.effect.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {})));
         const send = document.querySelector('#send-card').getBoundingClientRect();
         const live = document.querySelector('#live-card').getBoundingClientRect();
         return Math.round(live.top - send.bottom);
@@ -1606,7 +1637,7 @@ async function runPrivacyAndTerms(browser, baseUrl) {
       await page.waitForFunction(() => document.documentElement.lang === 'en');
       assert.strictEqual(await follow('.doc-foot a[href^="/terms"]'), '', 'privacy in English: the link to the terms');
       // The device asks for light: the page is light too.
-      assert.strictEqual((await read(page)).background, 'rgb(242, 246, 250)', 'privacy in light: background');
+      assert.strictEqual((await read(page)).background, 'rgb(250, 249, 246)', 'privacy in light: background');
     } finally {
       await context.close();
     }
@@ -2017,6 +2048,7 @@ async function runHindi(browser, baseUrl, width) {
     await page.evaluate(() => document.querySelectorAll('#landing-react-root details').forEach((details) => { details.open = true; }));
     await settled();
     await checkLayout('landing, everything open', 'landing');
+    await assertLandingBar(page, `${label}, landing`);
     assert.deepStrictEqual(await englishLeft('#landing-react-root'), [], `${label}: English left on the landing page`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `hindi-landing-${width}.png`), fullPage: true });
 

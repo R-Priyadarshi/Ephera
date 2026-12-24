@@ -38,6 +38,7 @@ const path = require('path');
 const {
   launchEngines,
   parseList,
+  press,
   sendAndVerify,
   sha256,
   snapshot,
@@ -112,7 +113,7 @@ async function pictureOfCode(page, file) {
 async function readFromPicture(page, file) {
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser', { timeout: STEP_TIMEOUT_MS }),
-    page.locator('#offline-pair-image').click(),
+    press(page.locator('#offline-pair-image')),
   ]);
   await chooser.setFiles(file);
 }
@@ -130,7 +131,7 @@ async function swapCodes({ first, second, dir, round }) {
   const firstAnswer = (await offlineState(second)).code;
   assert.match(firstAnswer, /^EPHERA1 A /, `round ${round}: the second device's code`);
 
-  await first.locator('#offline-pair-scan').click();
+  await press(first.locator('#offline-pair-scan'));
   await waitStep(first, 'scan');
   await first.waitForTimeout(SCAN_PAUSE_MS);
   await waitStep(second, 'code');
@@ -234,12 +235,12 @@ async function runPair({ first: firstEngine, second: secondEngine }) {
 
     // 3. The first device shows its code; the second reads it and shows its own; the first
     //    reads that. The passphrase travels in the first code.
-    await first.locator('#offline-show').click();
+    await press(first.locator('#offline-show'));
     await waitStep(first, 'code');
     const passphrase = await first.inputValue('#passphrase');
     assert.ok(passphrase.length >= 12, `${label}: the first device made no passphrase`);
     assert.strictEqual(await text(first, '#offline-pair-title'), 'Your code', `${label}: the first device's card`);
-    await second.locator('#offline-scan').click();
+    await press(second.locator('#offline-scan'));
     await waitStep(second, 'scan');
     const round1 = await swapCodes({ first, second, dir, round: 1 });
     assert.strictEqual(await second.inputValue('#passphrase'), passphrase, `${label}: the passphrase did not arrive with the code`);
@@ -284,8 +285,10 @@ async function runPair({ first: firstEngine, second: secondEngine }) {
     second.on('download', (download) => downloads.push(download));
     await first.locator('#file-input').setInputFiles([{ name: cutName, mimeType: 'application/octet-stream', buffer: cutBody }]);
     await first.waitForFunction(() => !document.querySelector('#send-file').disabled, null, { timeout: STEP_TIMEOUT_MS });
-    await first.locator('#send-file').click();
-    await second.locator('#transfers').getByRole('button', { name: 'Accept', exact: true }).click({ timeout: STEP_TIMEOUT_MS });
+    await press(first.locator('#send-file'));
+    const accept = second.locator('#transfers').getByRole('button', { name: 'Accept', exact: true });
+    await accept.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await press(accept, { timeout: STEP_TIMEOUT_MS });
     await second.waitForFunction((n) => Array.from(document.querySelectorAll('#transfers .transfer-in')).some((r) => {
       const at = r.textContent.includes(n) && /Receiving · (\d+)%/.exec(r.textContent);
       return !!at && Number(at[1]) >= 20;
@@ -321,7 +324,7 @@ async function runPair({ first: firstEngine, second: secondEngine }) {
     )));
 
     // 7. The second device leaves; the first is told, not left waiting for codes.
-    await second.locator('#disconnect').click();
+    await press(second.locator('#disconnect'));
     await Promise.all([first, second].map((page) => page.waitForFunction(
       () => window.__epheraE2E.offline === null && !document.querySelector('#room-controls').hidden,
       null,

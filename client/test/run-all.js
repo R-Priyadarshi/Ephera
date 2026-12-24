@@ -38,6 +38,7 @@ import { runPdfDetailsTest } from './pdf-details.test.js';
 import { runOfficeDetailsTest } from './office-details.test.js';
 import { runFileCheckTest } from './file-check.test.js';
 import { runSpokenCodeTest } from './spoken-code.test.js';
+import { runColoursTest } from './colors.test.js';
 import { runPausePaceTest } from './pause-pace.test.js';
 import { runI18nTest } from './i18n.test.js';
 import { runZipTest } from './zip.test.js';
@@ -87,6 +88,7 @@ async function main() {
   await runOfficeDetailsTest();
   await runFileCheckTest();
   await runSpokenCodeTest();
+  await runColoursTest();
   await runPausePaceTest();
   await runI18nTest();
   await runZipTest();

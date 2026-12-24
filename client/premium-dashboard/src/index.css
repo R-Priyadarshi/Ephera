@@ -327,7 +327,7 @@ button:disabled:where(.ephera-premium-landing *) {
   /* Nothing here is a link, so a card does not lift under the pointer; a small one only
      brightens its edge. */
   @media (hover: hover) {
-    :is(.how-know-grid, .privacy-groups) > .landing-card:hover {
+    :is(.how-know-grid, .live-grid, .privacy-groups) > .landing-card:hover {
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(103, 232, 249, 0.16), 0 24px 48px -28px rgba(0, 0, 0, 0.7);
     }
   }
@@ -365,8 +365,8 @@ button:disabled:where(.ephera-premium-landing *) {
 
   /* Cards in a row arrive one after another. Set here, not inline: the page's
      security policy refuses style attributes. */
-  :is(.how-steps-three, .how-know-grid, .privacy-groups) > :nth-child(2) { --i: 1; }
-  :is(.how-steps-three, .how-know-grid, .privacy-groups) > :nth-child(3) { --i: 2; }
+  :is(.how-steps-three, .how-know-grid, .live-grid, .privacy-groups) > :nth-child(2) { --i: 1; }
+  :is(.how-steps-three, .how-know-grid, .live-grid, .privacy-groups) > :nth-child(3) { --i: 2; }
   :is(.how-steps-three, .how-know-grid, .privacy-groups) > :nth-child(4) { --i: 3; }
 
   @media screen {
@@ -646,6 +646,12 @@ button:disabled:where(.ephera-premium-landing *) {
   .landing-nav-surface .landing-button {
     min-height: 2.75rem;
     padding: 0.55rem 1.15rem;
+    white-space: nowrap;
+  }
+  @media (max-width: 639px) {
+    .landing-nav-surface .landing-button {
+      padding-inline: 0.95rem;
+    }
   }
   .landing-button-lg {
     min-height: 3.4rem;
@@ -927,15 +933,16 @@ button:disabled:where(.ephera-premium-landing *) {
     font-size: 0.98rem;
     line-height: 1.6;
   }
-  .how-know-grid {
+  :is(.how-know-grid, .live-grid) {
     display: grid;
     gap: 1.25rem;
     margin-top: clamp(3rem, 6vw, 4.5rem);
   }
-  .how-know-grid article {
+  :is(.how-know-grid, .live-grid) article {
     padding: 1.5rem;
   }
-  .how-know-grid h4 {
+  .how-know-grid h4,
+  .live-grid h3 {
     margin: 1.1rem 0 0;
     color: #fff;
     font-size: 1.08rem;
@@ -943,7 +950,7 @@ button:disabled:where(.ephera-premium-landing *) {
     letter-spacing: -0.02em;
     font-family: "Sora", system-ui, sans-serif;
   }
-  .how-know-grid p {
+  :is(.how-know-grid, .live-grid) p {
     margin: 0.6rem 0 0;
     color: rgba(181, 194, 209, 0.78);
     font-size: 0.91rem;
@@ -1007,6 +1014,38 @@ button:disabled:where(.ephera-premium-landing *) {
     height: 0.5rem;
     border-radius: 999px;
     background: var(--landing-warm);
+  }
+
+  /* Live (LiveSection): what two connected devices can do besides files, then why it stays
+     between them. */
+  .live-head {
+    max-width: 46rem;
+  }
+  .live-facts {
+    display: grid;
+    gap: 1.25rem 2.5rem;
+    margin: 1.25rem 0 0;
+    padding: clamp(1.4rem, 2.5vw, 1.9rem);
+  }
+  .live-facts dt {
+    color: rgba(243, 248, 252, 0.96);
+    font-weight: 650;
+  }
+  .live-facts dd {
+    margin: 0.35rem 0 0;
+    color: var(--landing-copy-soft);
+    font-size: 0.95rem;
+    line-height: 1.65;
+  }
+  @media (min-width: 700px) {
+    .live-facts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 1024px) {
+    .live-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
 
   /* Privacy (PrivacySection): three groups of promises, then their limits. */
@@ -1668,16 +1707,17 @@ button:disabled:where(.ephera-premium-landing *) {
   }
   /* One card per row on phones: the icon sits beside the title, not above it. */
   @media (max-width: 699px) {
-    .how-know-grid article {
+    :is(.how-know-grid, .live-grid) article {
       display: grid;
       grid-template-columns: auto minmax(0, 1fr);
       align-items: center;
       column-gap: 1rem;
     }
-    .how-know-grid h4 {
+    .how-know-grid h4,
+    .live-grid h3 {
       margin: 0;
     }
-    .how-know-grid p {
+    :is(.how-know-grid, .live-grid) p {
       grid-column: 1 / -1;
       margin-top: 0.9rem;
     }

@@ -788,9 +788,16 @@ const callFlipBtn = document.getElementById('call-flip');
 const callEndBtn = document.getElementById('call-end');
 const callAudioEl = document.getElementById('call-audio');
 const canTalk = window.isSecureContext && HAS_WEBRTC && captureSupported();
-// Talk live and Show my screen share the Live card.
-const liveCardEl = document.getElementById('live-card');
+// The Live card: messages, Talk live, and Show my screen or, where this browser cannot show its
+// screen live, a recording of it (Stage 48). Before a device is connected it waits, greyed out.
 const liveWhyEl = document.getElementById('live-why');
+const recordingBtn = document.getElementById('send-recording');
+const recordingInput = document.getElementById('recording-input');
+const liveSoonEl = document.getElementById('live-soon');
+// A recording goes to be seen once: the other device must take videos to see once.
+const RECORDING_GATE = Object.freeze({ text: true, view: true, media: true });
+const RECORDING_HOW = 'This browser cannot show its screen live: record it with the device’s own screen recorder, then send the recording. They see it once and get no copy.';
+let recordingSending = false;
 // The call, while there is one: { link, transport, role, ... }, `role` going 'calling' then
 // 'live' on the device that called, 'ringing', 'answering', then 'live' on the other.
 let call = null;
@@ -3587,6 +3594,17 @@ function scrollViewportToTop() {
   }
 }
 
+// The browser's own bar takes the colour of the page under it: the landing page is dark, and
+// the app follows the device.
+const themeColorEl = document.querySelector('meta[name="theme-color"]');
+const lightDevice = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: light)') : null;
+function syncThemeColor() {
+  if (!themeColorEl) return;
+  const light = !!(lightDevice && lightDevice.matches) && document.body.classList.contains('body-shell-dashboard');
+  themeColorEl.content = light ? '#faf9f6' : '#050b14';
+}
+if (lightDevice && typeof lightDevice.addEventListener === 'function') lightDevice.addEventListener('change', syncThemeColor);
+
 function renderShellView({ inRoom = false, channelLive = false, signalingOpen = false } = {}) {
   const dashboardVisible = !!(dashboardRequested || inRoom || channelLive || signalingOpen);
   const landingVisible = !dashboardVisible;
@@ -3600,6 +3618,7 @@ function renderShellView({ inRoom = false, channelLive = false, signalingOpen = 
     document.body.classList.toggle('body-shell-landing', landingVisible);
     document.body.classList.toggle('body-shell-dashboard', dashboardVisible);
   } catch {}
+  syncThemeColor();
   if (landingShellEl) landingShellEl.hidden = !landingVisible;
   if (dashboardShellEl) dashboardShellEl.hidden = !dashboardVisible;
   // From here on, the two lines above decide what is seen (preloader-boot.js).
@@ -4089,6 +4108,7 @@ function renderExperience(gate) {
   if (joinCodeBoxEl) joinCodeBoxEl.hidden = joinCodesUsable === false || (inviting ? !seatFree() : !!link.transport);
   if (securityCardEl) securityCardEl.hidden = !inRoom;
   if (transferSection) transferSection.hidden = !(anyLinkOpen() || (inRoom && anyLinkRecovering()));
+  if (liveSoonEl) liveSoonEl.hidden = !!transferSection && !transferSection.hidden;
 
   if (inviteChipEl) {
     const label = inviting ? 'Waiting for the next device' : (link.transport ? 'Connecting…' : 'Waiting for them to join');
@@ -4280,6 +4300,7 @@ function updateSendButton() {
   renderSeenOnceChoice();
   renderScreenButton();
   renderTalkButton();
+  renderRecordingButton();
   const gate = seenOnceWanted() ? getPageSendGate(seenOnceGateOptions()) : getPageSendGate();
   sendFileBtn.disabled = !gate.enabled;
   setSendGateReason(gate);
@@ -4742,7 +4763,11 @@ function addTransferRow({ direction, title, hidden = false, device = null, ours 
       name.textContent = t;
       progress.setAttribute('aria-label', `Progress of ${t}`);
     },
-    setStatus: (t) => { status.textContent = t; },
+    setStatus: (t) => {
+      status.textContent = t;
+      // The two words that mean it arrived, which the row marks with a tick.
+      row.toggleAttribute('data-done', t === 'Delivered' || t === 'Received');
+    },
     setBytes: (n) => {
       pendingBytes = n;
       if (bytesFrame) return;
@@ -5311,27 +5336,38 @@ function wantedDetails() {
 }
 
 function checkDetails(entries) {
+  const check = startDetailsCheck(entries);
+  detailsCheck = check;
+  if (check.results) return;
+  check.done.then(() => {
+    if (detailsCheck !== check) return;
+    syncOutboundSelectionSummary();
+    updateSendButton();
+  });
+}
+
+// The look at files about to go, as the boxes under Send ask: `done` settles once each file
+// has its result.
+function startDetailsCheck(entries) {
   const want = wantedDetails();
   const files = entries.map((entry) => entry.file);
-  const check = { want, byFile: new Map(), results: null, found: null };
-  detailsCheck = check;
+  const check = { want, byFile: new Map(), results: null, found: null, done: null };
   if (!files.length) {
     check.results = [];
     check.found = [];
-    return;
+    check.done = Promise.resolve();
+    return check;
   }
   const asIs = () => files.map((file) => ({ file, kind: '', removed: [], failed: false, note: '' }));
   const cleaning = want.location || want.details ? cleanFiles(files, want) : Promise.resolve(asIs());
   // With a box unticked, a look for everything says what is being kept.
   const finding = want.location && want.details ? cleaning : cleanFiles(files, { location: true, details: true });
-  Promise.all([cleaning, finding]).then(([results, found]) => {
+  check.done = Promise.all([cleaning, finding]).then(([results, found]) => {
     files.forEach((file, i) => check.byFile.set(file, results[i]));
     check.results = results;
     check.found = found;
-    if (detailsCheck !== check) return;
-    syncOutboundSelectionSummary();
-    updateSendButton();
   });
+  return check;
 }
 
 // Sending waits for the check.
@@ -5394,8 +5430,10 @@ function detailsNote() {
 }
 
 // The chosen files as they go: without the hidden details chosen to be removed.
-function entriesToSend(entries) {
-  const { results, byFile } = detailsCheck;
+// What goes, cleaned as the boxes under Send ask: the files chosen there, or a recording from
+// the Live card with its own check.
+function entriesToSend(entries, check = detailsCheck, source = pendingOutboundSource) {
+  const { results, byFile } = check;
   const located = countKinds(results, hasLocation);
   const detailed = countKinds(results, hasDetails);
   const unchecked = results.filter(notFullyChecked).length;
@@ -5410,7 +5448,7 @@ function entriesToSend(entries) {
     const result = byFile.get(entry.file);
     return result && result.file !== entry.file ? { ...entry, file: result.file } : entry;
   });
-  if (!plainNamesInput || !plainNamesInput.checked || pendingOutboundSource === 'folder') return cleaned;
+  if (!plainNamesInput || !plainNamesInput.checked || source === 'folder') return cleaned;
   addActivity('transfer', `${countOf(cleaned.length, 'file')} sent under plain names`);
   return withPlainNames(cleaned);
 }
@@ -11829,6 +11867,10 @@ function settleDroppedResumable(rec, why) {
 // on the other device, and that device refuses more than 64 at once.
 const MAX_CONCURRENT_OUTBOUND = 8;
 
+function sendWeight() {
+  return Number(sendWeightInput?.value || 1) || 1;
+}
+
 async function sendSelectedFile() {
   const targets = sendTargets();
   if (!targets.length || targets.some((l) => !l.transport)) return;
@@ -11845,7 +11887,7 @@ async function sendSelectedFile() {
   if (seenOnce && !shown) return;
 
   const all = entriesToSend(pendingOutboundEntries.slice());
-  const weight = Number(sendWeightInput?.value || 1) || 1;
+  const weight = sendWeight();
   if (E2E_STATE) E2E_STATE.lastSendWeight = weight;
   setPendingOutboundEntries([], 'none');
   clearOutboundPickerValues();
@@ -12090,7 +12132,12 @@ function closeSeenOnce() {
   const item = seenOnceOpen;
   if (!item) return;
   seenOnceOpen = null;
-  if (seenOnceEl) seenOnceEl.hidden = true;
+  if (seenOnceEl) {
+    seenOnceEl.hidden = true;
+    // A dissolve that was under way ends with it.
+    if (typeof seenOnceEl.getAnimations === 'function') for (const a of seenOnceEl.getAnimations()) a.cancel();
+  }
+  if (seenOnceCloseBtn) seenOnceCloseBtn.disabled = false;
   if (seenOncePhotoEl) {
     seenOncePhotoEl.removeAttribute('src');
     seenOncePhotoEl.hidden = true;
@@ -12130,7 +12177,33 @@ function dropSeenOnce() {
 }
 
 if (seenOnceInput) seenOnceInput.onchange = () => { updateSendButton(); };
-if (seenOnceCloseBtn) seenOnceCloseBtn.onclick = closeSeenOnce;
+// Motion is for those who have not asked their device for less of it, as in app.css.
+const lessMotion = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+function motionAllowed() {
+  return !(lessMotion && lessMotion.matches);
+}
+
+// Closed with its button, it dissolves first, so that what was shown is seen to go; Esc,
+// another tab and the end of the session close it at once, as does a device set to less motion.
+function dissolveSeenOnce() {
+  const item = seenOnceOpen;
+  if (!item || !seenOnceEl) return;
+  if (!motionAllowed() || typeof seenOnceEl.animate !== 'function') {
+    closeSeenOnce();
+    return;
+  }
+  if (seenOnceCloseBtn) seenOnceCloseBtn.disabled = true;
+  const fade = seenOnceEl.animate(
+    [{ opacity: 1 }, { opacity: 0, filter: 'blur(6px)', transform: 'scale(0.98)' }],
+    { duration: 260, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' },
+  );
+  const done = () => {
+    if (seenOnceOpen === item) closeSeenOnce();
+  };
+  fade.finished.then(done, done);
+}
+
+if (seenOnceCloseBtn) seenOnceCloseBtn.onclick = dissolveSeenOnce;
 if (seenOnceEl) {
   // No "save image" or "save video" from a menu, and nothing to drag out.
   seenOnceEl.addEventListener('contextmenu', (event) => event.preventDefault());
@@ -12170,7 +12243,7 @@ document.addEventListener('visibilitychange', () => {
  * end to end. Ephera's own relay carries data only, so a connection through it is not
  * offered the screen; a direct one, or one through a TURN server, is.
  */
-const SCREEN_MESSAGES = new Set(['ask', 'watch', 'answer', 'no', 'end', 'busy']);
+const SCREEN_MESSAGES = new Set(['ask', 'watch', 'answer', 'no', 'end', 'busy', 'redraw']);
 
 // The devices this one can show its screen to now: not one that is showing this one its own,
 // or offering to, as a connection carries one screen at a time.
@@ -12201,15 +12274,69 @@ function renderScreenButton() {
   renderLiveCard();
 }
 
-// The card shows while either button does. A phone shows no tooltip, so the card says why a
-// greyed-out button is off; not while the browser asks for the microphone, which is no fault.
+// A phone shows no tooltip, so the line under the Live card's buttons says why one is greyed
+// out (not while the browser asks for the microphone, which is no fault), and otherwise how
+// to show a screen this browser cannot show live.
 function renderLiveCard() {
-  if (!liveCardEl) return;
-  const shown = [talkBtn, screenBtn].filter((b) => b && !b.hidden);
-  liveCardEl.hidden = !shown.length;
-  const off = shown.find((b) => b.disabled && !(b === talkBtn && callStarting));
-  liveWhyEl.textContent = off ? off.title : '';
-  liveWhyEl.hidden = !off;
+  if (!liveWhyEl) return;
+  const shown = [talkBtn, screenBtn, recordingBtn].filter((b) => b && !b.hidden);
+  const off = shown.find((b) => b.disabled && b.title && !(b === talkBtn && callStarting));
+  const text = off ? off.title : shown.includes(recordingBtn) ? RECORDING_HOW : '';
+  liveWhyEl.textContent = text;
+  liveWhyEl.hidden = !text;
+}
+
+// Stage 48: where this browser cannot show its screen live, as on a phone, a recording made
+// with the device's own recorder goes in its place: to be seen once, cleaned as the boxes
+// under Send ask, and without touching what is chosen there.
+function renderRecordingButton() {
+  if (!recordingBtn) return;
+  recordingBtn.hidden = canShowScreen || !links.some((l) => l.transportOpen);
+  const gate = getPageSendGate(RECORDING_GATE);
+  recordingBtn.disabled = recordingSending || !gate.enabled;
+  recordingBtn.title = recordingSending ? '' : gate.enabled ? 'Choose a recording of your screen: they see it once and get no copy' : gate.reason;
+  renderLiveCard();
+}
+
+async function sendRecording(file) {
+  const size = Number(file.size) || 0;
+  if (viewKindOfFile(file) !== 'video' || size < 1) {
+    setStatus('Choose a video: the recording of your screen');
+    return;
+  }
+  if (size > VIEW_MEDIA_MAX_BYTES) {
+    setStatus(`That recording is ${formatBytes(size)}: one to see once can be up to ${formatBytes(VIEW_MEDIA_MAX_BYTES)}, so send it as a file, under Send`);
+    return;
+  }
+  const targets = sendTargets();
+  const gate = getPageSendGate(RECORDING_GATE);
+  if (recordingSending || !gate.enabled || !targets.length || targets.some((l) => !l.transport)) {
+    if (!recordingSending) setStatus(gate.reason || 'Send blocked');
+    return;
+  }
+  recordingSending = true;
+  renderRecordingButton();
+  try {
+    const kind = await showKind(file).catch(() => '');
+    if (kind !== 'video') {
+      setStatus('That recording cannot be shown once as it is: send it as a file, under Send');
+      return;
+    }
+    const entries = buildOutboundEntriesFromInput([file], { preferRelativePath: false });
+    const check = startDetailsCheck(entries);
+    await check.done;
+    // The look takes a moment: it goes only to devices still there and ready.
+    const ready = getPageSendGate(RECORDING_GATE);
+    const now = sendTargets().filter((l) => l.transport);
+    if (!ready.enabled || !now.length) {
+      setStatus(ready.reason || 'Send blocked');
+      return;
+    }
+    sendSeenOnce(entriesToSend(entries, check, 'files').map((entry) => ({ ...entry, show: kind })), now, sendWeight());
+  } finally {
+    recordingSending = false;
+    renderRecordingButton();
+  }
 }
 
 function screenWhyNot() {
@@ -12242,9 +12369,62 @@ function sendLiveFrame(l, message) {
 }
 
 // The one video transceiver a connection uses for a screen, whichever way it goes: never one
-// that carries a call (Stage 46).
+// that carries a call (Stage 46), nor one left by a request that was taken back, which the
+// other device knows nothing of (Stage 48).
 function screenTransceiver(pc) {
-  return pc.getTransceivers().find((t) => !t.stopped && !callTransceivers.has(t) && t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || null;
+  return pc.getTransceivers().find((t) => !t.stopped && t.mid !== null && !callTransceivers.has(t) && t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || null;
+}
+
+/* Stage 48: a picture that arrives and is not drawn. WebKit begins to draw at a whole frame
+ * only, and misses it when its video is not ready in time, or when a picture went over this
+ * connection before: a second screen, or the camera in a second call. So when frames come and
+ * none is drawn, this device asks for a whole one ('redraw'), waiting twice as long before each
+ * next time, and the other starts its encoder anew, which begins with one. A browser that draws
+ * the picture as it comes never asks.
+ */
+const REDRAW_MS = 500;
+
+async function askUntilDrawn(l, video, receiver, wanted) {
+  const decoded = async () => {
+    let frames = 0;
+    (await receiver.getStats()).forEach((stat) => { frames += stat.framesDecoded || 0; });
+    return frames;
+  };
+  try {
+    let before = await decoded();
+    for (let wait = REDRAW_MS; ;) {
+      await new Promise((resolve) => { setTimeout(resolve, wait); });
+      if (!wanted() || video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      const now = await decoded();
+      if (now > before && sendLiveMessage(l, { t: 'redraw' })) {
+        wait *= 2;
+        if (E2E_STATE) E2E_STATE.redraws = (E2E_STATE.redraws || 0) + 1;
+      }
+      before = now;
+    }
+  } catch {}
+}
+
+// The other device asked: what this one shows it begins again with a whole frame.
+function redrawFor(l) {
+  const st = screenLinks.get(l);
+  if (st && st.role === 'showing') restartEncoder(st.transceiver.sender);
+  if (call && call.link === l && call.camera) restartEncoder(call.video.sender);
+}
+
+const encodersRestarting = new WeakSet();
+async function restartEncoder(sender) {
+  // One at a time, and not again at once, however often it is asked.
+  if (encodersRestarting.has(sender)) return;
+  encodersRestarting.add(sender);
+  try {
+    for (const active of [false, true]) {
+      const parameters = sender.getParameters();
+      for (const encoding of parameters.encodings) encoding.active = active;
+      await sender.setParameters(parameters);
+    }
+  } catch {}
+  setTimeout(() => encodersRestarting.delete(sender), REDRAW_MS / 2);
 }
 
 function screenRow(l, direction, title) {
@@ -12573,6 +12753,7 @@ async function watchScreen(l) {
     askSent(l, 'watch');
     sendLiveMessage(l, { t: 'watch', sdp: withoutAddresses(offer.sdp) });
     openScreenView(l, transceiver.receiver.track);
+    askUntilDrawn(l, screenVideoEl, transceiver.receiver, () => screenLinks.get(l) === st);
     st.row.setStatus('Watching');
     st.row.setOutcome('Live, and never recorded.', { ok: true });
   } catch {
@@ -12682,7 +12863,7 @@ async function handleLiveFrame(l, payload) {
     }
   } else if (message.t === 'busy') {
     if (now && now.role === 'asked') endShowing(l, now, 'The other device was showing you its screen at the same moment. Ask again once it stops.');
-  }
+  } else if (message.t === 'redraw') redrawFor(l);
 }
 
 // A connection ended or was replaced: whatever screen it carried goes with it.
@@ -13374,6 +13555,9 @@ async function handleCallMessage(l, message) {
       if (message.t === 'mic') c.peerMuted = !message.on;
       else c.peerCamera = message.on;
       renderCall();
+      if (message.t === 'cam' && message.on && c.video) {
+        askUntilDrawn(l, callRemoteEl, c.video.receiver, () => call === c && c.peerCamera);
+      }
       break;
     default:
       break;
@@ -13387,6 +13571,21 @@ function callLinkGone(l) {
 }
 
 if (talkBtn && canTalk) talkBtn.onclick = startCall;
+if (recordingBtn && recordingInput && !canShowScreen) {
+  recordingBtn.onclick = () => {
+    try { recordingInput.click(); } catch {}
+  };
+  recordingInput.onchange = () => {
+    const file = recordingInput.files && recordingInput.files[0];
+    recordingInput.value = '';
+    if (file) sendRecording(file);
+  };
+}
+// The greyed-out Live card shows what this browser will offer once a device is connected.
+for (const [id, offered] of [['live-soon-talk', canTalk], ['live-soon-screen', canShowScreen], ['live-soon-recording', !canShowScreen]]) {
+  const button = document.getElementById(id);
+  if (button) button.hidden = !offered;
+}
 if (callAnswerBtn) callAnswerBtn.onclick = answerCall;
 if (callDeclineBtn) callDeclineBtn.onclick = hangUp;
 if (callEndBtn) callEndBtn.onclick = hangUp;

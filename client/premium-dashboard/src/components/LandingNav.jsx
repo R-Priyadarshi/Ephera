@@ -12,14 +12,16 @@ export default function LandingNav({ onLaunchDashboard, scrollToSection }) {
       <div className="landing-container">
         <div className="landing-nav-surface px-4 py-3 sm:px-5">
           <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
+            {/* Where the name and the buttons do not both fit, the name wraps out of sight and the
+                mark stays: the buttons never break a word. */}
+            <div className="flex h-11 min-w-0 flex-1 flex-wrap content-start items-center gap-x-3 overflow-hidden">
               <div className="grid h-11 w-11 place-items-center overflow-hidden rounded-2xl border border-cyan-300/20 bg-cyan-300/[0.12] shadow-[0_0_18px_rgba(103,232,249,0.08)]">
                 <img src="/favicon.svg" alt="" className="h-9 w-9" />
               </div>
               <p className="landing-card-title">Ephera</p>
             </div>
 
-            <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex flex-none items-center gap-2 sm:gap-3">
               <button type="button" onClick={() => scroll('how-to-use')} className="landing-button landing-button-secondary hidden md:inline-flex">
                 How it works
               </button>

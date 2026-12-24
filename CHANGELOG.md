@@ -2,6 +2,48 @@
 
 ## 2026-12-24
 
+### Live before a device is connected, messages in it, a phone's screen as a recording, motion, and a warmer light mode (Stage 48)
+
+- **Live waits, greyed out.** Before a device is connected, the Live card shows after the
+  cards of the first screen with its buttons greyed out, and stays under the invite while the
+  other device comes: what opens once one is connected, as this browser will offer it.
+- **Messages are in Live.** The message box moved from Send to the Live card, beside Talk live
+  and Show my screen, and Send keeps the files. On a computer the card runs across the page
+  under Receive and Send.
+- **A phone's screen, as a recording.** A phone's browser cannot show its screen live, so where
+  Show my screen cannot work, Send a screen recording takes a video made with the device's own
+  recorder and sends it to be seen once, cleaned as the boxes under Send ask, without touching
+  what is chosen there. The line under the buttons says how.
+- **Motion.** Each screen's cards rise into place one after another as it opens, the dot in the
+  bar sends out a ring when a device connects, a run of files that is moving has a soft sheen,
+  a file that arrived gets a tick beside Delivered or Received, and windows fade in. A choice
+  lifts a little under the pointer, and a button presses in. Something seen once dissolves
+  when closed with its button; Esc, another tab and the end of the session still close it at
+  once. None of it plays on a device set to reduce motion, and Quick exit stays instant.
+- **Live on the landing page.** A section after the opening, More than files., sets out
+  messages, Talk live and Show my screen, and why they stay between the two devices: the sound
+  and the picture never pass through Ephera's servers, they travel inside the connection the
+  security code checks, the browser asks first, and nothing is recorded. The opening, the
+  privacy section, the closing lines and the description search engines and installed apps
+  show say so too, in Hindi as well.
+- **A warmer light mode.** On a device set to light, the app's page is a warm alabaster
+  (#FAF9F6) under pure white cards, drawn with fine lines of a warm brown, one device pixel
+  thin on a sharp screen, and warm charcoal text, with Ephera's teal as the accent. The Privacy
+  and Terms pages follow, and the browser's own bar takes the colour of the page under it.
+  Every text colour is at least 4.5:1 on every surface, in both themes, which a new test checks.
+- **The bar on a phone.** Its Start button broke into "Star" and "t" on phones. The bar's
+  buttons now keep their words whole, and where the name and the buttons do not both fit, the
+  name gives way to the mark.
+- **A picture that stayed blank.** Watched in WebKit, a screen shown a second time over one
+  connection stayed blank though it was arriving, and so did the camera in a second call and,
+  now and then, a first screen: WebKit begins to draw at a whole frame only, and had missed it.
+  A device that gets a picture and draws none of it now asks for a whole frame, and the other
+  sends one. (Seen in WebKit's Linux build; Safari has not been tried.) A screen could also, in
+  a rare case, go out on a line left by an earlier request that was taken back, and never show.
+- The guide says where messages are, and how a phone shows its screen, in Hindi too. The
+  request for a whole frame is all that is new between devices, and an older Ephera takes no
+  notice of it; nothing changes between devices and servers.
+
 ### Live: a card of its own for a call and a screen (Stage 47)
 
 - **Live.** Talk live and Show my screen have left the row of file buttons under Send for a

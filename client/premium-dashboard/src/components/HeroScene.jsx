@@ -17,13 +17,13 @@ export default function HeroScene({ onLaunchDashboard, scrollToSection }) {
       <div className="landing-container">
         <div className="grid items-center gap-10 lg:grid-cols-12 lg:gap-12 xl:gap-16">
           <div className="lg:col-span-6">
-            <p className="landing-kicker landing-enter">Private file transfer, browser to browser</p>
+            <p className="landing-kicker landing-enter">Private sharing and calls, browser to browser</p>
             <h1 className="landing-display landing-enter mt-4 max-w-[14ch]">
               Send files straight from one device to another.
             </h1>
 
             <p className="landing-body landing-enter landing-enter-1 mt-6 max-w-[34rem]">
-              No account and no upload. Files go from your browser straight to the other one, encrypted all the way, and Ephera keeps nothing once you leave.
+              No account and no upload. Files go from your browser straight to the other one, encrypted all the way, and the two devices can also write, talk and share a screen. Ephera keeps nothing once you leave.
             </p>
 
             <div className="landing-enter landing-enter-2 mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">

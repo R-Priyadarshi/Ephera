@@ -1,6 +1,7 @@
 # Ephera
 
-Ephera sends files **directly from one browser to another**. Nothing is uploaded and nothing is stored.
+Ephera sends files **directly from one browser to another**, and lets the two devices write, talk and
+share a screen. Nothing is uploaded and nothing is stored.
 
 ## Live Website
 
@@ -59,7 +60,7 @@ On the same Wi-Fi, devices with Ephera open find each other under **Nearby devic
 
 **Without internet.** When there is no internet, or Ephera's server cannot be reached, the page says so and puts **Connect without internet** first. Device A presses **Show my code**; device B presses **Scan a code** and points its camera at it, then shows a code of its own, which A scans with **Scan their code** (a photo of a code works too, with **QR from a picture**). The two connect across the Wi-Fi or hotspot they share, encrypted with a passphrase that A's code carries, and both screens show the same security code. If the connection drops, swapping codes again continues the transfer from where it stopped. Both pages must have been opened while online, since nothing is stored on the device.
 
-**Sealed files and notes, a screen, and a call.** For someone who is not there now, **Seal files** on the first screen locks files with seven words made for them, into one `.ephera` file to send any way you like; **Seal a note** locks a few lines of text the same way into a link, after the # that browsers never send to a server. **Open a sealed file**, or the link itself, opens them in Ephera on any device, with the words. Both happen on the device, with no server. Once connected, a computer can **Show my screen**: the other device is asked first and sees nothing until it presses **Watch**. Any two connected devices can **Talk live**, by voice and with video: the other device rings, and nothing is sent until it answers. Neither is recorded.
+**Sealed files and notes, a screen, and a call.** For someone who is not there now, **Seal files** on the first screen locks files with seven words made for them, into one `.ephera` file to send any way you like; **Seal a note** locks a few lines of text the same way into a link, after the # that browsers never send to a server. **Open a sealed file**, or the link itself, opens them in Ephera on any device, with the words. Both happen on the device, with no server. Once connected, the **Live** card holds messages, the screen and the call; before that it waits, greyed out. A computer can **Show my screen**: the other device is asked first and sees nothing until it presses **Watch**. A phone, whose browser cannot show its screen live, can **Send a screen recording** made with its own recorder, to be seen once. Any two connected devices can **Talk live**, by voice and with video: the other device rings, and nothing is sent until it answers. Neither is recorded.
 
 Ephera can also be installed as an app (Chrome or Edge on a computer, Chrome on Android, Safari's Add to Home Screen or Add to Dock): it opens in a window of its own, on the dashboard, and is otherwise the website. Nothing is stored on the device. `npm run build:app-images` redraws its icons and the screenshots that `client/manifest.webmanifest` names.
 

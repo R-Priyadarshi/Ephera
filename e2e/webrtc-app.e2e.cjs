@@ -7744,8 +7744,10 @@ async function run() {
         }
         await press(guest, 'Read');
         await guest.waitForFunction((t) => !document.getElementById('seen-once-view').hidden && document.getElementById('seen-once-text').textContent === t, TEXT, { timeout: 5_000 });
+        // With less motion asked for, it goes at once, with no dissolve.
+        await guest.emulateMedia({ reducedMotion: 'reduce' });
         await guest.click('#seen-once-close');
-        await guest.waitForFunction(() => document.getElementById('seen-once-view').hidden, null, { timeout: 5_000 });
+        if (!(await guest.evaluate(() => document.getElementById('seen-once-view').hidden))) throw new Error('A text read once stayed on screen after Close, with less motion asked for');
         s = await once(guest);
         if (s.text.includes('4417') || !s.rows.some((r) => r.title === 'A text, read once' && r.outcome === 'Read once. Nothing of it was kept.') || s.waiting !== 1) {
           throw new Error(`After the text: ${JSON.stringify({ ...s, text: s.text.includes('4417') })}`);
@@ -7776,6 +7778,129 @@ async function run() {
         await closePair(old);
       }
       console.log(`--- E2E (${label}) PASS: a video, a recording and a text seen once, nothing of them kept ---`);
+    }
+
+    // Stage 48: a browser that cannot show its screen live, as a phone's cannot. Before any
+    // device the Live card waits, greyed out, with what this browser will offer; once one is
+    // connected it sends a recording of the screen to be seen once, and what is chosen under
+    // Send stays chosen.
+    const NO_SCREEN_SHARE = () => { delete MediaDevices.prototype.getDisplayMedia; };
+    const RECORDING_HOW = 'This browser cannot show its screen live: record it with the device’s own screen recorder, then send the recording. They see it once and get no copy.';
+    async function runScreenRecordingScenario() {
+      const label = 'screen-recording';
+      const ctx = await newContext({});
+      await ctx.addInitScript(NO_SCREEN_SHARE);
+      const lone = await ctx.newPage();
+      try {
+        await lone.goto(`${appBaseUrl}/index.html?e2e=1&dashboard=1`, { waitUntil: 'domcontentloaded' });
+        await lone.waitForFunction(() => document.getElementById('live-soon-screen').hidden, null, { timeout: 15_000 });
+        const soon = await lone.evaluate(() => {
+          const card = document.getElementById('live-soon');
+          return {
+            shown: card.checkVisibility(),
+            buttons: Array.from(card.querySelectorAll('button')).filter((b) => !b.hidden).map((b) => `${b.textContent}${b.disabled ? ' (off)' : ''}`),
+            line: card.querySelector('.hint').textContent,
+          };
+        });
+        const want = { shown: true, buttons: ['Send a message (off)', 'Talk live (off)', 'Send a screen recording (off)'], line: 'Opens once a device is connected.' };
+        if (JSON.stringify(soon) !== JSON.stringify(want)) throw new Error(`${label}: before a room: ${JSON.stringify(soon)}`);
+      } finally {
+        await ctx.close();
+      }
+
+      const pair = await connectPair({ label, hostInit: NO_SCREEN_SHARE });
+      const { host, guest } = pair;
+      try {
+        console.log(`--- E2E (${label}): the Live card, open ---`);
+        await host.waitForFunction(() => {
+          const b = document.getElementById('send-recording');
+          return !b.hidden && !b.disabled;
+        }, null, { timeout: 15_000 });
+        const card = (page) => page.evaluate(() => ({
+          soon: document.getElementById('live-soon').checkVisibility(),
+          talk: !document.getElementById('talk-live').hidden,
+          screen: !document.getElementById('show-screen').hidden,
+          recording: !document.getElementById('send-recording').hidden,
+          why: document.getElementById('live-why').hidden ? '' : document.getElementById('live-why').textContent,
+          messages: !!document.getElementById('message-input').closest('#live-card'),
+        }));
+        let c = await card(host);
+        if (c.soon || !c.talk || c.screen || !c.recording || c.why !== RECORDING_HOW || !c.messages) throw new Error(`${label}: this side's card: ${JSON.stringify(c)}`);
+        c = await card(guest);
+        if (c.soon || !c.screen || c.recording || c.why) throw new Error(`${label}: the other side's card: ${JSON.stringify(c)}`);
+
+        console.log(`--- E2E (${label}): a recording of the screen, to see once ---`);
+        await host.setInputFiles('#file-input', [{ name: 'chosen.txt', mimeType: 'text/plain', buffer: Buffer.from('still chosen') }]);
+        await host.setInputFiles('#recording-input', [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a video') }]);
+        await host.waitForFunction(() => document.getElementById('status').textContent === 'Choose a video: the recording of your screen', null, { timeout: 5_000 });
+        const webm = await makeWebm(host);
+        await host.setInputFiles('#recording-input', [{ name: 'screen.webm', mimeType: 'video/webm', buffer: webm }]);
+        await guest.waitForFunction(() => window.__epheraE2E.seenOnceWaiting === 1, null, { timeout: 15_000 });
+        await waitRowText(host, 'out', 'The other device has it to see once. It keeps no copy, and the video is gone once seen.', 15_000);
+        const after = await host.evaluate(() => ({
+          chosen: document.getElementById('send-selection-summary').textContent,
+          box: document.getElementById('recording-input').value,
+          button: document.getElementById('send-recording').disabled,
+        }));
+        const waiting = await guest.evaluate(() => ({
+          rows: Array.from(document.querySelectorAll('#transfers .transfer-in')).filter((r) => !r.hidden).map((r) => ({
+            title: r.querySelector('.transfer-title').textContent,
+            actions: Array.from(r.querySelectorAll('.transfer-action')).map((b) => b.textContent),
+          })),
+          downloads: (window.__epheraE2E.downloadsOffered || 0) + (window.__epheraE2E.downloadsHeld || 0),
+        }));
+        if (!after.chosen.includes('chosen.txt') || after.box || after.button
+          || !waiting.rows.some((r) => r.title === 'A video to see once' && r.actions.join() === 'Play') || waiting.downloads) {
+          throw new Error(`${label}: after the recording: ${JSON.stringify({ after, waiting })}`);
+        }
+
+        // Stage 48's motion: the cards of a screen rise in one after another, the dot rings once
+        // a device is connected, and what arrived has a tick; a device set to less motion gets
+        // none of it.
+        console.log(`--- E2E (${label}): the motion, and none of it when less is asked for ---`);
+        const motion = (page) => page.evaluate(() => {
+          const style = (el, pseudo) => (el ? getComputedStyle(el, pseudo) : null);
+          const done = document.querySelector('#transfers .transfer[data-done] .transfer-status');
+          return {
+            cards: ['receive-card', 'send-card', 'live-card', 'transfers-card'].map((id) => {
+              const s = style(document.getElementById(id));
+              return `${s.animationName} ${s.animationDelay}`;
+            }),
+            dot: style(document.querySelector('.conn-dot')).animationName,
+            tick: done ? style(done, '::before').animationName : 'no tick',
+          };
+        });
+        let m = await motion(host);
+        const moving = { cards: ['rise-in 0s', 'rise-in 0.045s', 'rise-in 0.09s', 'rise-in 0.135s'], dot: 'ring-out', tick: 'tick-draw' };
+        if (JSON.stringify(m) !== JSON.stringify(moving)) throw new Error(`${label}: the motion: ${JSON.stringify(m)}`);
+        await host.emulateMedia({ reducedMotion: 'reduce' });
+        m = await motion(host);
+        // Less motion turns every animation off, and its delay with it.
+        const still = { cards: ['none 0s', 'none 0s', 'none 0s', 'none 0s'], dot: 'none', tick: 'none' };
+        if (JSON.stringify(m) !== JSON.stringify(still)) throw new Error(`${label}: with less motion: ${JSON.stringify(m)}`);
+
+        // Closed with its button, the recording dissolves first, then is gone as before.
+        console.log(`--- E2E (${label}): a recording seen once dissolves as it is closed ---`);
+        await guest.locator('#transfers .transfer-action', { hasText: /^Play$/ }).click();
+        await guest.waitForFunction(() => !document.getElementById('seen-once-view').hidden, null, { timeout: 10_000 });
+        await guest.click('#seen-once-close');
+        const going = await guest.evaluate(() => {
+          const view = document.getElementById('seen-once-view');
+          return { shown: !view.hidden, dissolving: view.getAnimations().length > 0, closed: window.__epheraE2E.seenOnceClosed || 0 };
+        });
+        if (!going.shown || !going.dissolving || going.closed) throw new Error(`${label}: closing: ${JSON.stringify(going)}`);
+        await guest.waitForFunction(() => document.getElementById('seen-once-view').hidden, null, { timeout: 5_000 });
+        const gone = await guest.evaluate(() => ({
+          src: document.getElementById('seen-once-media').getAttribute('src'),
+          closed: window.__epheraE2E.seenOnceClosed || 0,
+          left: document.getElementById('seen-once-view').getAnimations().length,
+          button: document.getElementById('seen-once-close').disabled,
+        }));
+        if (gone.src || gone.closed !== 1 || gone.left || gone.button) throw new Error(`${label}: once closed: ${JSON.stringify(gone)}`);
+      } finally {
+        await closePair(pair);
+      }
+      console.log(`--- E2E (${label}) PASS: greyed out before a device, a screen recording seen once after, and the motion, none when less is asked ---`);
     }
 
     // A moving picture to show in place of a screen: the browser's own picker cannot be
@@ -7811,6 +7936,7 @@ async function run() {
       if (!proto) return;
       const original = proto.setRemoteDescription;
       proto.setRemoteDescription = async function slowed(...args) {
+        window.__e2ePc = this;
         const ms = window.__e2eSlowRemoteMs || 0;
         if (ms && args[0] && args[0].type === 'offer') {
           window.__e2eSlowing = (window.__e2eSlowing || 0) + 1;
@@ -7890,6 +8016,9 @@ async function run() {
         await host.waitForTimeout(500);
         const sentBefore = await host.evaluate(() => window.__epheraE2E.screenBytesSent());
         if (sentBefore !== 0) throw new Error(`${sentBefore} bytes of picture went before Watch`);
+        // Stage 48: what a request of its own that was taken back leaves on the showing side, a
+        // line the other device knows nothing of. The picture must not go on that one.
+        await host.evaluate(() => { window.__e2ePc.addTransceiver('video', { direction: 'recvonly' }); });
 
         console.log(`--- E2E (${label}): Watch, and the picture moves ---`);
         await press(guest, 'Watch');
@@ -7934,6 +8063,56 @@ async function run() {
         await host.click('#screen-stop-watching');
         await host.waitForFunction(() => document.getElementById('screen-view').hidden, null, { timeout: 5_000 });
         await guest.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
+
+        // Stage 48: frames come and none is drawn, as WebKit leaves a second picture on one
+        // connection. The watching side asks for a whole frame, and again after a longer wait,
+        // the showing side's encoder starts anew each time, and once it is drawn nobody asks.
+        console.log(`--- E2E (${label}): a picture that comes and is not drawn is asked for whole ---`);
+        const wholeFrames = () => host.evaluate(async () => {
+          let n = 0;
+          (await window.__e2ePc.getStats()).forEach((s) => { if (s.type === 'outbound-rtp' && s.kind === 'video') n += s.keyFramesEncoded || 0; });
+          return n;
+        });
+        const wholeBefore = await wholeFrames();
+        await host.evaluate(() => {
+          const set = RTCRtpSender.prototype.setParameters;
+          RTCRtpSender.prototype.setParameters = function counted(...args) {
+            window.__e2eSets = (window.__e2eSets || 0) + 1;
+            return set.apply(this, args);
+          };
+        });
+        const invitedBefore = await guest.evaluate(() => {
+          // The last word this side says about a screen, as it goes: flag 0x40 of a meta frame.
+          const { send } = RTCDataChannel.prototype;
+          RTCDataChannel.prototype.send = function kept(data) {
+            const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+            if (bytes[9] === 0x40) window.__e2eLastWord = () => send.call(this, bytes.slice());
+            return send.call(this, data);
+          };
+          window.__epheraE2E.redraws = 0;
+          Object.defineProperty(document.getElementById('screen-video'), 'readyState', { configurable: true, get: () => 0 });
+          return window.__epheraE2E.screenInvited;
+        });
+        await startShowing(host);
+        await guest.waitForFunction((n) => window.__epheraE2E.screenInvited === n, invitedBefore + 1, { timeout: 10_000 });
+        await press(guest, 'Watch');
+        await guest.waitForFunction(() => window.__epheraE2E.redraws === 2, null, { timeout: 15_000 });
+        await guest.evaluate(() => { delete document.getElementById('screen-video').readyState; });
+        await watchPicture(guest);
+        await guest.waitForTimeout(1300);
+        const asked = await guest.evaluate(() => window.__epheraE2E.redraws);
+        const whole = (await wholeFrames()) - wholeBefore;
+        if (asked !== 2 || whole < 2) throw new Error(`Asked ${asked} times, and ${whole} whole frames were sent`);
+        // Asked 300 times at once, by a device that means harm: the encoder starts anew a few
+        // times, not 300, and the picture goes on.
+        await host.evaluate(() => { window.__e2eSets = 0; });
+        await guest.evaluate(() => { for (let i = 0; i < 300; i++) window.__e2eLastWord(); });
+        await host.waitForTimeout(1000);
+        const restarts = (await host.evaluate(() => window.__e2eSets)) / 2;
+        if (restarts < 1 || restarts > 5) throw new Error(`Asked 300 times at once, the encoder started anew ${restarts} times`);
+        await watchPicture(guest);
+        await guest.click('#screen-stop-watching');
+        await host.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
 
         // Stage 46: stopped while the showing side was still taking in the request for the
         // picture. Both devices must still describe their connection alike, or the next
@@ -8123,22 +8302,25 @@ async function run() {
       try {
         console.log(`--- E2E (${label}): asked first, nothing sent before Answer ---`);
         await Promise.all(both.map(ready));
-        // Talk live and Show my screen sit in the Live card: at this width under Receive, beside
-        // Send, with nothing greyed out to explain.
-        const card = await host.evaluate(() => {
+        // Messages, Talk live and Show my screen sit in the Live card: at this width across the
+        // page under Receive and Send, with nothing greyed out to explain.
+        const card = await host.evaluate(async () => {
+          // The cards rise into place as the screen opens: measured where they come to rest.
+          await Promise.all(document.getAnimations().filter((a) => a.effect && a.effect.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {})));
           const box = (id) => document.getElementById(id).getBoundingClientRect();
           const receive = box('receive-card');
+          const send = box('send-card');
           const live = box('live-card');
           const why = document.getElementById('live-why');
           return {
-            holds: ['talk-live', 'show-screen'].every((id) => !!document.getElementById(id).closest('#live-card:not([hidden])')),
+            holds: ['talk-live', 'show-screen', 'message-input'].every((id) => !!document.getElementById(id).closest('#live-card')),
             why: why.hidden ? '' : why.textContent,
             left: Math.round(live.left - receive.left),
-            gap: Math.round(live.top - receive.bottom),
-            beside: live.right <= box('send-card').left,
+            right: Math.round(send.right - live.right),
+            gap: Math.round(live.top - Math.max(receive.bottom, send.bottom)),
           };
         });
-        if (!card.holds || card.why || card.left !== 0 || card.gap !== 20 || !card.beside) throw new Error(`${label}: the Live card: ${JSON.stringify(card)}`);
+        if (!card.holds || card.why || card.left !== 0 || card.right !== 0 || card.gap !== 20) throw new Error(`${label}: the Live card: ${JSON.stringify(card)}`);
         const madeBefore = await host.evaluate(() => window.__epheraE2E.transportsMade || 0);
         const title = await host.evaluate(() => document.getElementById('talk-live').title);
         if (title !== 'Talk with the other device, live: nothing is sent until they answer') throw new Error(`${label}: Talk live says ${title}`);
@@ -8410,14 +8592,15 @@ async function run() {
                 offline: el('offline-card') ? el('offline-card').hidden : true,
                 talk: el('talk-live').hidden ? 'hidden' : `${el('talk-live').disabled ? 'off' : 'on'}: ${el('talk-live').title}`,
                 screen: el('show-screen').hidden ? 'hidden' : `${el('show-screen').disabled ? 'off' : 'on'}: ${el('show-screen').title}`,
-                live: el('live-card').hidden ? 'hidden' : el('live-why').hidden ? 'shown' : `says: ${el('live-why').textContent}`,
+                recording: el('send-recording').hidden ? 'hidden' : el('send-recording').disabled ? 'off' : 'on',
+                live: el('live-why').hidden ? '' : el('live-why').textContent,
                 signal: el('product-signal-label').textContent,
               };
             });
             const relayOnly = 'Not through Ephera’s relay: it carries files and messages only';
             const want = off
-              ? { rtc: 'undefined', offline: true, talk: 'hidden', screen: 'hidden', live: 'hidden', signal: 'Connected, your address hidden' }
-              : { rtc: 'function', offline: ui.offline, talk: `off: ${relayOnly}`, screen: `off: ${relayOnly}`, live: `says: ${relayOnly}`, signal: 'Connected through a relay' };
+              ? { rtc: 'undefined', offline: true, talk: 'hidden', screen: 'hidden', recording: 'on', live: RECORDING_HOW, signal: 'Connected, your address hidden' }
+              : { rtc: 'function', offline: ui.offline, talk: `off: ${relayOnly}`, screen: `off: ${relayOnly}`, recording: 'hidden', live: relayOnly, signal: 'Connected through a relay' };
             if (JSON.stringify(ui) !== JSON.stringify(want)) throw new Error(`${label}: the ${name}: ${JSON.stringify(ui)}`);
           }
         } finally {
@@ -10003,6 +10186,7 @@ async function run() {
       await runSeenOnceScenario();
       await runSeenOnceMediaScenario();
       await runScreenScenario();
+      await runScreenRecordingScenario();
       await runSealedScenario();
       await runSealedNoteScenario();
       await runCallScenario();
@@ -10167,6 +10351,7 @@ async function run() {
       await runSeenOnceScenario();
       await runSeenOnceMediaScenario();
       await runScreenScenario();
+      await runScreenRecordingScenario();
       await runSealedScenario();
       await runSealedNoteScenario();
       await runCallScenario();
@@ -10410,6 +10595,7 @@ async function run() {
     await runSeenOnceScenario();
     await runSeenOnceMediaScenario();
     await runScreenScenario();
+    await runScreenRecordingScenario();
     await runSealedScenario();
     await runSealedNoteScenario();
     await runCallScenario();
