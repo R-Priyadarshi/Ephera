@@ -788,6 +788,9 @@ const callFlipBtn = document.getElementById('call-flip');
 const callEndBtn = document.getElementById('call-end');
 const callAudioEl = document.getElementById('call-audio');
 const canTalk = window.isSecureContext && HAS_WEBRTC && captureSupported();
+// Talk live and Show my screen share the Live card.
+const liveCardEl = document.getElementById('live-card');
+const liveWhyEl = document.getElementById('live-why');
 // The call, while there is one: { link, transport, role, ... }, `role` going 'calling' then
 // 'live' on the device that called, 'ringing', 'answering', then 'live' on the other.
 let call = null;
@@ -12189,12 +12192,24 @@ function renderScreenButton() {
     screenBtn.textContent = 'Stop showing my screen';
     screenBtn.disabled = false;
     screenBtn.title = '';
-    return;
+  } else {
+    screenBtn.textContent = 'Show my screen';
+    const ready = screenTargets().length > 0;
+    screenBtn.disabled = !ready;
+    screenBtn.title = ready ? 'Show your screen live, once the other device presses Watch' : screenWhyNot();
   }
-  screenBtn.textContent = 'Show my screen';
-  const ready = screenTargets().length > 0;
-  screenBtn.disabled = !ready;
-  screenBtn.title = ready ? 'Show your screen live, once the other device presses Watch' : screenWhyNot();
+  renderLiveCard();
+}
+
+// The card shows while either button does. A phone shows no tooltip, so the card says why a
+// greyed-out button is off; not while the browser asks for the microphone, which is no fault.
+function renderLiveCard() {
+  if (!liveCardEl) return;
+  const shown = [talkBtn, screenBtn].filter((b) => b && !b.hidden);
+  liveCardEl.hidden = !shown.length;
+  const off = shown.find((b) => b.disabled && !(b === talkBtn && callStarting));
+  liveWhyEl.textContent = off ? off.title : '';
+  liveWhyEl.hidden = !off;
 }
 
 function screenWhyNot() {
@@ -12761,13 +12776,14 @@ function renderTalkButton() {
     talkBtn.textContent = 'Hang up';
     talkBtn.disabled = false;
     talkBtn.title = '';
-    return;
+  } else {
+    talkBtn.textContent = 'Talk live';
+    const targets = callTargets();
+    const ready = targets.length === 1 && !callStarting;
+    talkBtn.disabled = !ready;
+    talkBtn.title = ready ? 'Talk with the other device, live: nothing is sent until they answer' : talkWhyNot(targets);
   }
-  talkBtn.textContent = 'Talk live';
-  const targets = callTargets();
-  const ready = targets.length === 1 && !callStarting;
-  talkBtn.disabled = !ready;
-  talkBtn.title = ready ? 'Talk with the other device, live: nothing is sent until they answer' : talkWhyNot(targets);
+  renderLiveCard();
 }
 
 function talkWhyNot(targets) {

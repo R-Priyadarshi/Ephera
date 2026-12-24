@@ -8123,6 +8123,22 @@ async function run() {
       try {
         console.log(`--- E2E (${label}): asked first, nothing sent before Answer ---`);
         await Promise.all(both.map(ready));
+        // Talk live and Show my screen sit in the Live card: at this width under Receive, beside
+        // Send, with nothing greyed out to explain.
+        const card = await host.evaluate(() => {
+          const box = (id) => document.getElementById(id).getBoundingClientRect();
+          const receive = box('receive-card');
+          const live = box('live-card');
+          const why = document.getElementById('live-why');
+          return {
+            holds: ['talk-live', 'show-screen'].every((id) => !!document.getElementById(id).closest('#live-card:not([hidden])')),
+            why: why.hidden ? '' : why.textContent,
+            left: Math.round(live.left - receive.left),
+            gap: Math.round(live.top - receive.bottom),
+            beside: live.right <= box('send-card').left,
+          };
+        });
+        if (!card.holds || card.why || card.left !== 0 || card.gap !== 20 || !card.beside) throw new Error(`${label}: the Live card: ${JSON.stringify(card)}`);
         const madeBefore = await host.evaluate(() => window.__epheraE2E.transportsMade || 0);
         const title = await host.evaluate(() => document.getElementById('talk-live').title);
         if (title !== 'Talk with the other device, live: nothing is sent until they answer') throw new Error(`${label}: Talk live says ${title}`);
@@ -8394,13 +8410,14 @@ async function run() {
                 offline: el('offline-card') ? el('offline-card').hidden : true,
                 talk: el('talk-live').hidden ? 'hidden' : `${el('talk-live').disabled ? 'off' : 'on'}: ${el('talk-live').title}`,
                 screen: el('show-screen').hidden ? 'hidden' : `${el('show-screen').disabled ? 'off' : 'on'}: ${el('show-screen').title}`,
+                live: el('live-card').hidden ? 'hidden' : el('live-why').hidden ? 'shown' : `says: ${el('live-why').textContent}`,
                 signal: el('product-signal-label').textContent,
               };
             });
-            const relayOnly = 'off: Not through Ephera’s relay: it carries files and messages only';
+            const relayOnly = 'Not through Ephera’s relay: it carries files and messages only';
             const want = off
-              ? { rtc: 'undefined', offline: true, talk: 'hidden', screen: 'hidden', signal: 'Connected, your address hidden' }
-              : { rtc: 'function', offline: ui.offline, talk: relayOnly, screen: relayOnly, signal: 'Connected through a relay' };
+              ? { rtc: 'undefined', offline: true, talk: 'hidden', screen: 'hidden', live: 'hidden', signal: 'Connected, your address hidden' }
+              : { rtc: 'function', offline: ui.offline, talk: `off: ${relayOnly}`, screen: `off: ${relayOnly}`, live: `says: ${relayOnly}`, signal: 'Connected through a relay' };
             if (JSON.stringify(ui) !== JSON.stringify(want)) throw new Error(`${label}: the ${name}: ${JSON.stringify(ui)}`);
           }
         } finally {

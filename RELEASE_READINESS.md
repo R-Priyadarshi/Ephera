@@ -142,7 +142,13 @@ Stage 46 (Talk live, a call between two connected devices; a sealed note, locked
 words into a link; and Tor Browser, or any browser without WebRTC, through Ephera's relay)
 follows on 2026-12-23. A call's messages go only to a device that offers `call-v1`, and a
 sealed note never reaches a server. The rooms answer a visit through Tor with `nearby-off`, so
-the Worker changes as well as the files. Its gates are under "Gates".
+the Worker changes as well as the files. Its gates are under "Gates". It went live on
+2026-12-24 (`d8c06cb`), the Worker as well as the files. The live check passed (all 72 files
+and the headers the same), and so did the smoke test and every job of `CI`.
+
+Stage 47 (Talk live and Show my screen in a card of their own, Live, which says why a button is
+off) follows on 2026-12-24. Nothing that passes between devices or servers changes; its gates
+are under "Gates".
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -716,6 +722,28 @@ now waits for the page's answer. With the button to seal a note, the start page 
 from 3,350 px to 3,450 px. Run again with both changes, the fast E2E and the layout gate in
 DejaVu Sans passed.
 
+Then, on Stage 47 (Talk live and Show my screen in a card of their own, Live), these were run
+again and passed, on Node 22: the zero-memory scan; `npm test`; the landing page's prerendered
+HTML, with the guide's Under Live; the layout gate, and again with DejaVu Sans, with the Live
+card holding Talk live and Show my screen 20 px after Send at every width from 320 to 768 px,
+and clipped at none; the fast E2E (74 scenario checks) and the full E2E (101 and the GC check),
+among them the call, where at 1280 px the card sits under Receive (the same left edge, 20 px
+under it) and beside Send, holds both buttons and says nothing while both can be pressed, and
+Ephera through its relay with one or both browsers lacking WebRTC, where a browser that has it
+sees the card say why both buttons are off and one without sees no card; every text those two
+showed in Hindi (9,780 and 12,990), checked for English left in it; the cross-browser gate, 15
+pairings, where every pairing through Ephera's relay also finds the card saying why, and the
+Firefox set up as Tor Browser finds no card; the offline gate, all 9 pairings; the checks of
+Stages 41, 42 and 45 across engines (9, 9 and 6 pairings); the Cloudflare copy's tests and its
+remote E2E (17 fast, 73 full); the 100 MB performance check (peak heap growth about 1.2 MB on
+the sending page and 0.9 MB on the receiving one, back near the baseline after GC, peak
+`bufferedAmount` 2.94 MB); and the soak. The scan, `npm test`, the fast E2E and the layout
+gate passed on Node 20 too. The relay gate ran again, against a coturn 4.6.2 container on this
+machine with a secret made for the run: 103 scenario checks. On the test address,
+`stage47.ephera.pages.dev`, with rooms of its own, the files served were the ones built, the
+smoke test passed, and a computer-sized page and a phone-sized one joined by code both showed
+the card, the phone's with Talk live alone, as a phone's browser cannot show its screen.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -725,7 +753,7 @@ DejaVu Sans passed.
 | Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data, and the comparison's seven columns and eight rows, folded to three on a phone until asked. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
-| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, since Stage 45 shows a screen both ways, and since Stage 46 makes a call both ways. Since Stage 46, too, a Firefox set up as Tor Browser is at its Safer level connects with each engine through Ephera's relay, and a note sealed in any of the four opens in every other |
+| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, since Stage 45 shows a screen both ways, and since Stage 46 makes a call both ways. Since Stage 46, too, a Firefox set up as Tor Browser is at its Safer level connects with each engine through Ephera's relay, and a note sealed in any of the four opens in every other. Since Stage 47, through Ephera's relay the Live card says why its buttons are off, and without WebRTC there is no card |
 | Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks`. Again on Stage 37, all 9 pairings, the file that was cut off with one fingerprint on both devices, and on Stage 38 |
 | TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37, 38 and 46, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79, 84 and 103 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
 | Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full). Again on Stage 37 (8 fast, 50 full) and Stage 38 (8 fast, 55 full) |

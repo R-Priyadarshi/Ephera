@@ -505,12 +505,16 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
       //    where there is no WebRTC.
       if (relayed) {
         for (const [page, engine] of [[hostPage, host], [joinPage, joiner]]) {
-          await page.waitForFunction((webrtc) => ['show-screen', 'talk-live'].every((id) => {
-            const button = document.getElementById(id);
-            return webrtc
-              ? !button.hidden && button.disabled && button.title === 'Not through Ephera’s relay: it carries files and messages only'
-              : button.hidden;
-          }), engine.caps.webrtc, { timeout: 10_000 });
+          await page.waitForFunction((webrtc) => {
+            const relayOnly = 'Not through Ephera’s relay: it carries files and messages only';
+            const card = document.getElementById('live-card');
+            const why = document.getElementById('live-why');
+            return (webrtc ? !card.hidden && !why.hidden && why.textContent === relayOnly : card.hidden)
+              && ['show-screen', 'talk-live'].every((id) => {
+                const button = document.getElementById(id);
+                return webrtc ? !button.hidden && button.disabled && button.title === relayOnly : button.hidden;
+              });
+          }, engine.caps.webrtc, { timeout: 10_000 });
         }
       } else {
         await screenBothWays(label, { page: hostPage, engine: host }, { page: joinPage, engine: joiner });

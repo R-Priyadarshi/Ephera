@@ -171,6 +171,7 @@ async function readLayout(page, mode) {
         '#security-card',
         '#receive-card',
         '#send-card',
+        '#live-card',
         '#transfers-card',
         '.advanced',
       ]) {
@@ -934,6 +935,14 @@ async function runViewport(browser, baseUrl, width) {
         navigator.mediaDevices.getDisplayMedia = async () => canvas.captureStream(15);
       });
       await page.waitForFunction(() => !document.querySelector('#show-screen').disabled, null, { timeout: 10_000 });
+      // Both sit in the Live card, which comes after Send in one column.
+      await assertVisible(page, ['#live-card #talk-live', '#live-card #show-screen'], `live card ${width}px`);
+      const liveAfterSend = await page.evaluate(() => {
+        const send = document.querySelector('#send-card').getBoundingClientRect();
+        const live = document.querySelector('#live-card').getBoundingClientRect();
+        return Math.round(live.top - send.bottom);
+      });
+      assert(liveAfterSend === 20, `live card ${width}px: ${liveAfterSend}px after Send, wanted 20`);
       await page.locator('#show-screen').click();
       await peer.locator('#transfers .transfer-action', { hasText: /^Watch$/ }).last().click();
       await peer.waitForFunction(() => document.querySelector('#screen-view').classList.contains('has-picture'), null, { timeout: 20_000 });

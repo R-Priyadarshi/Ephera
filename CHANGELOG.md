@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-24
+
+### Live: a card of its own for a call and a screen (Stage 47)
+
+- **Live.** Talk live and Show my screen have left the row of file buttons under Send for a
+  card of their own, Live, which says what they are: straight between the devices, with
+  nothing recorded or kept. On a computer it sits under Receive, beside Send; on a phone it
+  comes after Send. It shows once a device is connected, as the two buttons did, and not at
+  all where neither can work, as in Tor Browser.
+- **Why a button is off, in words.** A phone shows no tooltip, so the card says under its
+  buttons why one is greyed out: the connection is still being checked, a call needs one
+  device ticked, the relay carries files and messages only, or the other device runs an older
+  Ephera. Nothing is said while the browser asks for the microphone.
+- The guide says Under Live in place of Next to Send, in Hindi too. Nothing that passes
+  between devices or servers changes.
+
 ## 2026-12-23
 
 ### Talk live, sealed notes, and Tor Browser (Stage 46)

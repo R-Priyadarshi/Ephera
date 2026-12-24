@@ -1799,11 +1799,19 @@ details[open] > summary::before {
 
 /* ---------- Step 3: transfer ---------- */
 
+/* Send runs down the right. Receive is the shorter card, so Live goes under it, and the second
+   row takes whatever more Send needs, which keeps Live close under Receive. */
 .transfer-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto 1fr;
   gap: 20px;
   align-items: start;
+}
+
+#send-card {
+  grid-column: 2;
+  grid-row: 1 / span 2;
 }
 
 .choices {
@@ -2704,6 +2712,16 @@ body[data-drop]::after {
   .transfer-grid,
   .invite-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* One column: Receive, Send, then Live. */
+  .transfer-grid {
+    grid-template-rows: none;
+  }
+
+  #send-card {
+    grid-column: auto;
+    grid-row: auto;
   }
 
   /* Up to a small tablet the brand and the buttons share a row and the status pill gets its
