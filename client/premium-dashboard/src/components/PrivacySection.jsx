@@ -37,8 +37,8 @@ const groups = [
       ['A fingerprint for every file', 'Both screens show the same fingerprint when what arrived is exactly what was sent.'],
       ['Disguised files caught', 'A program dressed up as a photo or a document is pointed out before you accept it.'],
       ['Black out before sending', 'Cover a face, a name or a number with solid black, or crop, on your own device. Unlike a blur, nothing under it can be brought back.'],
-      ['Your screen, when you choose', 'Show your screen live to a connected device. Nothing is sent until it presses Watch, you pick what it sees, and Ephera records nothing of it. A phone, whose browser cannot show its screen live, sends a recording of it to be seen once.'],
-      ['Talk live', 'Call a connected device, with voice or video. It rings first, the call goes straight between the two, encrypted, and nothing of it is recorded. No account, no phone number.']
+      ['Your screen, when you choose', 'Show your screen live to a connected device. Nothing is sent until it presses Watch, you pick what it sees and hears, and Ephera records nothing of it. A phone, whose browser cannot show its screen live, sends a recording of it to be seen once.'],
+      ['Talk live', 'Call one connected device or several, with voice or video. Each one rings first, the call is encrypted all the way, and nothing of it is recorded. Every packet of sound is the same size, so not even that hints at your words. No account, no phone number.']
     ]
   }
 ];
@@ -49,7 +49,8 @@ const limits = [
   'If the connection drops, the file continues from where it stopped. If a tab is closed, an unfinished file has to be sent again from the start.',
   'To receive very large files, use Chrome or Edge on a computer: they save straight to a folder. Other browsers keep a file in memory until it is complete, up to a limit shown when you choose how to receive.',
   'Quantum-safe keys need a browser from about 2024 on. With an older one, the passphrase protects the files alone.',
-  'Talk live and Show my screen are not offered through Ephera\'s relay, which carries files and messages only, so neither works in Tor Browser.',
+  'Ephera\'s relay has a daily allowance that everyone shares, and a call or a screen uses it up much faster than a file. On a day that is used up, networks that need the relay cannot connect until midnight UTC.',
+  'In Tor Browser you can watch a screen, but not talk live or show your own: it gives no page the microphone, the camera or the screen.',
   'Nothing can stop someone taking a screenshot of what they are shown.'
 ];
 

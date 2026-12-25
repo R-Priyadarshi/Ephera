@@ -13,6 +13,8 @@ import { RelayChannel, RELAY_QUIET_MS } from './relay.js';
 
 // Pause sending when buffer exceeds this threshold
 const BUFFER_HIGH_WATERMARK = 4 * 1024 * 1024;
+// Stage 49: through the relay, files share one queue with a call or a screen, and leave it room.
+const LIVE_HIGH_WATERMARK = 128 * 1024;
 
 // Resume sending when buffer drops below this threshold
 const BUFFER_LOW_THRESHOLD = 2 * 1024 * 1024;
@@ -74,6 +76,34 @@ function readCertificateFingerprint(description) {
   const sdp = description && typeof description.sdp === 'string' ? description.sdp : '';
   const match = sdp.match(/^a=fingerprint:(\S+) ([0-9A-Fa-f:]+)\s*$/m);
   return match ? `${match[1].toLowerCase()} ${match[2].toUpperCase()}` : '';
+}
+
+// Sets a word in what a description says of Opus, in each of its parts that `which` fits.
+function tellOpus(sdp, which, word, value) {
+  return sdp.split(/(?=^m=)/m).map((part) => {
+    const opus = which.test(part) && part.match(/^a=rtpmap:(\d+) opus\//mi);
+    return opus ? part.replace(new RegExp(`^(a=fmtp:${opus[1]} )(.*)`, 'm'), (line, head, said) => {
+      const others = said.split(';').filter((one) => !one.trim().startsWith(`${word}=`));
+      return `${head}${[...others, `${word}=${value}`].join(';')}`;
+    }) : part;
+  }).join('');
+}
+
+/**
+ * Stage 49: a description of the connection, as it goes to the other device and as it is taken
+ * from it, so that nobody on the way can tell what is said in a call. Browsers write the loudness
+ * of every packet of sound beside it, outside its seal, and make a packet larger or smaller with
+ * the words in it. Here the loudness stays out, and every packet is of one size (from Firefox by
+ * even-sound.js).
+ */
+function evenSound(sdp) {
+  return tellOpus(sdp.replace(/^a=extmap:.*audio-level.*\r?\n/gm, ''), /^m=audio /, 'cbr', 1);
+}
+
+// Stage 49: Chrome and Safari take sound in one channel unless their description asks for two. A
+// screen's sound may be music: the parts that only receive sound are those.
+function inStereo(sdp) {
+  return tellOpus(sdp, /^m=audio [\s\S]*^a=recvonly/m, 'stereo', 1);
 }
 
 class EpheraTransport {
@@ -220,7 +250,7 @@ class EpheraTransport {
       try {
         const offer = await this.pc.createOffer({ iceRestart: !!iceRestart });
         await this.pc.setLocalDescription(offer);
-        return offer;
+        return { type: 'offer', sdp: evenSound(offer.sdp) };
       } catch (err) {
         if (!fresh || attempt >= START_OVER_WAITS_MS.length + 1 || this.destroyed) throw err;
         await this._startOver(attempt);
@@ -243,12 +273,12 @@ class EpheraTransport {
       // not answered yet (Stage 46): this one is taken back first, as every browser allows.
       if (!fresh && this.pc.signalingState === 'have-local-offer') await this.pc.setLocalDescription({ type: 'rollback' });
       // An offer this browser cannot read fails here, and would again: not retried.
-      await this.pc.setRemoteDescription(offer);
+      await this.pc.setRemoteDescription({ type: 'offer', sdp: evenSound(offer.sdp) });
       await this._drainPendingIce();
       try {
         const answer = await this.pc.createAnswer();
         await this.pc.setLocalDescription(answer);
-        return answer;
+        return { type: 'answer', sdp: evenSound(answer.sdp) };
       } catch (err) {
         if (!fresh || attempt >= START_OVER_WAITS_MS.length + 1 || this.destroyed) throw err;
         await this._startOver(attempt);
@@ -272,7 +302,7 @@ class EpheraTransport {
 
   async handleAnswer(answer) {
     if (!this.pc) return;
-    await this.pc.setRemoteDescription(answer);
+    await this.pc.setRemoteDescription({ type: 'answer', sdp: evenSound(answer.sdp) });
     await this._drainPendingIce();
   }
 
@@ -733,7 +763,7 @@ class EpheraTransport {
       return Promise.resolve();
     }
 
-    if (this.channel.bufferedAmount < BUFFER_HIGH_WATERMARK) {
+    if (this.channel.bufferedAmount < (this.channel.live ? LIVE_HIGH_WATERMARK : BUFFER_HIGH_WATERMARK)) {
       return Promise.resolve();
     }
 
@@ -890,4 +920,4 @@ class EpheraTransport {
   }
 }
 
-export { EpheraTransport, DEFAULT_ICE_SERVERS, LinkLiveness, LIVENESS_QUIET_MS };
+export { EpheraTransport, DEFAULT_ICE_SERVERS, LinkLiveness, LIVENESS_QUIET_MS, evenSound, inStereo };

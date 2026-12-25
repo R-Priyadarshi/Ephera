@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { chromium } = require('playwright-core');
+const { letWorkletsRun } = require('./browsers.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const VIEWPORTS = [320, 360, 390, 430, 768];
@@ -950,8 +951,8 @@ async function runViewport(browser, baseUrl, width) {
       assertLayout(await readLayout(page, 'dashboard'), `black out ${width}px`);
       await page.locator('#editor-cancel').click();
 
-      // 4b'. Stage 45: the other device watches this one's screen at this width, and Stop
-      // watching ends it on both.
+      // 4b'. Stage 45: the other device watches this one's screen at this width, with a button
+      // for its sound (Stage 49), and Stop watching ends it on both.
       await page.evaluate(() => {
         const canvas = document.createElement('canvas');
         canvas.width = 640;
@@ -959,7 +960,11 @@ async function runViewport(browser, baseUrl, width) {
         const ctx = canvas.getContext('2d');
         let n = 0;
         setInterval(() => { ctx.fillStyle = `hsl(${(n += 9) % 360} 70% 45%)`; ctx.fillRect(0, 0, 640, 360); }, 66);
-        navigator.mediaDevices.getDisplayMedia = async () => canvas.captureStream(15);
+        navigator.mediaDevices.getDisplayMedia = async () => {
+          const stream = canvas.captureStream(15);
+          stream.addTrack(new AudioContext().createMediaStreamDestination().stream.getAudioTracks()[0]);
+          return stream;
+        };
       });
       await page.waitForFunction(() => !document.querySelector('#show-screen').disabled, null, { timeout: 10_000 });
       // Both sit in the Live card with the messages, which comes after Send in one column, and
@@ -977,7 +982,7 @@ async function runViewport(browser, baseUrl, width) {
       await page.locator('#show-screen').click();
       await peer.locator('#transfers .transfer-action', { hasText: /^Watch$/ }).last().click();
       await peer.waitForFunction(() => document.querySelector('#screen-view').classList.contains('has-picture'), null, { timeout: 20_000 });
-      await assertVisible(peer, ['#screen-view', '#screen-full', '#screen-stop-watching', '#screen-video'], `watching a screen ${width}px`);
+      await assertVisible(peer, ['#screen-view', '#screen-sound', '#screen-full', '#screen-stop-watching', '#screen-video'], `watching a screen ${width}px`);
       assertLayout(await readLayout(peer, 'dashboard'), `watching a screen ${width}px`);
       await peer.locator('#screen-stop-watching').click();
       await page.waitForFunction(() => document.querySelector('#show-screen').textContent === 'Show my screen', null, { timeout: 10_000 });
@@ -1036,13 +1041,59 @@ async function runViewport(browser, baseUrl, width) {
       await peer.waitForFunction(() => !document.querySelector('#call-camera').hidden, null, { timeout: 10_000 });
       await peer.locator('#call-camera').click();
       await page.waitForFunction(() => {
-        const remote = document.querySelector('#call-remote');
+        const remote = document.querySelector('.call-remote');
         return !document.querySelector('#call-media').hidden && !document.querySelector('#call-self').hidden && remote.videoWidth > 0;
       }, null, { timeout: 20_000 });
-      await alsoInHindi(page, callFits(page, ['#call-view', '#call-media', '#call-remote', '#call-self', '#call-clock', '#call-mute', '#call-camera', '#call-end']), 'talking live');
+      await alsoInHindi(page, callFits(page, ['#call-view', '#call-media', '.call-remote', '#call-self', '#call-clock', '#call-mute', '#call-camera', '#call-end']), 'talking live');
       await page.locator('#call-end').click();
       await peer.waitForFunction(() => document.querySelector('#call-view').hidden, null, { timeout: 10_000 });
       assert.strictEqual(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--call-room').trim()), '0px', `after the call ${width}px: room is still kept for it`);
+
+      // 4b'''. Stage 49: a third device, and a call of three at this width, in English and in
+      // Hindi: rung with others, then live with every camera on, two of them side by side, and a
+      // line with a button for each device on the one that made the room.
+      const thirdContext = await browser.newContext({ viewport: { width, height: 900 } });
+      try {
+        const third = await thirdContext.newPage();
+        await page.locator('#add-device').click();
+        await page.waitForFunction(() => !document.querySelector('#invite-card').hidden && /^[0-9]{3} [0-9]{3} [0-9]{3}$/.test(document.querySelector('#join-code-value').textContent), null, { timeout: 10_000 });
+        await third.goto(`${baseUrl}?dashboard=1`, { waitUntil: 'domcontentloaded' });
+        await third.locator('#join-code-input').fill(await page.locator('#join-code-value').textContent());
+        await third.locator('#join-with-code').click();
+        await third.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Verified'), null, { timeout: 20_000 });
+        await page.waitForFunction(() => document.querySelectorAll('#device-list .device').length === 2 && document.querySelector('#invite-card').hidden, null, { timeout: 10_000 });
+        const everyone = [page, peer, third];
+        for (const device of everyone) await letWorkletsRun(device);
+        await third.evaluate(callMedia);
+        await assertVisible(page, ['#device-list .device:first-child', '#device-list .device:last-child'], `two devices ${width}px`);
+        assertLayout(await readLayout(page, 'dashboard'), `two devices ${width}px`);
+        await page.waitForFunction(() => !document.querySelector('#talk-live').disabled, null, { timeout: 10_000 });
+        await page.locator('#talk-live').click();
+        for (const device of [peer, third]) await device.locator('#call-answer').waitFor({ state: 'visible', timeout: 10_000 });
+        assert(/^With 1 more device/.test(await peer.locator('#call-state').textContent()), `rung with others ${width}px: ${await peer.locator('#call-state').textContent()}`);
+        await alsoInHindi(peer, callFits(peer, ['#call-view', '#call-title', '#call-state', '#call-answer', '#call-decline']), 'rung with others');
+        for (const device of [peer, third]) {
+          await device.locator('#call-answer').click();
+          await device.waitForFunction(() => !document.querySelector('#call-clock').hidden, null, { timeout: 20_000 });
+        }
+        for (const device of everyone) await device.locator('#call-camera').click();
+        await page.waitForFunction(() => {
+          const faces = Array.from(document.querySelectorAll('.call-remote:not([hidden])'));
+          return faces.length === 2 && faces.every((face) => face.videoWidth > 0) && !document.querySelector('#call-self').hidden;
+        }, null, { timeout: 20_000 });
+        const calling = ['#call-view', '.call-remote', '#call-self', '#call-clock', '#call-mute', '#call-camera', '#call-end',
+          '.call-person:first-child .call-person-state', '.call-person:first-child .btn', '.call-person:last-child .call-person-name', '.call-person:last-child .btn'];
+        await alsoInHindi(page, callFits(page, calling), 'a call of three');
+        if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-call-of-three-${width}.png`) });
+        await peer.waitForFunction(() => /^1 more device/.test(document.querySelector('#call-state').textContent) && document.querySelector('.call-remote').videoWidth > 0, null, { timeout: 20_000 });
+        await alsoInHindi(peer, callFits(peer, ['#call-view', '.call-remote', '#call-self', '#call-state', '#call-mute', '#call-camera', '#call-end']), 'in a call of three');
+        await page.locator('#call-end').click();
+        for (const device of everyone) await device.waitForFunction(() => document.querySelector('#call-view').hidden, null, { timeout: 10_000 });
+        await page.locator('#device-list .device:last-child .device-remove').click();
+        await page.waitForFunction(() => document.querySelectorAll('#device-list .device').length === 1 && !document.body.classList.contains('multi-device'), null, { timeout: 10_000 });
+      } finally {
+        await thirdContext.close();
+      }
 
       // 4c. Stage 41: the speed limit and the zip choice fit this width, and so does Pause,
       // beside the overall line or under it, with the line still on the first screen.

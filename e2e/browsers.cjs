@@ -1,7 +1,8 @@
 /* eslint-disable no-console */
 /**
- * What the browser suites share: the app server, the three engines, and
- * sending files between two pages the way a person does, checked byte for byte.
+ * What the browser suites share: the app server, the three engines, sending
+ * files between two pages the way a person does, checked byte for byte, and
+ * listening to what a page plays.
  */
 
 const assert = require('assert');
@@ -119,7 +120,11 @@ async function launchEngine(playwright, name, { hideAddresses = false } = {}) {
     }
 
     if (name === 'webkit') {
-      const browser = await playwright.webkit.launch({ headless: true });
+      // On a computer with an NVIDIA chip its Linux build leaves VP8 to the decoder GStreamer has
+      // for it, which draws at whole frames only and now and then stands still at the first one
+      // (1.24.2). The build's own decoder, which it uses anywhere else, does neither.
+      const env = { ...process.env, GST_PLUGIN_FEATURE_RANK: 'vp8dec:MAX' };
+      const browser = await playwright.webkit.launch({ headless: true, env });
       return { browser };
     }
 
@@ -144,6 +149,20 @@ async function probeEngine(browser, baseUrl) {
   } finally {
     await context.close();
   }
+}
+
+// Playwright holds back every helper a page of Chromium starts, to attach to it, and never lets go
+// of one for sound (an AudioWorklet), so its script would never load. This does, for one page.
+async function letWorkletsRun(page) {
+  if (page.context().browser().browserType().name() !== 'chromium') return;
+  const cdp = await page.context().newCDPSession(page);
+  let id = 0;
+  cdp.on('Target.attachedToTarget', ({ sessionId, waitingForDebugger }) => {
+    if (!waitingForDebugger) return;
+    const message = JSON.stringify({ id: (id += 1), method: 'Runtime.runIfWaitingForDebugger' });
+    cdp.send('Target.sendMessageToTarget', { sessionId, message }).catch(() => {});
+  });
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: false });
 }
 
 // WebKit logs a data-channel send that failed underneath, as one does once the other device is
@@ -192,15 +211,21 @@ async function snapshot(page) {
         screen: (() => {
           const button = document.querySelector('#show-screen');
           const view = document.querySelector('#screen-view');
-          const video = document.querySelector('#screen-video');
+          const video = document.querySelector('#screen-view .screen-video:not([hidden])');
           const watching = view && !view.hidden && video;
           if (!button || (button.hidden && !watching)) return null;
           return {
             button: button.hidden ? null : `${button.textContent}${button.disabled ? ` (disabled: ${button.title})` : ''}`,
             watching: watching
-              ? `${video.videoWidth}x${video.videoHeight}, readyState ${video.readyState}, ${video.srcObject ? video.srcObject.getTracks().map((t) => `${t.readyState}${t.muted ? ' muted' : ''}`).join(' ') : 'no stream'}`
+              ? `${video.videoWidth ?? video.width}x${video.videoHeight ?? video.height}, ${video.localName}, readyState ${video.readyState}, ${video.srcObject ? video.srcObject.getTracks().map((t) => `${t.readyState}${t.muted ? ' muted' : ''}`).join(' ') : 'no stream'}`
               : null,
           };
+        })(),
+        call: (() => {
+          const view = document.querySelector('#call-view');
+          if (!view || view.hidden) return null;
+          return [text('#call-title'), text('#call-state'), ...Array.from(document.querySelectorAll('.call-person')).map((el) => el.textContent),
+            ...Array.from(document.querySelectorAll('.call-remote')).map((el) => `${el.localName} ${el.videoWidth ?? el.width}x${el.videoHeight ?? el.height}${el.hidden ? ' hidden' : ''}`)].join(' | ');
         })(),
         log: Array.from(document.querySelectorAll('#activity-timeline .activity-item'))
           .slice(-14)
@@ -230,6 +255,79 @@ async function press(locator, options) {
   await locator.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
   await settled(locator.page());
   await locator.click(options);
+}
+
+/**
+ * Waits until the sound a page plays, of a call or a screen, has each of `tones` (Hz) in it and
+ * none of `without`; with null for `tones`, until there is any. It is read off what the page's
+ * players are given, so one that is stopped or silenced counts for nothing. `channel`: 0 for one
+ * channel or the left of two, 1 for the right.
+ */
+async function hears(what, page, tones, { without = [], channel = 0 } = {}) {
+  const heard = await page.evaluate(async ([wanted, unwanted, side]) => {
+    const ctx = window.__ears || (window.__ears = new AudioContext());
+    await ctx.resume();
+    const sink = ctx.createMediaStreamDestination();
+    const taps = new Map(); // stream → the nodes that listen to it
+    const listen = (stream) => {
+      const source = ctx.createMediaStreamSource(stream);
+      const sides = ctx.createChannelSplitter(2);
+      const ear = ctx.createAnalyser();
+      ear.fftSize = 8192;
+      ear.smoothingTimeConstant = 0;
+      source.connect(sides);
+      sides.connect(ear, side).connect(sink);
+      taps.set(stream, { source, sides, ear });
+    };
+    let playing = [];
+    const loud = (hz) => playing.some((stream) => {
+      const { ear } = taps.get(stream);
+      const levels = new Float32Array(ear.frequencyBinCount);
+      ear.getFloatFrequencyData(levels);
+      const at = Math.round((hz * ear.fftSize) / ctx.sampleRate);
+      return Math.max(...(hz ? levels.subarray(at - 1, at + 2) : levels)) > -50;
+    });
+    let now = [];
+    let right = 0;
+    // Three looks in a row, so that a click or the end of another sound does not decide.
+    for (let i = 0; i < 100 && right < 3; i++) {
+      // Somebody may join, or leave, while this listens.
+      playing = Array.from(document.querySelectorAll('audio')).filter((el) => el.srcObject && !el.muted && !el.paused).map((el) => el.srcObject);
+      for (const stream of playing) if (!taps.has(stream)) listen(stream);
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      now = [...wanted, ...unwanted].filter(loud);
+      right = now.join() === wanted.join() ? right + 1 : 0;
+    }
+    for (const nodes of taps.values()) for (const node of Object.values(nodes)) node.disconnect();
+    return right === 3 ? null : `${now.join(', ') || 'nothing'} on ${playing.length} player(s)`;
+  }, [tones || [0], without, channel]);
+  const wanted = tones ? tones.join(' and ') || 'silence' : 'any sound';
+  assert.strictEqual(heard, null, `${what}: wanted ${wanted}${without.length ? ` without ${without.join(', ')}` : ''}, heard ${heard}`);
+}
+
+// Stage 49: the sound a page sends in its call with one device tells nothing on the way: every
+// packet is of one size, a whole number of the 80 bytes a voice takes, and its loudness goes
+// nowhere beside it. Through the relay the same holds for each piece. The app counts what it sends
+// where tests drive it; a page opened as anybody opens it is counted from outside (`__soundSent`).
+async function speaksEvenly(what, page) {
+  const { sizes, last } = await page.evaluate(async () => {
+    const stats = () => (window.__epheraE2E ? window.__epheraE2E.callStats() : window.__soundSent());
+    let before = await stats();
+    let alike = [];
+    for (let i = 0; i < 100 && alike.length < 8; i++) {
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      const now = await stats();
+      if (now.audioOut === before.audioOut) continue;
+      const size = (now.audioOut - before.audioOut) / (now.soundPackets - before.soundPackets || 1);
+      // The relay counts no packets: what went of it in all.
+      const same = now.soundPackets ? alike[0] === size : size % 80 === 0;
+      alike = same ? [...alike, size] : [size];
+      before = now;
+    }
+    return { sizes: alike, last: before };
+  });
+  assert.ok(sizes.length === 8 && sizes.every((size) => size % 80 === 0), `${what}: its sound goes in packets of ${sizes.join(', ')} bytes`);
+  assert.strictEqual(last.loudness, false, `${what}: the loudness goes beside its sound`);
 }
 
 async function countDelivered(page) {
@@ -339,12 +437,15 @@ function watchRequests(page, baseUrl) {
 
 
 module.exports = {
+  hears,
   launchEngines,
+  letWorkletsRun,
   parseList,
   press,
   sendAndVerify,
   sha256,
   snapshot,
+  speaksEvenly,
   startAppServer,
   stopProcess,
   watchErrors,

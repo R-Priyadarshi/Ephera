@@ -11,6 +11,9 @@
  * - a reveal that does not keep the commitment, or two sessions joined together;
  * - text other than the one "ready", or a second one.
  *
+ * Sound and pictures of a call (Stage 49) come sealed the same way, in order with the frames,
+ * to whoever takes them; while they go, files wait for a nearly empty queue.
+ *
  * Also: a ping is answered at once, a socket that drains says so, what was handed over
  * before close() still goes, the relay's close code is kept, the transport's relay mode
  * (openRelay, awaitRelay, certificates, quietMs), and the rules shared with the server.
@@ -354,6 +357,52 @@ async function testPingDrainClose() {
   });
 }
 
+// Stage 49: what client/live-relay.js sends and takes.
+async function testLive() {
+  const relay = new PlayedRelay();
+  await withRelay(relay, async () => {
+    const { A, B, opened } = await openPair(relay);
+    await until(() => opened.a && opened.b, 'open');
+    const got = [];
+    B.onlive = (data) => got.push(['live', Uint8Array.from(data)]);
+    B.onmessage = (e) => got.push(['frame', Uint8Array.from(e.data)]);
+    const largest = bytes(A.maxLiveBytes, 1);
+    A.sendLive(largest);
+    A.send(bytes(50, 2));
+    A.sendLive(bytes(4, 3));
+    await until(() => got.length === 3, 'live records and frames');
+    assert(got.map(([kind]) => kind).join() === 'live,frame,live', 'in the order they went');
+    assert(same(got[0][1], largest) && same(got[1][1], bytes(50, 2)) && same(got[2][1], bytes(4, 3)), 'and intact');
+    assert(relay.messages.every((n) => n <= RELAY_MAX_MESSAGE_BYTES), 'no message over the relay limit');
+    let threw = false;
+    try { A.sendLive(bytes(A.maxLiveBytes + 1, 4)); } catch { threw = true; }
+    assert(threw, 'one that is too large for the relay is refused');
+
+    // Nobody takes them yet: they are left, and the connection goes on.
+    B.onlive = null;
+    A.sendLive(bytes(9, 5));
+    A.send(bytes(6, 6));
+    await until(() => got.length === 4, 'the frame after it');
+    assert(B.readyState === 'open' && same(got[3][1], bytes(6, 6)), 'a live record nobody takes does no harm');
+
+    // Files hear that there is room later than they would without a call.
+    const socket = relay.pipes.get(SESSION)[0];
+    A.bufferedAmountLowThreshold = 1 << 20;
+    A.live = true;
+    let low = 0;
+    A.onbufferedamountlow = () => { low += 1; };
+    socket.bufferedAmount = 100 << 10;
+    A.send(bytes(10, 1));
+    await tick(60);
+    assert(low === 0, 'during a call 100 KB are too much to wait');
+    socket.bufferedAmount = 0;
+    await until(() => low === 1, 'drained: one event');
+    A.close();
+    B.close();
+    await tick(10);
+  });
+}
+
 async function testTransport() {
   const relay = new PlayedRelay();
   await withRelay(relay, async () => {
@@ -428,8 +477,9 @@ export async function runRelayTest() {
   await testTampering();
   await testExchangeRefused();
   await testPingDrainClose();
+  await testLive();
   await testTransport();
-  console.log('PASS: relay channel, exchange, sealing, tampering, ping, drain, close, transport\n');
+  console.log('PASS: relay channel, exchange, sealing, tampering, ping, drain, close, live records, transport\n');
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

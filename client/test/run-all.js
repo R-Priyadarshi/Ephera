@@ -44,6 +44,8 @@ import { runI18nTest } from './i18n.test.js';
 import { runZipTest } from './zip.test.js';
 import { runSealedTest } from './sealed.test.js';
 import { runSealedNoteTest } from './sealed-note.test.js';
+import { runLiveRelayTest } from './live-relay.test.js';
+import { runEvenSoundTest } from './even-sound.test.js';
 
 async function main() {
   await runConcurrencyTest();
@@ -94,6 +96,8 @@ async function main() {
   await runZipTest();
   await runSealedTest();
   await runSealedNoteTest();
+  await runLiveRelayTest();
+  await runEvenSoundTest();
 }
 
 main().catch((err) => {

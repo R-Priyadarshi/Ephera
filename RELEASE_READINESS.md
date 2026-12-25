@@ -158,7 +158,15 @@ across the app; a warmer light mode; a section on Live on the landing page; the 
 bar keeping its words whole on a phone; and a screen or a camera that WebKit left blank now
 drawn) follows on 2026-12-24. A recording goes as any video to see once does; the request for a
 whole frame is all that is new between devices, and nothing changes between devices and
-servers. Its gates are under "Gates".
+servers. Its gates are under "Gates". It went live on 2026-12-24 (`20477b5`). Only the files
+were deployed: the Worker had not changed. The live check passed (all 72 files and the headers
+the same), and so did the smoke test and every job of `CI`.
+
+Stage 49 (calls and screens through Ephera's relay; a screen's sound, in Chrome and Edge; calls
+of several devices; and the sound of a call in packets of one size, with no loudness beside
+them) follows on 2026-12-25. What is new passes between the devices, inside the connection they
+have, and goes only to a device that offers `live-relay-v1` or `group-call-v1`; nothing changes
+between devices and servers, so only the files are deployed. Its gates are under "Gates".
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -853,6 +861,76 @@ same colour on the app and `#050b14` on the landing page, and a card's line 1 px
 screen and, in WebKit, half a pixel at 2x and one device pixel at 3x; a file sent across showed
 its tick on Received.
 
+Then, on Stage 49 (calls and screens through Ephera's relay, a screen's sound in Chrome and Edge,
+calls of several devices, and the sound of a call in packets of one size), these were run again
+and passed, on Node 22, after the last change to the app: the zero-memory scan; `npm test`, with
+the new tests of the live engine, on a line played in played time, and of the packets of one
+size; the landing page's prerendered HTML; the layout gate, and again with DejaVu Sans, with a
+call of three and its list of people at every width from 320 to 768 px, in English and in Hindi;
+the fast E2E (77 scenario checks) and the full E2E (104 and the GC check, in three parts side by
+side), among them a screen with its sound, a tone in each ear; the call, whose packets of sound
+are all of one size each way with no loudness beside them, also after the connection is made
+again during it; a call, a camera, a screen with its sound and a file at once through Ephera's
+relay, there also after a dropped connection, with a browser that has none of the encoders, and
+with a device from before this stage, which is left out and told so; and a room of four, one of
+them from before this stage, where each of the others hears and sees all but itself while one
+declines, is brought in, is taken out, calls meanwhile, and drops; every text those showed in
+Hindi (17,784 and 10,729), checked for English left in it; the cross-browser gate, in three parts
+of two engines each that between them hold its 15 pairings, now calling and showing a screen both
+ways through Ephera's relay as well as directly, before and after a call, each device told apart
+by its tone, with a call of three around each engine, and the Firefox set up as Tor Browser
+watching a screen; the offline gate, all 9 pairings; the checks of Stages 41, 42 and 45 across
+engines (9, 9 and 6 pairings); the Cloudflare copy's tests and its remote E2E (19 fast, 76 full);
+the 100 MB performance check (peak heap growth about 1.1 MB on the sending page and 0.9 MB on the
+receiving one, back near the baseline after GC, peak `bufferedAmount` 2.94 MB); and the soak. The
+scan, `npm test`, the fast E2E and the layout gate passed on Node 20 too. The relay gate ran
+again, against a coturn 4.6.2 container on this machine with a secret made for the run: 106
+scenario checks.
+
+Before that the gates had found one fault of the app's. In the cross-browser gate a screen shown
+through the relay after a call stayed blank: while pictures go, the sending device asks how late
+they come, and sends no more until it hears. A call that ended while that answer was owed took it
+along, and a screen without sound shown next waited for it for good, after 21 of 60 moments of
+hanging up tried in the engine's test. The answer now goes by itself when nothing else is being
+sent, and one that is lost is asked for again; both tests fail on the code before. The full E2E
+also met a line of activity with no Hindi. A new test reads every such line written in the app,
+not only those a suite happens to see, and found three more; all four have their Hindi now.
+
+Two failures were the tests' own. The check of the one size read it from the app's test hooks,
+which the pages of the cross-browser gate, opened as a visitor's are, do not have; it now counts
+the packets from outside, and fails when the relay's encoder is let vary them. And a camera stood
+still at its first frame in WebKit, in a second call over one connection: 27 times in 342 calls,
+and three times in three at one place of the gate, though the sending browser's coded frames,
+drawn by that browser itself, moved. GStreamer's own log named the reason: on this computer
+WebKit's Linux build hands VP8 to GStreamer's decoder for the NVIDIA chip (`nvvp8dec`, 1.24.2).
+With the build's own decoder that place passed four times in four, and in six calls in a row the
+camera was drawn after 0.1 s (0.3 s the first time). The blank picture described under Stage 48
+was that decoder's too, and not WebKit's, as said there: without Ephera, the third and fourth
+cameras on one connection were blank in 10 of 10 with it, and drawn in 10 of 10 without. The
+gates now start WebKit with its own decoder; the app still asks for a whole frame when a picture
+comes and is not drawn, which the full E2E checks.
+
+Once, in the part with Firefox and WebKit, WebKit's page crashed in a call of three: the system log
+shows a null pointer in the drawing thread of its Linux build, the same one five times in 30 hours,
+also before the last changes. That part then passed twice in a row, alone. A call of five, from
+Chromium to two Firefoxes, a Chromium and a WebKit, was held beside the gates: each heard all but
+itself and saw the cameras that WebKit's build sends on, one was taken out, asked and came back,
+and one left while the others went on.
+
+On the test address on 2026-12-25, over the internet's real rooms and relay: the smoke test;
+Chromium and Firefox directly, and Chromium and WebKit through the relay, each with files both
+ways, a call with cameras from either side, and a screen from either side with and without its
+sound; and a call of three through the relay, Firefox with Chromium and WebKit, one of them taken
+out, asking and brought back. All passed, and nothing was left on afterwards.
+
+These first had to wait. On 2026-12-24, until 2026-12-25 between 00:04 and 00:10 UTC, no room could
+be opened on the live site or the test address: Cloudflare's free plan had stopped the account's
+Durable Objects for the day ("Exceeded allowed duration"). It allows 13,000 GB-seconds a day, and
+rooms awake all day take about 11,060. The live rooms alone stay below it; that day the test
+address's rooms were awake nearly all day beside them. The test address's rooms now close at a set
+time, before they are woken. The relay's objects take next to none of it (0.3 s awake for 482
+messages).
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -862,9 +940,9 @@ its tick on Received.
 | Layout gate | `npm run e2e:mobile` | pass (Node 22 and Node 20): 5 widths up to 768 px with a two-device session, which includes the folded encryption card, the overall line under the title on both devices, a long line that has to wrap without being cut off, the send hint and the footer; the landing page alone at 900, 1024, 1180, 1280 and 1440 px, with its guide folded and open; and the Stage 29 checks: the intro in every way it opens or fails to, a dashboard link, "About Ephera", fonts, the page without JavaScript and the page head; and the Stage 30 checks: what a search engine reads in the HTML alone, what it is shown when it runs the page in an automated browser dated five years on (the landing page, its HTML taken over and not drawn again, no errors), join and dashboard links before `app.js` has run, `robots.txt`, `sitemap.xml`, the IndexNow key and the structured data, and the comparison's seven columns and eight rows, folded to three on a phone until asked. Also passed with every system font of the page replaced by DejaVu Sans, the wide default font of a bare Linux machine such as a CI runner |
 | Performance, 100 MB | `npm run e2e:perf` | pass: peak heap growth about 1.2 MB, back to baseline after GC, peak `bufferedAmount` 3.0 MB, within the 3 MiB flow window. A page's heap before a transfer is about 3 MB smaller than with Stage 28, because a dashboard visit no longer loads the landing page or the QR libraries |
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
-| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, since Stage 45 shows a screen both ways (twice each since Stage 48), and since Stage 46 makes a call both ways (with the cameras on since Stage 48). Since Stage 46, too, a Firefox set up as Tor Browser is at its Safer level connects with each engine through Ephera's relay, and a note sealed in any of the four opens in every other. Since Stage 47, through Ephera's relay the Live card says why its buttons are off, and without WebRTC there is no card; since Stage 48 there is one there too, offering a recording of the screen |
+| Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, since Stage 45 shows a screen both ways (twice each since Stage 48), and since Stage 46 makes a call both ways (with the cameras on since Stage 48). Since Stage 46, too, a Firefox set up as Tor Browser is at its Safer level connects with each engine through Ephera's relay, and a note sealed in any of the four opens in every other. Since Stage 48 the browser without WebRTC is offered a recording of its screen. Since Stage 49 the calls and the screens go both ways through Ephera's relay too, each device told apart by its tone; every packet of a call's sound is of one size; each engine is the middle of a call of three; and the browser without WebRTC watches a screen and hears it |
 | Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks`. Again on Stage 37, all 9 pairings, the file that was cut off with one fingerprint on both devices, and on Stage 38 |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37, 38 and 46, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79, 84 and 103 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37, 38, 46, 47, 48 and 49, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79, 84, 103, 103, 104 and 106 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
 | Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full). Again on Stage 37 (8 fast, 50 full) and Stage 38 (8 fast, 55 full) |
 | Live check | `npm run verify:live -- <site>` | pass on Stage 35, in `npm test` (a repository made for the test: its newest commit, an older one, too few commits, a changed file, a missing file, a weaker header and bad usage), and against the app server serving this stage, committed in a scratch clone: all 48 files and the four security headers the same. On GitHub, the `Live check` workflow runs it against the public site every hour; it passed after the Stage 35 deploy (`1bdf984`), all 48 files the same. On Stage 36, against the test address and then the public site (`305955f`), all 49 files the same |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |
@@ -1067,6 +1145,10 @@ checked on the deployed code (for the third of these, see the `CI` row under "Ga
   service worker, which Ephera does not have. The chime plays after the first tap or key
   press on the page, and vibration only where the browser offers it, as Chrome on Android
   does, while the page is in view.
+- **The rooms' time awake is limited too.** Cloudflare's free plan allows the account 13,000
+  GB-seconds of Durable Objects a day; the live rooms, awake all day, take about 11,060. A second
+  set of rooms on the account, such as a test address's, must not run all day beside them: past
+  the limit no room opens until a few minutes after 00:00 UTC. It happened on 2026-12-24.
 - **Cloudflare's free plan** (Stage 35) takes 100,000 requests a day that run code, of which a
   visit makes about three (files are free; whether Pages passing one on to the Worker counts
   twice, Cloudflare does not say), and 100,000 Durable Object requests, of which its billing

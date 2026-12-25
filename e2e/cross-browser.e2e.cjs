@@ -14,25 +14,30 @@
  * proof, flow control, receipts and download mode interoperate between
  * engines, not just between two copies of the same one.
  *
- * Then each pairing shows a screen both ways, twice each (Stage 45): the description that asks
- * for the picture goes over the connection itself, and two engines have to agree on it. The
- * browser's own screen picker cannot be answered in a test, so the screen is a moving canvas,
- * whose picture has to move on the other side. WebKit's test build makes no frames from a
- * canvas, so where it shows its screen the check ends at the picture being sent. Where it
- * watches, the second picture comes only once it has asked for a whole frame (Stage 48).
+ * Then each pairing shows a screen both ways (Stage 45): the description that asks for the
+ * picture goes over the connection itself, and two engines have to agree on it. The browser's
+ * own screen picker cannot be answered in a test, so the screen is a moving canvas, whose
+ * picture has to move on the other side, and Chromium's has a sound, another in each ear, as
+ * only Chrome and Edge take it (Stage 49). WebKit's test build sends no frames of a canvas over
+ * a direct connection, so where it shows its screen the check ends at the picture being sent.
  *
  * Then each pairing talks live both ways (Stage 46): one rings, the other answers, each hears
- * the other, by the browser's own count of the sound that arrives, and sees its camera. The
- * microphone is a tone and the camera a canvas, and both are off once the call ends.
+ * the other, whose microphone is a tone of its own, and sees its camera, a canvas; both are off
+ * once the call ends. Every packet of its sound is of one size (Stage 49). Then each shows its
+ * screen once more: a second picture on a connection can stay blank where the first did not
+ * (Stage 48), and a screen after a call must not take the call's place on it (Stage 49).
  *
  * Then each engine connects once more as the host with its address hidden, so through
- * Ephera's relay (Stage 43), to the next engine, and the same files go both ways. Neither a
- * screen nor a call is offered there: the relay carries data only.
+ * Ephera's relay (Stage 43), to the next engine: the same files, screens and calls both ways,
+ * packed, sealed and played by the page itself (Stage 49), and WebKit's pictures among them.
  *
  * Then a Firefox set up as Tor Browser is at its Safer level (WebRTC, the camera and the
  * microphone off; fingerprinting resisted, which gives pages blank pictures; no JIT) connects
  * to each engine through Ephera's relay, as the host and as the device that joins, and the
- * same files go both ways (Stage 46).
+ * same files go both ways (Stage 46). It watches the other's screen, and hears it (Stage 49).
+ *
+ * Then each engine hosts a call of three (Stage 49), with one device connected directly and one
+ * that hides its address: each hears the other two and not itself, and sees them.
  *
  * And a note sealed in each engine, the Tor-like Firefox among them, opens in every other.
  *
@@ -57,11 +62,15 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const {
+  hears,
   launchEngines,
+  letWorkletsRun,
   parseList,
   press,
   sendAndVerify,
+  sha256,
   snapshot,
+  speaksEvenly,
   startAppServer,
   stopProcess,
   watchErrors,
@@ -246,13 +255,21 @@ async function runFrontDoor({ baseUrl, engine }) {
 }
 
 // In place of the screen picker, the camera and the microphone: canvases that keep changing
-// colour, 640 by 360 for a screen and 640 by 480 for a camera, and a steady tone. What a call
-// takes is kept, to see that it is let go when the call ends. They go on the prototype: WebKit
-// forgets a property set on navigator.mediaDevices itself once it cleans up memory, and the
-// page then asks for the real screen or microphone, which a test browser refuses.
-function fakeDevices() {
-  if (!navigator.mediaDevices || window.__callTracks) return;
-  window.__callTracks = [];
+// colour, 640 by 360 for a screen and 640 by 480 for a camera, and a steady tone. Where the
+// browser takes a screen's sound, that is a tone in each ear; elsewhere asking for it is refused,
+// and the picture has to be asked for alone. What is taken is kept, to see that it is let go. They
+// go on the prototype: WebKit forgets a property set on navigator.mediaDevices itself once it
+// cleans up memory, and the page then asks for the real screen or microphone, which a test browser
+// refuses.
+const EARS = [440, 880];
+
+function fakeDevices({ tone, ears }) {
+  if (!navigator.mediaDevices || window.__taken) return;
+  window.__taken = [];
+  const keep = (stream) => {
+    window.__taken.push(...stream.getTracks());
+    return stream;
+  };
   const moving = (width, height) => {
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -272,206 +289,294 @@ function fakeDevices() {
     }, 66);
     return stream;
   };
-  const sounding = () => {
+  const sounding = (left, right) => {
     const ctx = new AudioContext();
-    const tone = ctx.createOscillator();
+    const both = ctx.createChannelMerger(2);
+    for (const [side, hz] of [left, right].entries()) {
+      const source = ctx.createOscillator();
+      const quieter = ctx.createGain();
+      source.frequency.value = hz;
+      quieter.gain.value = 0.25;
+      source.connect(quieter).connect(both, 0, side);
+      source.start();
+    }
     const sink = ctx.createMediaStreamDestination();
-    tone.connect(sink);
-    tone.start();
+    both.connect(sink);
     return sink.stream;
   };
   const devices = Object.getPrototypeOf(navigator.mediaDevices);
-  devices.getDisplayMedia = async () => moving(640, 360);
-  devices.getUserMedia = async (constraints) => {
-    const stream = constraints.video ? moving(640, 480) : sounding();
-    window.__callTracks.push(...stream.getTracks());
-    return stream;
+  devices.getDisplayMedia = async (options) => {
+    if (options.audio && !ears) throw new TypeError('No sound of a screen here');
+    const stream = moving(640, 360);
+    if (options.audio) stream.addTrack(sounding(...ears).getAudioTracks()[0]);
+    return keep(stream);
+  };
+  devices.getUserMedia = async (constraints) => keep(constraints.video ? moving(640, 480) : sounding(tone, tone));
+}
+
+// Counts the sound a page sends in a call, from outside, for speaksEvenly: over a direct connection
+// by the browser's own statistics, and through the relay by the size of each sealed message, which
+// is what the relay sees. While only a voice goes, a message is 25 bytes (its kind, its time, the
+// heading of the piece in it and the seal) and 89 for every 20 ms of the voice: 80, and 9 that say
+// when. It is 25 more where it tells the other device how late that one's messages come. One of any
+// other size counts as a byte, which no whole number of packets is.
+function countSound() {
+  if (window.__soundSent) return;
+  const connections = new Set();
+  let relayed = 0;
+  if (typeof RTCPeerConnection === 'function') {
+    for (const name of ['setLocalDescription', 'setRemoteDescription']) {
+      const native = RTCPeerConnection.prototype[name];
+      RTCPeerConnection.prototype[name] = function keep(...args) {
+        connections.add(this);
+        return native.apply(this, args);
+      };
+    }
+  }
+  const { send } = WebSocket.prototype;
+  WebSocket.prototype.send = function count(data) {
+    const blocks = [25, 50].map((rest) => (data.byteLength - rest) / 89).find(Number.isInteger);
+    if (typeof data !== 'string') relayed += blocks ? blocks * 80 : 1;
+    return send.call(this, data);
+  };
+  window.__soundSent = async () => {
+    const out = { audioOut: relayed, soundPackets: 0, loudness: false };
+    for (const pc of connections) {
+      if (pc.connectionState === 'closed') continue;
+      (await pc.getStats()).forEach((stat) => {
+        if (stat.type !== 'outbound-rtp' || stat.kind !== 'audio') return;
+        out.audioOut += stat.bytesSent;
+        out.soundPackets += stat.packetsSent;
+      });
+      out.loudness ||= pc.remoteDescription.sdp.includes('audio-level');
+    }
+    return out;
   };
 }
 
-// Every connection a call is described on, kept to read the browser's own statistics.
-function keepConnections() {
-  if (window.__pcs) return;
-  window.__pcs = new Set();
-  const proto = RTCPeerConnection.prototype;
-  for (const name of ['setLocalDescription', 'setRemoteDescription']) {
-    const native = proto[name];
-    proto[name] = function keep(...args) {
-      window.__pcs.add(this);
-      return native.apply(this, args);
-    };
-  }
-}
-
-function soundPacketsIn(page) {
-  return page.evaluate(async () => {
-    let packets = 0;
-    for (const pc of window.__pcs || []) {
-      if (pc.connectionState === 'closed') continue;
-      (await pc.getStats()).forEach((report) => {
-        if (report.type === 'inbound-rtp' && (report.kind || report.mediaType) === 'audio') packets += report.packetsReceived || 0;
-      });
-    }
-    return packets;
-  });
-}
-
-// Sound keeps arriving: at least 20 more packets, 0.4 s of it, within 7.5 s.
-async function hearsTheOther(what, page) {
-  const start = await soundPacketsIn(page);
-  let now = start;
-  for (let i = 0; i < 30 && now - start < 20; i++) {
-    await page.waitForTimeout(250);
-    now = await soundPacketsIn(page);
-  }
-  assert.ok(now - start >= 20, `${what}: ${now - start} packets of sound arrived`);
+// What a device takes stops once nothing wants it.
+async function letGoOf(what, { page, engine }) {
+  const left = await page.evaluate(() => (window.__taken || []).filter((track) => track.readyState !== 'ended').map((track) => track.kind).join());
+  assert.strictEqual(left, '', `${what}: left on in ${engine.name}`);
 }
 
 // One side sees the other's picture move. The shape of the canvas, at whatever size the sender
 // chose to start with: Firefox starts a canvas small, as it would a camera, where a real screen
-// keeps its size. Then a corner's colour as drawn here, which changes as the picture moves: a
-// browser can give the size of a picture that stays black.
-async function seesItMove(what, page, id, shape) {
+// keeps its size. Then its colours as drawn here, left and right, as two may be side by side, which
+// change as the picture moves: a browser can give the size of a picture that stays black. A browser
+// that gives pages blank pictures is asked for what is on its screen instead.
+async function seesItMove(what, { page, engine }, selector, shape) {
   try {
-    await page.waitForFunction(([video, wanted]) => {
-      const el = document.getElementById(video);
-      return !el.closest('[hidden]') && el.videoHeight > 0 && Math.abs(el.videoWidth / el.videoHeight - wanted) < 0.02;
-    }, [id, shape], { timeout: 20_000 });
+    await page.waitForFunction(([picture, wanted]) => {
+      const el = document.querySelector(picture);
+      if (!el || el.closest('[hidden]')) return false;
+      const [width, height] = [el.videoWidth ?? el.width, el.videoHeight ?? el.height];
+      return height > 0 && Math.abs(width / height - wanted) < 0.02;
+    }, [selector, shape], { timeout: 20_000 });
   } catch (err) {
     throw new Error(`${what}: no picture (${String(err && err.message ? err.message : err).split('\n')[0]})`);
   }
-  const corner = () => page.evaluate((video) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 8;
-    canvas.height = 8;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(document.getElementById(video), 0, 0, 8, 8);
-    return Array.from(ctx.getImageData(2, 2, 1, 1).data.slice(0, 3)).join(',');
-  }, id);
-  const seen = new Set([await corner()]);
-  for (let i = 0; i < 10 && seen.size < 3; i++) {
-    await page.waitForTimeout(300);
-    seen.add(await corner());
+  // In eighths of its width; as high as a picture beside another is.
+  const places = [2, 5];
+  const look = async () => {
+    if (engine.caps.red !== false) {
+      return page.evaluate(([picture, across]) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 8;
+        canvas.height = 8;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(document.querySelector(picture), 0, 0, 8, 8);
+        return across.map((x) => ctx.getImageData(x, 2, 1, 1).data.slice(0, 3).join());
+      }, [selector, places]);
+    }
+    const box = await page.locator(selector).boundingBox();
+    const shots = [];
+    for (const x of places) {
+      const clip = { x: box.x + (box.width * (x + 0.5)) / 8, y: box.y + (box.height * 2.5) / 8, width: 2, height: 2 };
+      shots.push(sha256(await page.screenshot({ clip })));
+    }
+    return shots;
+  };
+  const seen = places.map(() => new Set());
+  for (let i = 0; i < 12 && seen.some((colours) => colours.size < 3); i++) {
+    if (i) await page.waitForTimeout(300);
+    (await look()).forEach((colour, place) => seen[place].add(colour));
   }
-  assert.ok(seen.size >= 3, `${what}: the picture does not move (${[...seen].join(' | ')})`);
+  assert.ok(seen.every((colours) => colours.size >= 3), `${what}: the picture does not move (${seen.map((colours) => [...colours].join(' | ')).join(' and ')})`);
 }
 
-// One side calls and the other answers, each hears the other and sees its camera; then the one
-// called hangs up, and nothing is left on. Then the other way, on what the first call made, and
-// the one calling hangs up.
-async function callBothWays(label, a, b) {
+const CAMERA = '#call-faces .call-remote:not([hidden])';
+const SCREEN = '#screen-view .screen-video:not([hidden])';
+
+// Over a direct connection WebKit's test build sends no frames of a canvas, and a tone broken up
+// into noise: there only that some sound comes is checked. Through the relay the page sends both.
+const sendsWell = ({ engine }, relayed) => relayed || engine.name !== 'webkit';
+// A stream that a page makes itself, as it does of what comes through the relay, the same build
+// passes on with noise of its own: there no tone is said to be missing.
+const without = ({ engine }, relayed, tones) => (relayed && engine.name === 'webkit' ? {} : { without: tones });
+
+function ring({ page }) {
+  return page.waitForFunction(() => {
+    const button = document.getElementById('talk-live');
+    return !button.hidden && !button.disabled && button.textContent === 'Talk live';
+  }, null, { timeout: 10_000 }).then(() => press(page.locator('#talk-live')));
+}
+
+async function answer(what, { page, engine }) {
+  await page.locator('#call-answer').waitFor({ state: 'visible', timeout: 10_000 });
+  await press(page.locator('#call-answer'));
+  await page.waitForFunction(() => !document.getElementById('call-clock').hidden, null, { timeout: 20_000 })
+    .catch((err) => { throw new Error(`${what}: not live on ${engine.name} (${String(err && err.message ? err.message : err).split('\n')[0]})`); });
+}
+
+// One side calls and the other answers, each hears the other, never itself, and sees its camera;
+// then the one called hangs up, and nothing is left on. Then the other way, on what the first call
+// made, and the one calling hangs up.
+async function callBothWays(label, a, b, relayed) {
   for (const [caller, callee, ender] of [[a, b, b], [b, a, b]]) {
     const what = `${label}: ${caller.engine.name} calls ${callee.engine.name}`;
-    for (const side of [caller, callee]) await side.page.evaluate(keepConnections);
-    await caller.page.waitForFunction(() => {
-      const button = document.getElementById('talk-live');
-      return !button.hidden && !button.disabled && button.textContent === 'Talk live';
-    }, null, { timeout: 10_000 });
-    await press(caller.page.locator('#talk-live'));
-    await callee.page.locator('#call-answer').waitFor({ state: 'visible', timeout: 10_000 });
-    await press(callee.page.locator('#call-answer'));
-    for (const side of [caller, callee]) {
-      await side.page.waitForFunction(() => !document.getElementById('call-clock').hidden, null, { timeout: 20_000 })
-        .catch((err) => { throw new Error(`${what}: not live on ${side.engine.name} (${String(err && err.message ? err.message : err).split('\n')[0]})`); });
+    await ring(caller);
+    await answer(what, callee);
+    for (const [side, other] of [[callee, caller], [caller, callee]]) {
+      const heard = `${what}, heard by ${side.engine.name}`;
+      if (sendsWell(other, relayed)) await hears(heard, side.page, [other.tone], without(side, relayed, [side.tone]));
+      else await hears(heard, side.page, null);
+      await speaksEvenly(`${what}, said by ${side.engine.name}`, side.page);
     }
-    await hearsTheOther(`${what}, heard by ${callee.engine.name}`, callee.page);
-    await hearsTheOther(`${what}, heard by ${caller.engine.name}`, caller.page);
     for (const [side, other] of [[caller, callee], [callee, caller]]) {
-      // WebKit's test build has no camera.
-      if (side.engine.name === 'webkit') continue;
+      if (!sendsWell(side, relayed)) continue;
       await press(side.page.locator('#call-camera'));
-      await seesItMove(`${what}, the camera of the ${side === caller ? 'caller' : 'one called'} seen by ${other.engine.name}`, other.page, 'call-remote', 4 / 3);
+      await seesItMove(`${what}, the camera of the ${side === caller ? 'caller' : 'one called'} seen by ${other.engine.name}`, other, CAMERA, 4 / 3);
     }
     await press(ender.page.locator('#call-end'));
     for (const side of [caller, callee]) {
       await side.page.waitForFunction(() => document.getElementById('call-view').hidden, null, { timeout: 10_000 });
-      const left = await side.page.evaluate(() => window.__callTracks.filter((track) => track.readyState !== 'ended').map((track) => track.kind).join());
-      assert.strictEqual(left, '', `${what}: left on in ${side.engine.name} after the call`);
+      await letGoOf(`${what}, after the call`, side);
     }
   }
 }
 
-// One side shows its screen and the other watches it move, then stops, and once more on the
-// same connection; then the other way.
-async function screenBothWays(label, a, b) {
+// One side shows its screen and the other watches it move, and hears it where the browser takes
+// its sound, then stops. Then the other way, from a side that can show one.
+async function screenBothWays(label, a, b, relayed) {
   for (const [sharer, viewer] of [[a, b], [b, a]]) {
-    for (const turn of ['', ', again']) {
-      const what = `${label}: ${sharer.engine.name} shows its screen to ${viewer.engine.name}${turn}`;
-      await sharer.page.waitForFunction(() => {
-        const button = document.getElementById('show-screen');
-        return !button.hidden && !button.disabled && button.textContent === 'Show my screen';
-      }, null, { timeout: 10_000 });
-      await press(sharer.page.locator('#show-screen'));
-      const watch = viewer.page.locator('#transfers .transfer-action', { hasText: /^Watch$/ }).last();
-      await watch.waitFor({ state: 'visible', timeout: 10_000 });
-      await press(watch);
-      if (sharer.engine.name === 'webkit') {
-        // WebKit's test build has no camera and makes no frames from a canvas, so it has no
-        // picture to send. As the sharer it is checked up to the picture going: it answered,
-        // and the other side took the answer and is waiting for the picture.
-        await sharer.page.waitForFunction(() => document.getElementById('transfers').textContent.includes('They see your screen now'), null, { timeout: 10_000 });
-        await viewer.page.waitForTimeout(1500);
-        assert.ok(await viewer.page.evaluate(() => !document.getElementById('screen-view').hidden), `${what}: the answer was refused`);
-      } else await seesItMove(what, viewer.page, 'screen-video', 16 / 9);
-      await press(viewer.page.locator('#screen-stop-watching'));
-      await viewer.page.waitForFunction(() => document.getElementById('screen-view').hidden, null, { timeout: 5_000 });
-      await sharer.page.waitForFunction(() => document.getElementById('show-screen').textContent === 'Show my screen', null, { timeout: 10_000 });
+    if (sharer.engine.caps.media === false) continue;
+    const what = `${label}: ${sharer.engine.name} shows its screen to ${viewer.engine.name}`;
+    await sharer.page.waitForFunction(() => {
+      const button = document.getElementById('show-screen');
+      return !button.hidden && !button.disabled && button.textContent === 'Show my screen';
+    }, null, { timeout: 10_000 });
+    await press(sharer.page.locator('#show-screen'));
+    const watch = viewer.page.locator('#transfers .transfer-action', { hasText: /^Watch$/ }).last();
+    await watch.waitFor({ state: 'visible', timeout: 10_000 });
+    await press(watch);
+    if (sendsWell(sharer, relayed)) await seesItMove(what, viewer, SCREEN, 16 / 9);
+    else {
+      // Checked up to the picture going: it answered, and the other side took the answer and is
+      // waiting for the picture.
+      await sharer.page.waitForFunction(() => document.getElementById('transfers').textContent.includes('They see your screen now'), null, { timeout: 10_000 });
+      await viewer.page.waitForTimeout(1500);
+      assert.ok(await viewer.page.evaluate(() => !document.getElementById('screen-view').hidden), `${what}: the answer was refused`);
     }
+    if (sharer.ears) {
+      for (const [channel, hz] of EARS.entries()) {
+        await hears(`${what}, ear ${channel}`, viewer.page, [hz], { ...without(viewer, relayed, [EARS[1 - channel]]), channel });
+      }
+    }
+    assert.strictEqual(await viewer.page.locator('#screen-sound').isVisible(), !!sharer.ears, `${what}: the button for its sound`);
+    await press(viewer.page.locator('#screen-stop-watching'));
+    await viewer.page.waitForFunction(() => document.getElementById('screen-view').hidden, null, { timeout: 5_000 });
+    await sharer.page.waitForFunction(() => document.getElementById('show-screen').textContent === 'Show my screen', null, { timeout: 10_000 });
+    await letGoOf(`${what}, after it`, sharer);
   }
+}
+
+// A browser with no camera, microphone or screen to give is offered neither, and offers a
+// recording in place of a screen; one that calls it is told so.
+async function cannotTalk(label, { page, engine }, other) {
+  const offered = await page.evaluate(() => ({
+    shown: ['talk-live', 'show-screen', 'send-recording'].filter((id) => !document.getElementById(id).hidden).join(),
+    why: document.getElementById('live-why').textContent,
+  }));
+  assert.deepStrictEqual(offered, {
+    shown: 'send-recording',
+    why: 'This browser cannot show its screen live: record it with the device’s own screen recorder, then send the recording. They see it once and get no copy.',
+  }, `${label}: what ${engine.name} is offered`);
+  await ring(other);
+  await other.page.waitForFunction(() => document.getElementById('transfers').textContent.includes('The other device cannot talk live from the browser it uses. Nothing was sent.'), null, { timeout: 10_000 });
+  await letGoOf(`${label}, a call it cannot take`, other);
+}
+
+async function openSide(engine, tone, errors) {
+  const context = await engine.browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  watchErrors(page, errors);
+  await letWorkletsRun(page);
+  return { context, page, engine, tone, ears: engine.name === 'chromium' ? EARS : null };
+}
+
+async function makeRoom(baseUrl, { page }, hideAddress) {
+  await page.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'domcontentloaded' });
+  if (hideAddress) await hideItsAddress(page);
+  await press(page.locator('#launchpad-host'));
+  await page.locator('#invite-card').waitFor({ state: 'visible', timeout: 15_000 });
+}
+
+function hideItsAddress(page) {
+  return page.evaluate(() => {
+    const box = document.getElementById('hide-address');
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+  });
+}
+
+// The other device types the join code: two engines' X25519 and connection certificates have to
+// agree, and the passphrase comes across with the code.
+async function joinByCode(baseUrl, host, { page }, hideAddress) {
+  await host.page.waitForFunction(() => /^[0-9]{3} [0-9]{3} [0-9]{3}$/.test(document.querySelector('#join-code-value').textContent), null, { timeout: 10_000 });
+  const code = await host.page.locator('#join-code-value').textContent();
+  await page.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'domcontentloaded' });
+  if (hideAddress) await hideItsAddress(page);
+  await page.locator('#join-code-input').fill(code);
+  await press(page.locator('#join-with-code'));
+}
+
+function untilVerified({ page }) {
+  return page.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Verified'), null, { timeout: CONNECT_TIMEOUT_MS });
+}
+
+async function explained(err, sides) {
+  const views = await Promise.all(sides.map(({ page }) => snapshot(page)));
+  return new Error([
+    String(err && err.message ? err.message : err),
+    ...sides.map(({ engine }, i) => `${i ? 'joiner' : 'host'} (${engine.name}): ${JSON.stringify(views[i])}`),
+  ].join('\n'));
 }
 
 async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
   const label = `${host.name} -> ${joiner.name} ${byCode ? 'by code' : 'by link'}${hideAddress ? ', address hidden, through Ephera’s relay' : ''}`;
-  const hostContext = await host.browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
-  const joinContext = await joiner.browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
   const hostErrors = [];
   const joinErrors = [];
-  const hostPage = await hostContext.newPage();
-  const joinPage = await joinContext.newPage();
-  watchErrors(hostPage, hostErrors);
-  watchErrors(joinPage, joinErrors);
+  const hostSide = await openSide(host, 500, hostErrors);
+  const joinSide = await openSide(joiner, 700, joinErrors);
+  const { page: hostPage } = hostSide;
+  const { page: joinPage } = joinSide;
 
   try {
     // 1. Host creates a room, with its address hidden when asked: with no TURN server that
     //    goes through Ephera's relay (Stage 43), whose sealing two engines have to agree on.
-    await hostPage.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'domcontentloaded' });
-    if (hideAddress) {
-      await hostPage.evaluate(() => {
-        const box = document.getElementById('hide-address');
-        box.checked = true;
-        box.dispatchEvent(new Event('change'));
-      });
-    }
-    await press(hostPage.locator('#launchpad-host'));
-    await hostPage.locator('#invite-card').waitFor({ state: 'visible', timeout: 15_000 });
+    await makeRoom(baseUrl, hostSide, hideAddress);
 
-    if (byCode) {
-      // 2. The other device types the join code: two engines' X25519 and connection
-      //    certificates have to agree, and the passphrase comes across with the code.
-      await hostPage.waitForFunction(() => /^[0-9]{3} [0-9]{3} [0-9]{3}$/.test(document.querySelector('#join-code-value').textContent), null, { timeout: 10_000 });
-      const code = await hostPage.locator('#join-code-value').textContent();
-      await joinPage.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'domcontentloaded' });
-      await joinPage.locator('#join-code-input').fill(code);
-      await press(joinPage.locator('#join-with-code'));
-    } else {
+    if (byCode) await joinByCode(baseUrl, hostSide, joinSide);
+    else {
       // 2. The link alone is enough: the other device opens it and types nothing.
       await hostPage.locator('#include-passphrase-link').check();
       await hostPage.waitForFunction(() => /passphrase=/.test(document.querySelector('#join-link').value), null, { timeout: 10_000 });
       await joinPage.goto(await hostPage.locator('#join-link').inputValue(), { waitUntil: 'domcontentloaded' });
     }
-    try {
-      await Promise.all([
-        hostPage.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Verified'), null, { timeout: CONNECT_TIMEOUT_MS }),
-        joinPage.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Verified'), null, { timeout: CONNECT_TIMEOUT_MS }),
-      ]);
-    } catch (err) {
-      const [hostView, joinView] = await Promise.all([snapshot(hostPage), snapshot(joinPage)]);
-      throw new Error([
-        `${label}: the two browsers never reached "Verified" (${String(err && err.message ? err.message : err).split('\n')[0]})`,
-        `host (${host.name}): ${JSON.stringify(hostView)}`,
-        `joiner (${joiner.name}): ${JSON.stringify(joinView)}`,
-      ].join('\n'));
-    }
+    await Promise.all([untilVerified(hostSide), untilVerified(joinSide)]).catch(async (err) => {
+      throw await explained(`${label}: the two browsers never reached "Verified" (${String(err && err.message ? err.message : err).split('\n')[0]})`, [hostSide, joinSide]);
+    });
 
     // Through Ephera's relay, each says so: a device that hides its address, or has no WebRTC,
     // that its address is hidden, and the other that it goes through a relay.
@@ -488,7 +593,7 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
     }
 
     // The folder choice must only be offered where the browser can honour it.
-    for (const side of [{ page: hostPage, engine: host }, { page: joinPage, engine: joiner }]) {
+    for (const side of [hostSide, joinSide]) {
       const folderOffered = await side.page.locator('#pick-receive-folder').isVisible();
       assert.strictEqual(
         folderOffered,
@@ -506,6 +611,7 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
     ];
     let forward;
     let backward;
+    let live;
     try {
       forward = await sendAndVerify({ label: `${label} (host sends)`, from: hostPage, to: joinPage, files: forwardFiles });
 
@@ -515,37 +621,22 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
       ];
       backward = await sendAndVerify({ label: `${label} (joiner sends)`, from: joinPage, to: hostPage, files: backwardFiles });
 
-      // 5. A screen and a call, both ways; never through Ephera's relay, and not even offered
-      //    where there is no WebRTC.
-      if (relayed) {
-        for (const [page, engine] of [[hostPage, host], [joinPage, joiner]]) {
-          // The Live card says why, or, with no WebRTC to show a screen live, offers a recording.
-          await page.waitForFunction((webrtc) => {
-            const relayOnly = 'Not through Ephera’s relay: it carries files and messages only';
-            const recordingHow = 'This browser cannot show its screen live: record it with the device’s own screen recorder, then send the recording. They see it once and get no copy.';
-            const why = document.getElementById('live-why');
-            return !why.hidden && why.textContent === (webrtc ? relayOnly : recordingHow)
-              && document.getElementById('send-recording').hidden === webrtc
-              && ['show-screen', 'talk-live'].every((id) => {
-                const button = document.getElementById(id);
-                return webrtc ? !button.hidden && button.disabled && button.title === relayOnly : button.hidden;
-              });
-          }, engine.caps.webrtc, { timeout: 10_000 });
-        }
-      } else {
-        // Put in place on the pages themselves: WebKit under Playwright skips init scripts on a
-        // page opened by a link that ends in a fragment.
-        for (const page of [hostPage, joinPage]) await page.evaluate(fakeDevices);
-        await screenBothWays(label, { page: hostPage, engine: host }, { page: joinPage, engine: joiner });
-        await callBothWays(label, { page: hostPage, engine: host }, { page: joinPage, engine: joiner });
+      // 5. A screen and a call, both ways, and a screen once more. The stand-ins are put in place
+      //    on the pages themselves: WebKit under Playwright skips init scripts on a page opened by
+      //    a link that ends in a fragment.
+      const sides = [hostSide, joinSide];
+      for (const { page, tone, ears } of sides) {
+        await page.evaluate(fakeDevices, { tone, ears });
+        await page.evaluate(countSound);
       }
+      const unable = sides.find((side) => side.engine.caps.media === false);
+      await screenBothWays(label, ...sides, relayed);
+      if (unable) await cannotTalk(label, unable, sides.find((side) => side !== unable));
+      else await callBothWays(label, ...sides, relayed);
+      await screenBothWays(`${label}, after a call`, ...sides, relayed);
+      live = unable ? `its screen watched in ${unable.engine.name}` : 'screens and calls both ways';
     } catch (err) {
-      const [hostView, joinView] = await Promise.all([snapshot(hostPage), snapshot(joinPage)]);
-      throw new Error([
-        String(err && err.message ? err.message : err),
-        `host (${host.name}): ${JSON.stringify(hostView)}`,
-        `joiner (${joiner.name}): ${JSON.stringify(joinView)}`,
-      ].join('\n'));
+      throw await explained(err, [hostSide, joinSide]);
     }
 
     // 6. Leaving is explained on the other side.
@@ -557,10 +648,74 @@ async function runPair({ baseUrl, host, joiner, byCode, hideAddress = false }) {
     assert.deepStrictEqual(joinErrors, [], `${label}: errors in the ${joiner.name} console`);
 
     const rate = (r) => `${(r.bytes / (1024 * 1024)).toFixed(1)} MiB in ${(r.ms / 1000).toFixed(1)}s`;
-    console.log(`PASS ${label}: host sent ${rate(forward)}, joiner sent ${rate(backward)}, all hashes match${relayed ? ', no screen or call through the relay' : ', a screen shown and a call made both ways'}`);
+    console.log(`PASS ${label}: host sent ${rate(forward)}, joiner sent ${rate(backward)}, all hashes match, ${live}`);
   } finally {
-    await hostContext.close().catch(() => {});
-    await joinContext.close().catch(() => {});
+    await hostSide.context.close().catch(() => {});
+    await joinSide.context.close().catch(() => {});
+  }
+}
+
+// A call of three: the device that made the room rings both, one connected directly and one that
+// hides its address and so comes through Ephera's relay. Each is told before it answers that one
+// more will hear it. Each hears the other two, never itself, and sees their cameras: the one in the
+// middle each apart, the others in one picture. Taken out by one press, a device leaves the other
+// two talking; ended by the one that made the room, the call is over for all.
+async function runGroup({ baseUrl, host, direct, relayed }) {
+  const label = `a call of three: ${host.name} with ${direct.name}, and ${relayed.name} through Ephera’s relay`;
+  const errors = [[], [], []];
+  const sides = [];
+  try {
+    for (const [i, engine] of [host, direct, relayed].entries()) sides.push(await openSide(engine, [500, 700, 1100][i], errors[i]));
+    const [middle, ...others] = sides;
+    await makeRoom(baseUrl, middle, false);
+    for (const [i, side] of others.entries()) {
+      if (i) {
+        await press(middle.page.locator('#add-device'));
+        await middle.page.locator('#invite-card').waitFor({ state: 'visible', timeout: 10_000 });
+      }
+      await joinByCode(baseUrl, middle, side, i === 1);
+      await untilVerified(side);
+      await middle.page.waitForFunction((n) => document.querySelectorAll('#device-list .device').length === n && document.getElementById('invite-card').hidden, i + 1, { timeout: 15_000 });
+    }
+    for (const { page, tone, ears } of sides) await page.evaluate(fakeDevices, { tone, ears });
+    await ring(middle);
+    for (const side of others) {
+      await side.page.waitForFunction(() => document.getElementById('call-state').textContent.startsWith('With 1 more device, which will hear you too. '), null, { timeout: 10_000 });
+    }
+    for (const side of others) await answer(label, side);
+    // The voice of the first is noise to all where its browser sends it so, and to the first all
+    // that the one in the middle sends.
+    const [first, second] = others;
+    const clear = sendsWell(first, false);
+    for (const side of sides) {
+      const heard = `${label}, heard by ${side.engine.name}`;
+      const tones = sides.filter((one) => one !== side && (clear || one !== first)).map(({ tone }) => tone);
+      if (side === first && !sendsWell(middle, false)) await hears(heard, side.page, null);
+      else await hears(heard, side.page, tones, clear || side === first ? without(side, side !== first, [side.tone]) : {});
+    }
+    for (const side of sides) await press(side.page.locator('#call-camera'));
+    if (clear) await seesItMove(`${label}, the first seen in the middle`, middle, 'video.call-remote:not([hidden])', 4 / 3);
+    await seesItMove(`${label}, the second seen in the middle`, middle, 'canvas.call-remote:not([hidden])', 4 / 3);
+    if (sendsWell(middle, false)) await seesItMove(`${label}, the two others seen by the first`, first, CAMERA, 4 / 3);
+    await seesItMove(`${label}, the two others seen by the second`, second, CAMERA, 4 / 3);
+    // One is taken out, and the two left hear each other alone.
+    await press(middle.page.locator('.call-person button').first());
+    await first.page.waitForFunction(() => document.getElementById('call-view').hidden, null, { timeout: 10_000 });
+    await letGoOf(`${label}, taken out`, first);
+    for (const [side, other] of [[middle, second], [second, middle]]) {
+      await hears(`${label}, once one was taken out, heard by ${side.engine.name}`, side.page, [other.tone], without(side, true, [first.tone, side.tone]));
+    }
+    await press(middle.page.locator('#call-end'));
+    for (const side of [middle, second]) {
+      await side.page.waitForFunction(() => document.getElementById('call-view').hidden, null, { timeout: 10_000 });
+      await letGoOf(`${label}, after the call`, side);
+    }
+    for (const [i, side] of sides.entries()) assert.deepStrictEqual(errors[i], [], `${label}: errors in the ${side.engine.name} console`);
+    console.log(`PASS ${label}`);
+  } catch (err) {
+    throw await explained(err, sides);
+  } finally {
+    for (const { context } of sides) await context.close().catch(() => {});
   }
 }
 
@@ -729,8 +884,13 @@ async function main() {
         ran += 2;
       }
     }
+    // Each engine in the middle of a call of three.
+    for (const [index, host] of engines.entries()) {
+      const others = [1, 2].map((step) => engines[(index + step) % engines.length]);
+      await runGroup({ baseUrl, host, direct: others[0], relayed: others[1] });
+    }
 
-    console.log(`PASS cross-browser gate: ${ran} pairing(s) across ${engines.map((e) => e.name).join(', ')}${skipped.length ? `; skipped ${skipped.map((s) => s.name).join(', ')}` : ''}`);
+    console.log(`PASS cross-browser gate: ${ran} pairing(s) and ${engines.length} calls of three across ${engines.map((e) => e.name).join(', ')}${skipped.length ? `; skipped ${skipped.map((s) => s.name).join(', ')}` : ''}`);
   } finally {
     for (const engine of engines) await engine.browser.close().catch(() => {});
     if (torBrowser) await torBrowser.close().catch(() => {});

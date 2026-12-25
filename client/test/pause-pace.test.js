@@ -9,6 +9,7 @@
  *    and every byte arrives.
  * 3. Cancelling a paused sender ends it at once.
  * 4. A paced sender takes as long as the limit says.
+ * 5. A pace that asks for small pieces (Stage 49) gets them, and every byte arrives.
  */
 
 import { EpheraTransport } from '../transport.js';
@@ -51,8 +52,10 @@ function testPace() {
   assert(pace.delay(100) === 0, 'after a quiet spell a chunk waited');
   assert(pace.delay(100) === 100, 'quiet time was saved up as a burst');
 
+  assert(pace.piece === 125, 'a piece is not an eighth of a second');
   pace.setLimit(0);
   assert(pace.delay(1_000_000) === 0, 'lifting the limit left a wait');
+  assert(pace.piece === Infinity, 'lifting the limit left pieces small');
   pace.setLimit(-5);
   assert(pace.bytesPerSecond === 0, 'a negative limit was taken');
 }
@@ -170,6 +173,23 @@ async function testPacedSenderKeepsToTheLimit() {
   b.destroy();
 }
 
+async function testSmallPieces() {
+  const { a, b } = await createLoopback();
+  const { seen, stop } = await receiving(b);
+  const totalBytes = 2 * CHUNK_BYTES + 7;
+  // From the second piece on they are small, as when a call begins half way.
+  let asked = 0;
+  const pace = { delay: () => 0, get piece() { asked += 1; return asked > 1 ? 4000.5 : undefined; } };
+  await new EpheraSender(a, { weight: 1, pace }).start(patternStream(totalBytes));
+  for (let i = 0; i < 100 && !seen.done; i++) await sleep(5);
+  await seen.done;
+  assert(seen.bytes === totalBytes, `received ${seen.bytes} of ${totalBytes} bytes in small pieces`);
+  assert(seen.chunks === 1 + Math.ceil(CHUNK_BYTES / 4000) + 1, `small pieces came as ${seen.chunks} chunks`);
+  stop();
+  a.destroy();
+  b.destroy();
+}
+
 export async function runPausePaceTest() {
   console.log('--- STARTING PAUSE AND SPEED LIMIT TEST (STAGE 41) ---');
 
@@ -177,6 +197,7 @@ export async function runPausePaceTest() {
   await testPausedSenderHoldsThenSendsEverything();
   await testCancelWhilePaused();
   await testPacedSenderKeepsToTheLimit();
+  await testSmallPieces();
 
   console.log('--- PAUSE AND SPEED LIMIT TEST (STAGE 41) PASSED ---');
 }

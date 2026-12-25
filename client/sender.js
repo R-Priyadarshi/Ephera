@@ -25,7 +25,7 @@
  * PAUSE AND SPEED LIMIT (Stage 41, local only):
  * - A paused sender holds its next CHUNK at the same gate as the flow window. Nothing is
  *   buffered and nothing times out: the receiver simply waits for the next frame.
- * - A pace (client/pace.js) spaces CHUNK frames out to a chosen rate.
+ * - A pace (client/pace.js) spaces CHUNK frames out to a chosen rate, and may keep them small.
  */
 
 import {
@@ -425,6 +425,11 @@ class EpheraSender {
   }
 
   // Resolves when `bytes` more may go under the speed limit; null when they may go now.
+  // How many bytes the next CHUNK may hold.
+  _piece(most) {
+    return Math.max(1, Math.min(most, Math.floor(this._pace?.piece ?? Infinity)));
+  }
+
   _paced(bytes) {
     const wait = this._pace ? this._pace.delay(bytes) : 0;
     return wait > 0 ? new Promise((resolve) => setTimeout(resolve, wait)) : null;
@@ -601,7 +606,7 @@ class EpheraSender {
         // emit the next slice without reading more.
         if (pending) {
           const end = Math.min(
-            pendingOffset + maxPlainBytes,
+            pendingOffset + self._piece(maxPlainBytes),
             pending.byteLength
           );
           const slice = pending.subarray(pendingOffset, end);
@@ -673,7 +678,7 @@ class EpheraSender {
         pending = value instanceof Uint8Array ? value : new Uint8Array(value);
         pendingOffset = 0;
 
-        const end = Math.min(maxPlainBytes, pending.byteLength);
+        const end = Math.min(self._piece(maxPlainBytes), pending.byteLength);
         const slice = pending.subarray(0, end);
         const paced = self._paced(slice.byteLength);
         if (paced) {

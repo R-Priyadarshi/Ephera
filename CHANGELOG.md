@@ -1,5 +1,44 @@
 # Changelog
 
+## 2026-12-25
+
+### Calls and screens through the relay, a screen's sound, calls of several, and sound that tells nothing on the way (Stage 49)
+
+- **Calls and screens on strict networks.** Where two devices cannot reach each other directly,
+  or one of them hides its address, Talk live and Show my screen now go through Ephera's relay,
+  as files and messages did already. The page packs the sound and the pictures itself, seals
+  them on the device like everything else that passes there, and the relay can neither hear nor
+  see them. A voice stays in time on a slow line: pictures give way to it, become smaller, and
+  grow again when there is room. Files keep moving beside a call.
+- **In Tor Browser** a screen can now be watched. It gives no page the microphone, the camera or
+  the screen, so one cannot talk or show from there; who calls it is told so.
+- **A screen with its sound.** In Chrome and Edge the browser's own window for choosing a screen
+  offers its sound too, in stereo. The watching device has a button to silence it. Other browsers
+  give no page a screen's sound.
+- **Calls of several.** With several devices ticked, Talk live calls them all, and everyone hears
+  and sees everyone. The list in the call says who is in it, and lets the device that made the
+  room call another or take one out while the others go on talking. Each device is told how many
+  others will hear it before it answers, and again whenever that changes.
+- **Sound that tells nothing on the way.** Browsers make a packet of sound larger or smaller with
+  the words in it, and write its loudness beside it unsealed, so somebody who only sees sealed
+  packets pass can learn something from them. In a call every packet is now of one size, from
+  every browser, and the loudness is left out. That holds for a call with an earlier Ephera too,
+  and after a connection is made again.
+- **A screen after a call.** In Safari's engine a screen shown after a call on the same connection
+  could go out on the line of the call and stay blank: the engine forgets which line is which
+  unless the page holds on to it. It does now. (Seen in WebKit's Linux build; Safari has not been
+  tried.)
+- **What Stage 48 said of a blank picture** was not Safari's engine but a decoder on the test
+  computer's graphics chip, which the engine's Linux build uses where there is one. With its own
+  decoder it draws every picture as it comes, and the tests now use that one. A device that gets a
+  picture and draws none of it still asks for a whole one.
+- With an earlier Ephera on the other device a direct call or screen works as before. Through the
+  relay, and in a call of several, such a device is left out, and the page says why.
+- The guide, the landing page, the Privacy and Terms pages and the Hindi texts say all of this.
+  Four lines that are rarely seen had no Hindi, and have it now.
+  The relay's allowance is counted in messages, and a call takes about ten a second each way:
+  through the relay all calls together have about 40 minutes a day. Direct calls have no limit.
+
 ## 2026-12-24
 
 ### Live before a device is connected, messages in it, a phone's screen as a recording, motion, and a warmer light mode (Stage 48)

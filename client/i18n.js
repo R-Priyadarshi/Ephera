@@ -79,8 +79,8 @@ function translator(catalogue, place = (value) => value, parts = {}) {
   // An entry that leaves an English phrase in a place gives way to a less particular one that
   // leaves none: "{0}: {1}" takes "The other device: Choose what to do with incoming files"
   // whole, where "{0} files" would leave most of it. With none, the first stands, so a name or
-  // a size in a place is kept as it is.
-  function match(text, depth, dotted) {
+  // a size in a place is kept as it is, or nothing does when it has to be `clean`.
+  function match(text, depth, dotted, clean) {
     const known = whole.exact.get(text) ?? (depth ? piece.exact.get(text) : undefined);
     if (known !== undefined || depth > 4) return known;
     let first;
@@ -103,7 +103,7 @@ function translator(catalogue, place = (value) => value, parts = {}) {
       if (!english) return out;
       first ??= out;
     }
-    return first;
+    return clean ? undefined : first;
   }
 
   // The sentences of a text, or the parts of a status line ("Receiving · 12% · test mode"),
@@ -118,7 +118,7 @@ function translator(catalogue, place = (value) => value, parts = {}) {
     for (let i = 0; i < cut.length / 2;) {
       let j = cut.length / 2;
       let found;
-      for (; j > i && found === undefined; j -= 1) found = match(text.slice(cut[2 * i], cut[2 * j - 1]), 0);
+      for (; j > i && found === undefined; j -= 1) found = fit(text.slice(cut[2 * i], cut[2 * j - 1]), 0);
       if (found === undefined) {
         const piece = text.slice(cut[2 * i], cut[2 * i + 1]);
         found = (within && within(piece)) ?? piece;
@@ -145,11 +145,15 @@ function translator(catalogue, place = (value) => value, parts = {}) {
     return out.includes(undefined) ? undefined : out.join(' · ');
   }
 
+  // A device's name holds the dot of a status line too, so an entry that takes the whole text
+  // comes before a line's entry that leaves English in a part.
+  const fit = (text, depth) => match(text, depth, true, true) ?? everyPart(text, depth) ?? match(text, depth, false, true)
+    ?? match(text, depth, true) ?? match(text, depth, false);
+
   function core(text, depth) {
     const [, lead, body, trail] = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
     if (!/[A-Za-z]/.test(body)) return undefined;
-    const out = match(body, depth, true) ?? everyPart(body, depth) ?? match(body, depth, false)
-      ?? (depth ? undefined : pieces(body, SENTENCE_BREAK, byParts));
+    const out = fit(body, depth) ?? (depth ? undefined : pieces(body, SENTENCE_BREAK, byParts));
     return out === undefined ? undefined : lead + out + trail;
   }
 

@@ -3,7 +3,7 @@
 **Document Type:** Security Analysis  
 **Scope:** Architecture-level reasoning  
 **First written:** 2025-12-24  
-**Revised:** 2026-11-27 (Stages 21-24: nonce domains, flow control, download mode, session recovery); 2026-12-16 (Stages 33-34: join codes, several devices)
+**Revised:** 2026-11-27 (Stages 21-24: nonce domains, flow control, download mode, session recovery); 2026-12-16 (Stages 33-34: join codes, several devices); 2026-12-25 (through Stage 49: calls and screens, also through the relay)
 
 ---
 
@@ -135,6 +135,9 @@
 **Data at risk:**
 - Traffic analysis: file size estimation from byte count
 - Timing analysis: transfer duration reveals activity
+- Of a call: that there is one, how long it lasts, and how much its picture moves. Not what is
+  said: every packet of sound is of one size, and its loudness, which browsers otherwise write
+  beside it unsealed, is left out (Stage 49, 2.14)
 - IP correlation: both peers' IPs visible if direct P2P
 
 **Blast radius limitation:**
@@ -235,7 +238,8 @@ it, so the two devices are never on different routes.
 
 **What it can observe:**
 - Both devices' IP addresses, as the rooms already do
-- How many messages pass, how large they are, and when
+- How many messages pass, how large they are, and when. Of a call or a screen (Stage 49) that
+  tells when somebody speaks while no camera is on, and how much a picture moves
 - That two devices of one room are connected through it
 
 **What it cannot do:**
@@ -462,7 +466,7 @@ A sealed file is made and opened on the device, with no server and no connection
 drawn by the page (72 bits), PBKDF2-HMAC-SHA-256 with 600,000 rounds and a new 16-byte salt,
 and AES-256-GCM over 1 MiB pieces under the STREAM construction, with the header as associated
 data. A screen goes as WebRTC media on the connection the security code checks, and is asked
-for over that connection's data channel.
+for over that connection's data channel (through Ephera's relay: 2.14).
 
 | Attack | Outcome |
 |--------|---------|
@@ -475,14 +479,14 @@ for over that connection's data channel.
 | Push a screen at a device | It is asked first and sees nothing until it presses Watch; No thanks or nothing sends nothing |
 | Watch a screen without being asked | A `watch` is answered with the screen only by a device that asked that one to watch; otherwise with `end`, or not at all |
 | Learn an address from the screen's descriptions | They carry no candidates: the picture goes the way the connection already does |
-| Watch through Ephera's relay | Not offered; the relay carries data only |
+| Watch through Ephera's relay | Sealed like all that goes through it (Stage 49, 2.14) |
 | Large or malformed screen messages | 16 KiB at most, only in the reserved domain and only on a checked connection; anything else ends the connection as any bad frame does |
 
 ### 2.13 Talk live, sealed notes, browsers without WebRTC (Stage 46)
 
 A call sends sound and, once asked for, a picture as WebRTC media on the connection the
-security code checks; its messages go over that connection's data channel, as a screen's do. A
-sealed note is made and opened on the device: seven words drawn by the page (72 bits),
+security code checks (through Ephera's relay: 2.14); its messages go over that connection's data
+channel, as a screen's do. A sealed note is made and opened on the device: seven words drawn by the page (72 bits),
 PBKDF2-HMAC-SHA-256 with 600,000 rounds and a new 16-byte salt, and AES-256-GCM over the note
 padded to one of five sizes, with the 18-byte header as associated data; the result is the
 link's fragment. A browser without WebRTC connects only through Ephera's relay (Stage 43), with
@@ -494,7 +498,7 @@ everything sealed end to end.
 | Answer a call nobody made | A `pickup` is taken only for the call this device is making to that one; anything else gets `hangup` |
 | Turn on a microphone or camera from the other device | Only a press on this device turns either on; the other device can only ring |
 | Learn an address from a call's descriptions | They carry no candidates: the call goes the way the connection already does |
-| Talk through Ephera's relay | Not offered; the relay carries data only |
+| Talk through Ephera's relay | Sealed like all that goes through it (Stage 49, 2.14) |
 | Read a sealed note from a server, a proxy or a link preview | The note is only the fragment, which browsers never send; the page makes no request with it, and a preview fetches the page without it |
 | Open a note without the words | 72 bits, and each guess costs 600,000 rounds of HMAC-SHA-256 |
 | Change a note's link on the way | Any changed byte fails the opening; a link cut short or padded wrong is called damaged |
@@ -502,6 +506,26 @@ everything sealed end to end.
 | Make a link that holds the page for minutes | Rounds outside 100,000 to 10,000,000, or a size not among the five, are refused before any work |
 | See strangers through Tor as nearby | A visit Cloudflare marks as through Tor is shown to nobody and shown nobody; a visitor's own claim of the mark is dropped by the site |
 | Learn a Tor user's own address | The rooms and the relay see a Tor exit; the other device sees the relay's address |
+
+### 2.14 Calls and screens through the relay, a screen's sound, calls of several (Stage 49)
+
+Through Ephera's relay the page packs sound and pictures itself (`client/live-relay.js`) and sends
+them as records of the same sealed connection as everything else (1.8). Directly they stay WebRTC
+media. In a call of several, the device that made the room holds a call with each of the others,
+and gives each of them the voices and the pictures of the rest (`client/group-call.js`).
+
+| Attack | Outcome |
+|--------|---------|
+| Hear a call or see a screen from the relay | Sealed with AES-256-GCM, under keys only the two devices hold |
+| Change, drop, repeat or reorder what passes | Each record is numbered in its nonce: it fails to open, and the connection ends |
+| Tell what is said from the size of what passes | Sound goes in packets, or through the relay in pieces, of one size. Firefox does not make them so, and a worker fills them up before they are sealed (`client/even-sound.js`); Firefox before 117 has no way to |
+| Tell how loud it is | Browsers write that beside each packet, outside the seal. It is taken out of the descriptions of a connection, both as they are sent and as they are taken, so no browser does it, whichever version of Ephera the other device runs |
+| Tell when somebody speaks | Directly, silence goes as sound does. Through the relay it does not go, since its allowance is counted in messages: with no camera on, the relay can tell |
+| Send malformed or oversized live messages | Anything else than a known line, a length past the end of the message (128 KiB at most) or an entry over 4 MiB ends the connection |
+| Report a false state of the way | It changes how large the pictures sent to that device are, and how fast its files come; nothing else |
+| Ring somebody without saying that others listen | The ring says how many others there are, and each device is told when that changes. Both are the word of the device in the middle |
+| Listen in from the middle of a call of several | The device that made the room hears and sees everyone, as all in the call do, and could keep it or pass it on, as any of them could. Every other device has checked its connection to it by the security code |
+| Give away a screen's sound unasked | The browser's own window for choosing a screen decides whether its sound goes along; the other device hears it only after it presses Watch |
 
 ---
 
@@ -737,10 +761,12 @@ connect by swapping QR codes (Stage 36)
 | Constant memory in download mode | The file is held (bounded) until it can be handed to the browser |
 | That something seen once cannot be kept | A screenshot, a camera, or a receiving page that is not Ephera's own can keep it (Stage 38) |
 | That a screen shown cannot be recorded | The watching device can record its own screen; Ephera records nothing (Stage 45) |
-| That a screen is quantum-safe | It has WebRTC's own encryption, not Ephera's layer: frame-level encryption is not in every browser yet (Stage 45) |
+| That a screen is quantum-safe | Directly it has WebRTC's own encryption, not Ephera's layer: frame-level encryption is not in every browser yet (Stage 45). Through Ephera's relay it is under that connection's quantum-safe keys (Stage 49) |
 | That lost words for a sealed file can be found | Nobody holds them, Ephera included |
 | That a call cannot be recorded | Either device can record what it plays; Ephera records nothing (Stage 46) |
-| That a call is quantum-safe | It has WebRTC's own encryption, not Ephera's layer, as a screen does (Stage 46) |
+| That a call is quantum-safe | As a screen: through Ephera's relay it is, directly it has WebRTC's own encryption (Stages 46 and 49) |
+| That the relay cannot tell when somebody speaks | It carries no silence, so while no camera is on it can; it never learns what is said (Stage 49) |
+| That those in a call of several keep it to themselves | Each hears and sees the others, and the device in the middle passes everything on; how many there are is its word (Stage 49) |
 | That a sealed note's link forgets itself | It cannot: anyone with the link and the words can open it again, and the link stays wherever it was sent (Stage 46) |
 | That clearing a page clears what was saved | A page that clears itself clears what it shows and holds; files saved or downloaded stay where they were put, and the browser's list of downloads is the browser's |
 | That every harmful file is caught | Only a file dressed as something it is not is named; Ephera is not a virus scanner |

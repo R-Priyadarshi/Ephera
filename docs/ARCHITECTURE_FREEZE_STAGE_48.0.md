@@ -53,7 +53,8 @@ anywhere.
   went over the connection before: the line is used again, and the encoder goes on from its last
   frame. So a second screen on one connection, the camera in a second call, and now and then a
   first screen stayed blank while their frames came and were decoded. Chromium and Firefox draw
-  at any frame. Safari has not been tried.
+  at any frame. Safari has not been tried. (Stage 49 found that this is not WebKit but a decoder
+  on the test computer's graphics chip: see `docs/ARCHITECTURE_FREEZE_STAGE_49.0.md`, Tests.)
 - **The request.** `askUntilDrawn` looks at the video half a second after a screen is asked for,
   or after the other device says its camera is on. While frames are decoded (`framesDecoded` of
   its receiver) and none is drawn (`readyState`), it sends `redraw`, waiting twice as long before

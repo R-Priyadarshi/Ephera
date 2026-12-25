@@ -89,6 +89,23 @@ function testCatalogue() {
   equal(translate('Send'), 'Send', 'with no document, the page stays in English');
 }
 
+// The suites see only what happens in them, and a line for something rare has to read in Hindi too:
+// every whole text app.js writes as a line of activity, a state, an outcome or a step.
+function testRareLines() {
+  const app = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const t = translator(hindi.default, hindi.place, hindi.parts);
+  const lines = new Set();
+  for (const [written] of app.matchAll(/\b(?:addActivity\(|setStatus\(|setOutcome\(|title: |detail: ).*/g)) {
+    // Not the pieces of a text put together from several: those are looked up whole.
+    const whole = written.replace(/`(?:[^`\\]|\\.)*`/g, '');
+    for (const [, text] of whole.matchAll(/'((?:[^'\\]|\\.)+)'/g)) {
+      if (/[a-z]{2,} [a-z]/i.test(text)) lines.add(text.replace(/\\'/g, "'"));
+    }
+  }
+  assert(lines.size > 250, `only ${lines.size} lines found in app.js`);
+  equal([...lines].filter((line) => t(line) === line).join('\n'), '', 'lines with no Hindi');
+}
+
 // preloader-boot.js picks the language before i18n.js has loaded: both must know the same ones.
 function testBootKnowsTheLanguages() {
   const boot = fs.readFileSync(new URL('../preloader-boot.js', import.meta.url), 'utf8');
@@ -105,6 +122,7 @@ export async function runI18nTest() {
   console.log('--- STARTING LANGUAGES TEST (STAGE 42) ---');
   testTranslator();
   testCatalogue();
+  testRareLines();
   testBootKnowsTheLanguages();
   console.log('--- LANGUAGES TEST (STAGE 42) PASSED ---');
 }

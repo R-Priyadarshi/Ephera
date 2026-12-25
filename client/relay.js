@@ -48,12 +48,17 @@ const REVEAL_BYTES = 32;
 const HELLO_BYTES = 1 + PQ_OFFER_BYTES + REVEAL_BYTES;
 const REPLY_BYTES = 1 + PQ_ANSWER_BYTES;
 
-// What a sealed record holds, by its first byte: a frame, or a ping and its answer.
+// What a sealed record holds, by its first byte: a frame, a ping and its answer, or sound and
+// pictures of a call or a screen (Stage 49, client/live-relay.js), which only a device that
+// says it takes them is sent.
 const FRAME = 0;
 const PING = 1;
 const PONG = 2;
+const LIVE = 3;
 const TAG_BYTES = 16;
 const MAX_FRAME_BYTES = RELAY_MAX_MESSAGE_BYTES - TAG_BYTES - 1;
+// While something live goes through, files keep no more than this waiting ahead of it.
+const LIVE_LOW_BYTES = 32 << 10;
 
 const ENC = new TextEncoder();
 const LABEL = ENC.encode('ephera/relay/v1');
@@ -125,6 +130,11 @@ export class RelayChannel {
     this.onerror = null;
     this.onmessage = null;
     this.onbufferedamountlow = null;
+    // Stage 49: whether a call or a screen goes through (client/live-relay.js), what takes its
+    // records, and the most one of them holds.
+    this.live = false;
+    this.onlive = null;
+    this.maxLiveBytes = MAX_FRAME_BYTES;
     // Both sides' parts of the exchange, once open: { local, remote }.
     this.certificates = null;
     // Everything heard from the other device, for the watch on the link (transport.js).
@@ -162,9 +172,11 @@ export class RelayChannel {
   }
 
   send(frame) {
-    if (this.readyState !== 'open') throw new Error('Relay channel not open');
-    if (frame.byteLength > MAX_FRAME_BYTES) throw new Error('Frame too large for the relay');
     this._seal(FRAME, frame);
+  }
+
+  sendLive(bytes) {
+    this._seal(LIVE, bytes);
   }
 
   // Asks the other device for a word when nothing has come from it for PING_AFTER_MS. Its
@@ -190,6 +202,8 @@ export class RelayChannel {
   }
 
   _seal(kind, frame = null) {
+    if (this.readyState !== 'open') throw new Error('Relay channel not open');
+    if (frame && frame.byteLength > MAX_FRAME_BYTES) throw new Error('Frame too large for the relay');
     const plain = new Uint8Array(1 + (frame ? frame.byteLength : 0));
     plain[0] = kind;
     if (frame) plain.set(frame, 1);
@@ -205,7 +219,7 @@ export class RelayChannel {
 
   _checkDrain() {
     if (this.readyState !== 'open') return;
-    if (this.bufferedAmount > this.bufferedAmountLowThreshold) {
+    if (this.bufferedAmount > (this.live ? Math.min(LIVE_LOW_BYTES, this.bufferedAmountLowThreshold) : this.bufferedAmountLowThreshold)) {
       this._overLow = true;
       if (!this._drainTimer) {
         this._drainTimer = setTimeout(() => {
@@ -307,6 +321,8 @@ export class RelayChannel {
     if (this.readyState !== 'open') return;
     if (plain[0] === FRAME) {
       if (this.onmessage) this.onmessage({ data: plain.subarray(1) });
+    } else if (plain[0] === LIVE) {
+      if (this.onlive) this.onlive(plain.subarray(1));
     } else if (plain[0] === PING && plain.byteLength === 1) {
       this._seal(PONG);
     } else if (plain[0] !== PONG || plain.byteLength !== 1) {

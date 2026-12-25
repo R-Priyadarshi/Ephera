@@ -2,6 +2,10 @@ import {
   buildLocalCapabilities,
   sanitizeCapabilities,
   evaluateCapabilityCompatibility,
+  peerSupportsFeature,
+  FEATURE_CALL,
+  FEATURE_LIVE_RELAY,
+  FEATURE_GROUP,
 } from '../capabilities.js';
 
 function assert(condition, message) {
@@ -38,6 +42,20 @@ export async function runCapabilitiesNegotiationTest() {
   const seenFromOld = evaluateCapabilityCompatibility(olderBuild, local);
   assert(seenFromOld.ok === false && seenFromOld.code === 'local_missing_required',
     `Expected the older build to see itself as incompatible, got ${JSON.stringify(seenFromOld)}`);
+
+  // Stage 49: calls through the relay and calls of several are extras. A build from before them
+  // is met as before, and is called, but not in those two ways.
+  const before49 = sanitizeCapabilities({
+    ...local,
+    features: local.features.filter((name) => name !== FEATURE_LIVE_RELAY && name !== FEATURE_GROUP),
+  });
+  assert(evaluateCapabilityCompatibility(local, before49).ok && evaluateCapabilityCompatibility(before49, local).ok,
+    'Expected a build without calls through the relay to be met as before');
+  assert(peerSupportsFeature(before49, FEATURE_CALL), 'Expected it to be called');
+  for (const extra of [FEATURE_LIVE_RELAY, FEATURE_GROUP]) {
+    assert(peerSupportsFeature(peer, extra), `Expected ${extra} to be advertised`);
+    assert(!peerSupportsFeature(before49, extra), `Expected ${extra} to be missing from the older build`);
+  }
 
   const versionMismatch = evaluateCapabilityCompatibility(
     buildLocalCapabilities({ protocolVersion: 3, minSupported: 3 }),

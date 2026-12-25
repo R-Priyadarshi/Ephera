@@ -673,10 +673,20 @@ body.body-shell-dashboard {
   background: #000;
 }
 
+/* The cameras of the others, in as many columns as show them largest (arrangeFaces). */
+.call-faces {
+  display: grid;
+  grid-template-columns: repeat(var(--across, 1), minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 2px;
+  height: 100%;
+}
+
 .call-remote {
   display: block;
   width: 100%;
   height: 100%;
+  min-height: 0;
   object-fit: contain;
 }
 
@@ -729,6 +739,43 @@ body.body-shell-dashboard {
   margin: 0;
   font-size: 0.875rem;
   color: var(--text-soft);
+}
+
+/* Who is in the call, on the device that joins several (Stage 49). */
+.call-people {
+  max-height: 30dvh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.call-person {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  padding: 8px 0;
+  border-top: var(--hairline) solid var(--line);
+}
+
+.call-person-name {
+  overflow-wrap: anywhere;
+}
+
+.call-person-state {
+  grid-column: 1;
+  font-size: 0.8rem;
+  color: var(--text-soft);
+}
+
+.call-person.is-wanting .call-person-state {
+  color: var(--accent);
+}
+
+.call-person .btn {
+  grid-column: 2;
+  grid-row: 1 / span 2;
 }
 
 .call-actions {

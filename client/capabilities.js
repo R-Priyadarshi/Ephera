@@ -67,6 +67,13 @@ export const DEFAULT_FEATURES = Object.freeze([
   // A live call, negotiated over the connection itself as a screen is (Stage 46). Optional: a
   // peer that does not advertise it is never called.
   'call-v1',
+  // Calls and screens also go through Ephera's own relay (Stage 49, client/live-relay.js).
+  // Optional: with a peer that does not advertise it, a connection through the relay is
+  // offered neither.
+  'live-relay-v1',
+  // This device can be told that a call has more than two in it (Stage 49). Optional: a peer
+  // that does not advertise it is called alone.
+  'group-call-v1',
 ]);
 
 export const FEATURE_FLOW_CONTROL = 'flow-v1';
@@ -83,6 +90,8 @@ export const FEATURE_VIEW = 'view-once-v1';
 export const FEATURE_VIEW_MEDIA = 'view-media-v1';
 export const FEATURE_SCREEN = 'screen-v1';
 export const FEATURE_CALL = 'call-v1';
+export const FEATURE_LIVE_RELAY = 'live-relay-v1';
+export const FEATURE_GROUP = 'group-call-v1';
 
 export function peerSupportsFeature(peerCaps, feature) {
   const caps = sanitizeCapabilities(peerCaps);

@@ -27,6 +27,11 @@ class Pace {
     return this._bytesPerSecond;
   }
 
+  /** The most that goes at once, so that nothing beside it waits long: what an eighth of a second takes. */
+  get piece() {
+    return this._bytesPerSecond ? this._bytesPerSecond / 8 : Infinity;
+  }
+
   /** A new limit applies from the next chunk on; 0 lifts it. */
   setLimit(bytesPerSecond) {
     const n = Number(bytesPerSecond);

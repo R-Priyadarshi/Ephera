@@ -109,9 +109,10 @@ Ephera will **NEVER**:
 - **A sealed note never reaches a server.** It is made and opened on the device and travels in
   the link's fragment (Stage 46), which browsers never send; the page takes it out of the
   address bar once read, and holds it only while it is on the screen
-- **A call is never recorded.** Talk live (Stage 46) goes between the two devices as WebRTC
-  media, never through Ephera's relay, and nothing of it is kept on either device or anywhere
-  else
+- **A call is never recorded.** Talk live (Stage 46) goes between the devices in it as WebRTC
+  media, or, where they cannot reach each other directly, through Ephera's relay, sealed on the
+  device like all that passes there (Stage 49). Nothing of it is kept on any of the devices or
+  anywhere else, and the size of what passes says nothing of what is said
 
 ### Memory Discipline
 

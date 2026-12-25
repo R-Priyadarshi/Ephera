@@ -197,7 +197,20 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     quantum-safe secret over it (with `client/pq-link.js`), the first committing to its half
     first, and seal every frame with AES-256-GCM under a counter; the exchange stands in for
     the DTLS fingerprints in the security code and the passphrase proof. Also the ticket check
-    and the relay's own rules, the same as the server's.
+    and the relay's own rules, the same as the server's. Stage 49: records of sound and pictures
+    (`sendLive`, `onlive`).
+- `client/live-relay.js`, `client/live-clock.js`, `client/live-ear.js`
+  - Stage 49: calls and screens through the relay. `RelayMedia` packs sound and pictures with the
+    browser's encoders, sends what has gathered ten times a second, measures what the way takes,
+    and gives the page lines that work as WebRTC's transceivers do. The worker that keeps its beat
+    in a page behind others, and the audio worklet that takes the sound.
+- `client/group-call.js`
+  - Stage 49: a call of several, on the device that made the room: everybody's voice for each
+    device without its own (`VoiceMix`), and their pictures side by side (`PictureWall`).
+- `client/even-sound.js`
+  - Stage 49: the worker that fills Firefox's packets of sound up to one size before they are
+    sealed. The other browsers are asked for that in a connection's description (`evenSound` in
+    `client/transport.js`).
 - `client/sha256.js`, `client/fingerprint-worker.js`
   - Stage 37: SHA-256 a slice at a time, and the worker that fingerprints files off the page.
 - `client/alerts.js`
@@ -401,6 +414,13 @@ All tests here run against the real engine stack using loopback transports (fast
 - `client/test/sealed-note.test.js`
   - Stage 46: sealed notes round trip at every size, and every changed byte, cut, padding,
     version, round count or wrong word is refused.
+- `client/test/live-relay.test.js`
+  - Stage 49: two ends of `client/live-relay.js` joined by a line played in played time: a voice
+    in time beside a camera on wide, narrow and changing lines, a file beside it, pictures given
+    up half way, what silence and a still screen cost, and messages that are refused.
+- `client/test/even-sound.test.js`
+  - Stage 49: descriptions, in the order each browser writes them, ask for packets of one size and
+    leave the loudness out; a packet filled up holds the sound it had, by RFC 6716.
 
 ## `server/` (Stateless Signaling)
 
@@ -621,5 +641,7 @@ All tests here run against the real engine stack using loopback transports (fast
 - `e2e/browsers.cjs`
   - What the cross-browser and offline gates share: the app server, launching the engines,
     and sending files between two pages with the received bytes compared by SHA-256.
+  - Stage 49, for the main suite too: which tones a page plays (`hears`), and that the sound it
+    sends goes in packets of one size (`speaksEvenly`).
 - `e2e/staging-smoke.cjs`
   - Three-check smoke test against a deployed URL.

@@ -19,6 +19,7 @@ const net = require('net');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { createSignalingServer } = require('../server/signaling');
+const { hears, letWorkletsRun, speaksEvenly } = require('./browsers.cjs');
 const { attachTextProbe, writeTextProbe } = require('./text-probe.cjs');
 
 const ROOT = path.join(__dirname, '..');
@@ -3910,7 +3911,8 @@ async function run() {
         sameOrigin: true,
         baseUrlOverride: appBaseUrl,
         files: overflowFiles,
-        recvDelayMs: 10,
+        // Slow enough for the list, drawn now and then, to show the moment that is waited for.
+        recvDelayMs: 30,
         transferTimeoutMs: 120_000,
         expectReceipt: true,
         onSendStarted: async ({ receiver, readTransferLedgerSnapshot: readLedger }) => {
@@ -7924,6 +7926,21 @@ async function run() {
         const timer = setInterval(draw, 66);
         stream.getVideoTracks()[0].addEventListener('ended', () => clearInterval(timer));
         window.__e2eScreenTrack = stream.getVideoTracks()[0];
+        // Stage 49: its sound, another tone in each ear.
+        if (window.__e2eScreenSound) {
+          const audio = new AudioContext();
+          const both = audio.createChannelMerger(2);
+          for (const [ear, hz] of [440, 880].entries()) {
+            const tone = audio.createOscillator();
+            tone.frequency.value = hz;
+            tone.connect(audio.createGain()).connect(both, 0, ear);
+            tone.start();
+          }
+          const out = audio.createMediaStreamDestination();
+          both.connect(out);
+          [window.__e2eScreenSoundTrack] = out.stream.getAudioTracks();
+          stream.addTrack(window.__e2eScreenSoundTrack);
+        }
         return stream;
       };
     };
@@ -8064,9 +8081,36 @@ async function run() {
         await host.waitForFunction(() => document.getElementById('screen-view').hidden, null, { timeout: 5_000 });
         await guest.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
 
-        // Stage 48: frames come and none is drawn, as WebKit leaves a second picture on one
-        // connection. The watching side asks for a whole frame, and again after a longer wait,
-        // the showing side's encoder starts anew each time, and once it is drawn nobody asks.
+        // Stage 49: a screen with its sound, in both ears, which the watching side can turn off.
+        console.log(`--- E2E (${label}): with its sound ---`);
+        await host.evaluate(() => { window.__e2eScreenSound = true; });
+        const silent = await guest.evaluate(() => window.__epheraE2E.screenInvited);
+        await startShowing(host);
+        await guest.waitForFunction((n) => window.__epheraE2E.screenInvited === n, silent + 1, { timeout: 10_000 });
+        row = await lastRow(guest, 'in');
+        if (row.outcome !== 'The other device wants to show you its screen, live, with its sound. Nothing is sent until you press Watch, and nothing of it is kept.') {
+          throw new Error(`The invitation to a screen with sound: ${JSON.stringify(row)}`);
+        }
+        await press(guest, 'Watch');
+        await watchPicture(guest);
+        await waitLast(host, 'out', (r) => r.outcome === 'They see your screen now, live, and hear its sound. Nothing of it is recorded.', 'The showing side with sound');
+        for (const channel of [0, 1]) await hears(`${label}: ear ${channel}`, guest, [[440, 880][channel]], { without: [[880, 440][channel]], channel });
+        const soundButton = () => guest.evaluate(() => { const b = document.getElementById('screen-sound'); return b.hidden ? 'hidden' : b.textContent; });
+        if (await soundButton() !== 'Sound off') throw new Error(`The button for the sound: ${await soundButton()}`);
+        await guest.click('#screen-sound');
+        await hears(`${label}: turned off`, guest, [], { without: [440] });
+        if (await soundButton() !== 'Sound on') throw new Error(`The button once it is off: ${await soundButton()}`);
+        await guest.click('#screen-sound');
+        await hears(`${label}: turned on again`, guest, [440]);
+        await guest.click('#screen-stop-watching');
+        await host.waitForFunction(() => window.__epheraE2E.screenShowing === false && window.__e2eScreenSoundTrack.readyState === 'ended', null, { timeout: 5_000 });
+        if (await guest.evaluate(() => !!document.getElementById('screen-audio').srcObject)) throw new Error('The sound of a screen is still there after it');
+        await host.evaluate(() => { window.__e2eScreenSound = false; });
+
+        // Stage 48: frames come and none is drawn, as a decoder that begins at a whole frame only
+        // leaves a second picture on one connection. The watching side asks for a whole frame, and
+        // again after a longer wait, the showing side's encoder starts anew each time, and once it
+        // is drawn nobody asks.
         console.log(`--- E2E (${label}): a picture that comes and is not drawn is asked for whole ---`);
         const wholeFrames = () => host.evaluate(async () => {
           let n = 0;
@@ -8107,9 +8151,10 @@ async function run() {
         // times, not 300, and the picture goes on.
         await host.evaluate(() => { window.__e2eSets = 0; });
         await guest.evaluate(() => { for (let i = 0; i < 300; i++) window.__e2eLastWord(); });
+        await host.waitForFunction(() => window.__e2eSets >= 2, null, { timeout: 10_000 });
         await host.waitForTimeout(1000);
         const restarts = (await host.evaluate(() => window.__e2eSets)) / 2;
-        if (restarts < 1 || restarts > 5) throw new Error(`Asked 300 times at once, the encoder started anew ${restarts} times`);
+        if (restarts > 5) throw new Error(`Asked 300 times at once, the encoder started anew ${restarts} times`);
         await watchPicture(guest);
         await guest.click('#screen-stop-watching');
         await host.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
@@ -8187,8 +8232,12 @@ async function run() {
         if (window.__e2eNoMic) throw new DOMException('Not allowed', 'NotAllowedError');
         const audio = new AudioContext();
         const tone = audio.createOscillator();
+        const quieter = audio.createGain();
         const out = audio.createMediaStreamDestination();
-        tone.connect(out);
+        // A tone of this device's own, where a test tells who hears whom (Stage 49).
+        tone.frequency.value = window.__e2eTone || 440;
+        quieter.gain.value = 0.25;
+        tone.connect(quieter).connect(out);
         tone.start();
         return keep(out.stream);
       };
@@ -8198,8 +8247,11 @@ async function run() {
         canvas.height = 240;
         const ctx = canvas.getContext('2d');
         let n = 0;
+        // Red, green or blue (0 to 2), growing brighter, where a test tells who sees whom.
+        const own = window.__e2eColour;
         const draw = () => {
-          ctx.fillStyle = `hsl(${(n += 13) % 360} 70% 50%)`;
+          n += 13;
+          ctx.fillStyle = own === undefined ? `hsl(${n % 360} 70% 50%)` : `rgb(${[0, 1, 2].map((c) => (c === own ? 120 + (n % 130) : 0)).join()})`;
           ctx.fillRect(0, 0, 320, 240);
         };
         draw();
@@ -8217,17 +8269,9 @@ async function run() {
       }
     };
 
-    async function runCallScenario() {
-      const label = 'call';
-      // Stage 46: a call between two connected devices. The other device is asked first, and
-      // nothing is sent before it answers; then the voice goes both ways over the connection
-      // the two already have. A camera is turned on, switched and off, a screen is shown
-      // alongside, and the call ends from either side with the microphone and the camera let
-      // go. Declined, given up, missed, refused a microphone, called by both at once, and cut
-      // off with the connection, it ends cleanly too.
-      const pair = await connectPair({ label, initScript: FAKE_CALL, hostInit: [FAKE_SCREEN, SLOW_REMOTE], guestInit: FAKE_SCREEN });
-      const { host, guest } = pair;
-      const both = [host, guest];
+    // What the scenarios of a live call share: what a page shows of it, its line in the list, and
+    // waiting for either.
+    function callHelpers(label) {
       const state = (page) => page.evaluate(() => {
         const el = (id) => document.getElementById(id);
         const shown = (id) => !el(id).hidden;
@@ -8241,11 +8285,11 @@ async function run() {
           clock: shown('call-clock') ? el('call-clock').textContent : '',
           buttons: ['call-answer', 'call-decline', 'call-mute', 'call-camera', 'call-flip', 'call-end'].filter(shown).map((id) => el(id).textContent),
           talk: shown('talk-live') ? `${el('talk-live').textContent}${el('talk-live').disabled ? ' (off)' : ''}` : '',
-          remote: shown('call-media') && shown('call-remote'),
+          remote: shown('call-media') && shown('call-faces') && !!document.querySelector('.call-remote:not([hidden])'),
           self: shown('call-media') && shown('call-self'),
           mirrored: el('call-self').classList.contains('is-mirrored'),
           live: (window.__e2eCallTracks || []).filter((t) => t.readyState === 'live').map((t) => t.kind),
-          playing: ['call-audio', 'call-remote', 'call-self'].filter((id) => el(id).srcObject),
+          playing: [...Array.from(el('call-faces').children), el('call-self')].filter((one) => one.srcObject || one.localName === 'canvas').map((one) => one.id || one.localName),
         };
       });
       const lastRow = (page) => page.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-out, #transfers .transfer-in'))
@@ -8263,6 +8307,69 @@ async function run() {
           await page.waitForTimeout(100);
         }
       };
+      const ready = (page) => page.waitForFunction(() => {
+        const b = document.getElementById('talk-live');
+        return !b.hidden && !b.disabled && b.textContent === 'Talk live';
+      }, null, { timeout: 10_000 });
+      const role = (page, r) => page.waitForFunction((want) => window.__epheraE2E.call === want, r, { timeout: 15_000 });
+      // Over: nothing left on, nothing playing, and Talk live back.
+      const over = async (pages) => {
+        for (const page of pages) {
+          await page.waitForFunction(() => window.__epheraE2E.call === 'ended' && document.getElementById('call-view').hidden, null, { timeout: 10_000 });
+          const s = await state(page);
+          if (s.live.length || s.playing.length) throw new Error(`${label}: left on after the call: ${JSON.stringify(s)}`);
+        }
+      };
+      return { state, waitRow, ready, role, over };
+    }
+
+    // Stage 49: waits until the cameras a page shows in a call, one apart or several in one picture,
+    // are those of these colours (`__e2eColour`) and no other, each moving.
+    async function sees(what, page, colours) {
+      const seen = await page.evaluate(async (wanted) => {
+        const canvas = document.createElement('canvas');
+        [canvas.width, canvas.height] = [16, 12];
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const levels = [new Set(), new Set(), new Set()];
+        let now = [];
+        for (let i = 0; i < 150; i++) {
+          await new Promise((resolve) => { setTimeout(resolve, 100); });
+          now = [];
+          for (const el of document.querySelectorAll('#call-media:not([hidden]) #call-faces:not([hidden]) .call-remote:not([hidden])')) {
+            if (!(el.videoWidth ?? el.width)) continue;
+            ctx.drawImage(el, 0, 0, 16, 12);
+            const { data } = ctx.getImageData(0, 0, 16, 12);
+            for (let p = 0; p < data.length; p += 4) {
+              const one = Array.from(data.subarray(p, p + 3));
+              const most = Math.max(...one);
+              // Black around the pictures, or an edge between two.
+              if (most < 90 || one.filter((level) => level > most / 3).length > 1) continue;
+              const colour = one.indexOf(most);
+              levels[colour].add(most >> 3);
+              if (!now.includes(colour)) now.push(colour);
+            }
+          }
+          now.sort();
+          if (now.join() === wanted.join() && wanted.every((colour) => levels[colour].size >= 3)) return null;
+        }
+        return `${now.join() || 'none'}, moving ${levels.map((set) => set.size).join()}`;
+      }, colours);
+      if (seen !== null) throw new Error(`${what}: wanted the cameras ${colours.join()}, saw ${seen}`);
+    }
+
+    async function runCallScenario() {
+      const label = 'call';
+      // Stage 46: a call between two connected devices. The other device is asked first, and
+      // nothing is sent before it answers; then the voice goes both ways over the connection
+      // the two already have. A camera is turned on, switched and off, a screen is shown
+      // alongside, and the call ends from either side with the microphone and the camera let
+      // go. Declined, given up, missed, refused a microphone, called by both at once, and cut
+      // off with the connection, it ends cleanly too.
+      const pair = await connectPair({ label, initScript: FAKE_CALL, hostInit: [FAKE_SCREEN, SLOW_REMOTE], guestInit: FAKE_SCREEN });
+      const { host, guest } = pair;
+      const both = [host, guest];
+      const { state, waitRow, ready, role, over: overOn } = callHelpers(label);
+      const over = () => overOn(both);
       const waitStats = async (page, check, what) => {
         const started = Date.now();
         for (;;) {
@@ -8272,11 +8379,6 @@ async function run() {
           await page.waitForTimeout(200);
         }
       };
-      const ready = (page) => page.waitForFunction(() => {
-        const b = document.getElementById('talk-live');
-        return !b.hidden && !b.disabled && b.textContent === 'Talk live';
-      }, null, { timeout: 10_000 });
-      const role = (page, r) => page.waitForFunction((want) => window.__epheraE2E.call === want, r, { timeout: 15_000 });
       // The voice goes both ways: each side sends some and receives some more than before.
       const talking = async (what) => {
         for (const page of both) {
@@ -8284,15 +8386,7 @@ async function run() {
           await waitStats(page, (s) => s.audioIn > was.audioIn + 3000 && s.audioOut > was.audioOut + 3000, what);
         }
       };
-      // Over: nothing left on, nothing playing, and Talk live back.
-      const over = async () => {
-        for (const page of both) {
-          await page.waitForFunction(() => window.__epheraE2E.call === 'ended' && document.getElementById('call-view').hidden, null, { timeout: 10_000 });
-          const s = await state(page);
-          if (s.live.length || s.playing.length) throw new Error(`${label}: left on after the call: ${JSON.stringify(s)}`);
-        }
-      };
-      const frames = () => guest.evaluate(() => document.getElementById('call-remote').getVideoPlaybackQuality().totalVideoFrames);
+      const frames = () => guest.evaluate(() => document.querySelector('.call-remote').getVideoPlaybackQuality().totalVideoFrames);
       const moving = async (what) => {
         const first = await frames();
         await guest.waitForTimeout(1200);
@@ -8346,6 +8440,12 @@ async function run() {
         await guest.click('#call-answer');
         await Promise.all(both.map((page) => role(page, 'live')));
         await talking('The voice both ways');
+        await Promise.all(both.map((page) => speaksEvenly(`${label}: the voice`, page)));
+        // A restart of the connection describes the call again.
+        await host.evaluate(() => window.__epheraE2E.restartIce());
+        await host.waitForFunction(() => window.__epheraE2E.restartInFlight === false, null, { timeout: 10_000 });
+        await talking('The voice after a restart');
+        await Promise.all(both.map((page) => speaksEvenly(`${label}: the voice after a restart`, page)));
         for (const page of both) {
           s = await state(page);
           if (!/^Talking live with .+$/.test(s.title) || s.state !== 'Live, and never recorded' || !/^\d+:\d\d$/.test(s.clock)
@@ -8372,7 +8472,7 @@ async function run() {
         console.log(`--- E2E (${label}): a camera turned on, switched and turned off ---`);
         await host.click('#call-camera');
         await guest.waitForFunction(() => {
-          const video = document.getElementById('call-remote');
+          const video = document.querySelector('.call-remote');
           return !document.getElementById('call-media').hidden && !video.hidden && video.videoWidth === 320;
         }, null, { timeout: 15_000 });
         await moving('The camera');
@@ -8552,6 +8652,350 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: asked first, live both ways, camera, screen alongside, ended from either side, nothing kept ---`);
     }
 
+    // Stage 49: the features a device advertised before this stage.
+    const BEFORE_STAGE_49 = `${BEFORE_STAGE_46},call-v1`;
+
+    // A tone and a camera's colour of each page's own.
+    async function ownMedia(pages) {
+      for (const [i, page] of pages.entries()) {
+        await letWorkletsRun(page);
+        await page.evaluate(([tone, colour]) => {
+          window.__e2eTone = tone;
+          window.__e2eColour = colour;
+        }, [[500, 700, 1100][i], i]);
+      }
+    }
+
+    const says = (page, text) => page.waitForFunction((t) => document.getElementById('call-state').textContent === t, text, { timeout: 10_000 });
+
+    // Stage 49: a call and a screen through Ephera's own relay, which carries sealed messages and
+    // nothing else: the page packs the sound and the pictures, sends them and plays them. A person
+    // sees what they see over a direct connection (runCallScenario), so this checks what is other
+    // code there: that nothing goes before Answer, or while a microphone is off; the voices, the
+    // camera, a screen with its sound, and a file, all at once; a connection that drops; and a
+    // browser with none of the encoders.
+    async function runRelayLiveScenario() {
+      const label = 'relay-live';
+      const noDirect = '&noDirect=1&relayFallbackMs=1500';
+      const { waitRow, ready, role, over } = callHelpers(label);
+      const connect = async (name, { guestInit = [], guestExtra = '' } = {}) => {
+        const pair = await connectPair({
+          label: name,
+          hostExtra: noDirect,
+          guestExtra: `${noDirect}${guestExtra}`,
+          hostInit: [FAKE_CALL, FAKE_SCREEN],
+          guestInit: [FAKE_CALL, FAKE_SCREEN, ...guestInit],
+          verify: false,
+        });
+        const both = [pair.host, pair.guest];
+        await waitOnEpheraRelay(both);
+        await ownMedia(both);
+        return { ...pair, both };
+      };
+      const answered = async (caller, called) => {
+        await ready(caller);
+        await caller.click('#talk-live');
+        await role(called, 'ringing');
+        await called.click('#call-answer');
+        await Promise.all([caller, called].map((page) => role(page, 'live')));
+      };
+      const hearEachOther = async ([host, guest], what) => {
+        await hears(`${label}: ${what}, the host`, host, [700], { without: [500] });
+        await hears(`${label}: ${what}, the guest`, guest, [500], { without: [700] });
+      };
+
+      const pair = await connect(label);
+      const { host, guest, both } = pair;
+      try {
+        console.log(`--- E2E (${label}): asked first, nothing sent before Answer, and the voice both ways ---`);
+        await Promise.all(both.map(ready));
+        if (!(await host.evaluate(() => document.getElementById('live-why').hidden))) throw new Error(`${label}: something is greyed out`);
+        await host.click('#talk-live');
+        await role(guest, 'ringing');
+        await host.waitForTimeout(400);
+        const before = await host.evaluate(() => window.__epheraE2E.callStats());
+        if (before.audioOut || before.videoOut) throw new Error(`${label}: sent before Answer: ${JSON.stringify(before)}`);
+        await guest.click('#call-answer');
+        await Promise.all(both.map((page) => role(page, 'live')));
+        await hearEachOther(both, 'the voice both ways');
+        await Promise.all(both.map((page) => speaksEvenly(`${label}: the voice`, page)));
+
+        console.log(`--- E2E (${label}): a microphone that is off sends nothing ---`);
+        await guest.click('#call-mute');
+        await says(host, 'Live, and never recorded · their microphone is off');
+        await hears(`${label}: muted`, host, [], { without: [700] });
+        const quiet = [];
+        for (const wait of [500, 1500]) {
+          await guest.waitForTimeout(wait);
+          quiet.push((await guest.evaluate(() => window.__epheraE2E.callStats())).audioOut);
+        }
+        if (quiet[0] !== quiet[1]) throw new Error(`${label}: a microphone that is off sent ${quiet[1] - quiet[0]} bytes in 1.5 s`);
+        await guest.click('#call-mute');
+        await hearEachOther(both, 'the voice once the microphone is back on');
+
+        console.log(`--- E2E (${label}): a camera turned on, switched and turned off ---`);
+        await host.click('#call-camera');
+        await sees(`${label}: the camera`, guest, [0]);
+        await host.waitForFunction(() => !document.getElementById('call-flip').hidden, null, { timeout: 5_000 });
+        await host.click('#call-flip');
+        await host.waitForFunction(() => window.__e2eFacing === 'environment', null, { timeout: 5_000 });
+        await sees(`${label}: the other camera`, guest, [0]);
+        await host.click('#call-camera');
+        await guest.waitForFunction(() => document.getElementById('call-media').hidden, null, { timeout: 5_000 });
+
+        console.log(`--- E2E (${label}): a screen with its sound, a file and the voices, all at once ---`);
+        await host.evaluate(() => { window.__e2eScreenSound = true; });
+        await host.click('#show-screen');
+        await guest.waitForFunction(() => (window.__epheraE2E.screenInvited || 0) === 1, null, { timeout: 10_000 });
+        await host.waitForTimeout(400);
+        const early = await host.evaluate(() => window.__epheraE2E.screenBytesSent());
+        if (early) throw new Error(`${label}: ${early} bytes of the screen went before Watch`);
+        await guest.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-action')).filter((b) => b.textContent === 'Watch').pop().click());
+        await guest.waitForFunction(() => { const p = window.__epheraE2E.screenPicture; return !!p && p.width === 640 && p.height === 360; }, null, { timeout: 20_000 });
+        const screenMoves = async (what) => {
+          const looks = await guest.evaluate(async () => {
+            const canvas = document.createElement('canvas');
+            [canvas.width, canvas.height] = [8, 8];
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            const colours = new Set();
+            for (let i = 0; i < 100 && colours.size < 5; i++) {
+              ctx.drawImage(document.querySelector('#screen-view canvas.screen-video'), 0, 0, 8, 8);
+              colours.add(ctx.getImageData(5, 5, 1, 1).data.join());
+              await new Promise((resolve) => { setTimeout(resolve, 100); });
+            }
+            return colours.size;
+          });
+          if (looks < 5) throw new Error(`${label}: ${what} does not move: ${looks} colours in 10 s`);
+        };
+        await screenMoves('the screen');
+        await guest.evaluate(() => document.getElementById('ready-download').click());
+        await host.waitForFunction(() => window.__epheraE2E.peerReady === true, null, { timeout: 10_000 });
+        const body = crypto.randomBytes(4 * MIB);
+        await selectAndSend(host, [{ name: 'beside-a-call.bin', mimeType: 'application/octet-stream', buffer: body }]);
+        await Promise.all([
+          expectFingerprintsMatch(label, [['host', host], ['guest', guest]], body),
+          hearEachOther(both, 'the voice beside a screen and a file'),
+          screenMoves('the screen beside a file'),
+        ]);
+        for (const channel of [0, 1]) await hears(`${label}: the screen’s sound, ear ${channel}`, guest, [[440, 880][channel]], { without: [[880, 440][channel]], channel });
+        await guest.click('#screen-stop-watching');
+        await host.waitForFunction(() => window.__epheraE2E.screenShowing === false, null, { timeout: 5_000 });
+        await hearEachOther(both, 'the voice after the screen');
+        await host.click('#call-end');
+        await waitRow(guest, (r) => /^The other device ended the call after \d+:\d\d\. Nothing of it was kept\.$/.test(r.outcome), 'The other side, once hung up');
+        await over(both);
+
+        console.log(`--- E2E (${label}): the connection drops during a call, and the next goes as before ---`);
+        await answered(guest, host);
+        await hearEachOther(both, 'the voice the other way');
+        const code = await sameSecurityCode(label, both);
+        await guest.evaluate(() => window.__epheraE2E.dropLink());
+        for (const page of both) await waitRow(page, (r) => r.outcome === 'The connection to this device ended. Nothing of it was kept.', 'A call on a connection that dropped');
+        await over(both);
+        await waitOnEpheraRelay(both, code);
+        await answered(host, guest);
+        await hearEachOther(both, 'the voice on the new connection');
+        await guest.click('#call-end');
+        await over(both);
+      } finally {
+        await closePair(pair);
+      }
+
+      console.log(`--- E2E (${label}): with a browser that has none of the encoders, and one from before this stage ---`);
+      const noEncoders = () => {
+        for (const name of ['VideoEncoder', 'VideoDecoder', 'AudioEncoder', 'AudioDecoder']) delete window[name];
+      };
+      const plain = await connect(`${label}-plain`, { guestInit: [noEncoders] });
+      try {
+        await answered(plain.host, plain.guest);
+        await hearEachOther(plain.both, 'the voice without encoders');
+        for (const page of plain.both) await page.click('#call-camera');
+        await sees(`${label}: the camera of a browser without encoders`, plain.host, [1]);
+        await sees(`${label}: a camera in a browser without encoders`, plain.guest, [0]);
+        await plain.host.click('#call-end');
+        await over(plain.both);
+      } finally {
+        await closePair(plain);
+      }
+      const old = await connect(`${label}-old`, { guestExtra: `&protoFeatures=${BEFORE_STAGE_49}` });
+      try {
+        await old.host.waitForFunction(() => ['talk-live', 'show-screen'].every((id) => {
+          const button = document.getElementById(id);
+          return !button.hidden && button.disabled && button.title === 'Through Ephera’s relay this needs an up-to-date browser and Ephera on both devices';
+        }), null, { timeout: 10_000 });
+      } finally {
+        await closePair(old);
+      }
+      console.log(`--- E2E (${label}) PASS: voices, a camera, a screen with its sound and a file, sealed through the relay ---`);
+    }
+
+    // Stage 49: a call of several devices. The one that made the room, which alone is connected to
+    // all, rings those it ticked and joins them. Each is told how many others hear it: before it
+    // answers, and whenever that changes. Each hears and sees all the others and never itself. One
+    // leaves, is taken out or drops while the others go on; one that calls meanwhile is brought in;
+    // and an older Ephera is left out. One of the devices comes through Ephera's relay.
+    async function runGroupCallScenario() {
+      const label = 'group-call';
+      const WITH = 'With 1 more device, which will hear you too. Nothing is sent until you answer, and nothing of it is kept.';
+      const ALONE = 'Nothing is sent until you answer, and nothing of it is kept.';
+      const MORE = '1 more device is in this call and hears you too. Live, and never recorded';
+      const LIVE = 'Live, and never recorded';
+      const { state, waitRow, ready, role, over } = callHelpers(label);
+      const pair = await connectPair({ label, initScript: FAKE_CALL });
+      const { host, guest: first } = pair;
+      const contexts = [pair.hostCtx, pair.guestCtx];
+      const joining = async (seats, extra, hide) => {
+        const code = await addSeat(host, seats);
+        const { guest, guestCtx } = await openCodeGuest(extra, FAKE_CALL);
+        contexts.push(guestCtx);
+        if (hide) {
+          await guest.evaluate(() => {
+            const box = document.getElementById('hide-address');
+            box.checked = true;
+            box.dispatchEvent(new Event('change'));
+          });
+        }
+        await typeJoinCode(guest, code);
+        await waitLinkVerified(guest);
+        await waitDevices(host, seats - 1, `${seats - 1} devices`);
+        return guest;
+      };
+      const people = () => host.evaluate(() => Array.from(document.querySelectorAll('#call-people:not([hidden]) .call-person')).map((row) => {
+        const button = row.querySelector('button');
+        return `${row.querySelector('.call-person-state').textContent} / ${button.textContent}${button.disabled ? ' (off)' : ''}`;
+      }));
+      const waitPeople = async (want, what) => {
+        const started = Date.now();
+        for (;;) {
+          const now = await people();
+          if (JSON.stringify(now) === JSON.stringify(want)) return;
+          if (Date.now() - started > 10_000) throw new Error(`${label}: ${what}: ${JSON.stringify(now)}`);
+          await host.waitForTimeout(100);
+        }
+      };
+      const act = (n) => host.click(`#call-people .call-person:nth-child(${n}) button`);
+      try {
+        const second = await joining(3, '', true);
+        await joining(4, `&protoFeatures=${BEFORE_STAGE_49}`);
+        const all = [host, first, second];
+        await ownMedia(all);
+        const OLD = 'Runs an older Ephera: reload it there to talk / Bring in (off)';
+        const tones = new Map([[host, 500], [first, 700], [second, 1100]]);
+        const names = new Map([[host, 'the host'], [first, 'the first'], [second, 'the second']]);
+        // Each of these hears the others of them, and nobody else.
+        const talking = async (pages, what, muted = null) => {
+          for (const page of pages) {
+            const others = pages.filter((other) => other !== page && other !== muted).map((other) => tones.get(other));
+            await hears(`${label}: ${what}, ${names.get(page)}`, page, others, { without: [...tones.values()].filter((tone) => !others.includes(tone)) });
+          }
+        };
+
+        console.log(`--- E2E (${label}): two are rung and told of each other; one declines, and the other is told ---`);
+        await ready(host);
+        const title = await host.evaluate(() => document.getElementById('talk-live').title);
+        if (title !== 'Talk with all the devices you ticked, live: nothing is sent to one until it answers') throw new Error(`${label}: Talk live says ${title}`);
+        await host.click('#talk-live');
+        for (const page of [first, second]) {
+          await role(page, 'ringing');
+          await says(page, WITH);
+        }
+        await waitPeople(['Ringing… / Remove', 'Ringing… / Remove', OLD], 'The devices while it rings');
+        if ((await state(host)).title !== 'Calling 2 devices…') throw new Error(`${label}: the host says ${(await state(host)).title}`);
+        await second.click('#call-decline');
+        await says(first, ALONE);
+        await first.click('#call-answer');
+        await Promise.all([host, first].map((page) => role(page, 'live')));
+        await says(first, LIVE);
+        await waitPeople(['In the call / Remove', 'Not in the call / Bring in', OLD], 'The devices once one declined');
+        await talking([host, first], 'with one');
+
+        console.log(`--- E2E (${label}): the other is brought in, and each hears the others and not itself ---`);
+        await act(2);
+        await role(second, 'ringing');
+        await says(second, WITH);
+        // Not in the call yet, it hears nobody and nobody is told of it.
+        if ((await state(first)).state !== LIVE) throw new Error(`${label}: told of one that has not answered: ${(await state(first)).state}`);
+        await second.click('#call-answer');
+        for (const page of [first, second]) await says(page, MORE);
+        await talking(all, 'three');
+        if ((await state(host)).title !== 'Talking live with 2 devices') throw new Error(`${label}: the host says ${(await state(host)).title}`);
+        await host.click('#call-mute');
+        await talking(all, 'the one in the middle muted', host);
+        await host.click('#call-mute');
+        await talking(all, 'the one in the middle back');
+
+        console.log(`--- E2E (${label}): everybody's camera ---`);
+        for (const page of all) await page.click('#call-camera');
+        await sees(`${label}: the host`, host, [1, 2]);
+        await sees(`${label}: the first`, first, [0, 2]);
+        await sees(`${label}: the second`, second, [0, 1]);
+        await first.click('#call-camera');
+        await sees(`${label}: the host, without the first`, host, [2]);
+        await sees(`${label}: the second, without the first`, second, [0]);
+        await sees(`${label}: the first, without its own`, first, [0, 2]);
+
+        console.log(`--- E2E (${label}): one is taken out, calls, and is brought back in ---`);
+        await act(1);
+        await waitRow(first, (r) => /^The other device ended the call after \d+:\d\d\. Nothing of it was kept\.$/.test(r.outcome), 'The device taken out');
+        const told = await host.evaluate(() => Array.from(document.querySelectorAll('#transfers .transfer-outcome')).some((el) => /^You took this device out of the call after \d+:\d\d\. Nothing of it was kept\.$/.test(el.textContent)));
+        if (!told) throw new Error(`${label}: the host's list does not say that a device was taken out`);
+        await over([first]);
+        await says(second, LIVE);
+        await talking([host, second], 'without the one taken out');
+        await sees(`${label}: the second sees the host alone`, second, [0]);
+        await ready(first);
+        await first.click('#talk-live');
+        await waitRow(first, (r) => r.outcome === 'The other device is on another call. It sees that you called, and can bring you in.', 'The device that called meanwhile');
+        await waitPeople(['Wants to join / Bring in', 'In the call / Remove', OLD], 'The devices once one called');
+        await act(1);
+        await role(first, 'ringing');
+        await says(first, WITH);
+        await first.click('#call-answer');
+        await says(second, MORE);
+        await talking(all, 'three again');
+
+        console.log(`--- E2E (${label}): one hangs up, one drops, and the others go on ---`);
+        await first.click('#call-end');
+        await over([first]);
+        await says(second, LIVE);
+        await talking([host, second], 'after one hung up');
+        await act(1);
+        await role(first, 'ringing');
+        await first.click('#call-answer');
+        await says(second, MORE);
+        await second.evaluate(() => window.__epheraE2E.dropLink());
+        await waitRow(second, (r) => r.outcome === 'The connection to this device ended. Nothing of it was kept.', 'The device that dropped');
+        await says(first, LIVE);
+        await talking([host, first], 'after one dropped');
+        await host.click('#call-end');
+        await over(all);
+
+        // One of the devices presses Talk live at the very moment the host calls them all: the call
+        // it is asked into has others in it, so it is the person who answers, and nothing goes
+        // before that, though the microphone may be on already.
+        console.log(`--- E2E (${label}): called while calling, and ended for everyone ---`);
+        await waitDevices(host, 3, 'Three devices again');
+        for (const page of all) await page.evaluate(() => { window.__e2eMicDelayMs = 400; });
+        await Promise.all([ready(host), ready(first)]);
+        await Promise.all([host, first].map((page) => page.evaluate(() => document.getElementById('talk-live').click())));
+        await role(first, 'ringing');
+        await says(first, WITH);
+        const sent = () => first.evaluate(async () => (await window.__epheraE2E.callStats()).audioOut);
+        const soFar = await sent();
+        await first.waitForTimeout(500);
+        if (await sent() !== soFar) throw new Error(`${label}: ${await sent() - soFar} bytes went before Answer`);
+        for (const page of [first, second]) await page.click('#call-answer');
+        for (const page of [first, second]) await says(page, MORE);
+        await talking(all, 'once both had called');
+        if ((await host.textContent('#call-end')) !== 'End for everyone') throw new Error(`${label}: the button that ends it says ${await host.textContent('#call-end')}`);
+        await host.click('#call-end');
+        await over(all);
+      } finally {
+        for (const ctx of contexts) await ctx.close().catch(() => {});
+      }
+      console.log(`--- E2E (${label}) PASS: asked first, each told of the others, heard and seen by all, in and out while the others go on ---`);
+    }
+
     // Stage 46: Tor Browser turns WebRTC off, as a few other browsers can. Such a page has no
     // RTCPeerConnection at all.
     const NO_WEBRTC = () => {
@@ -8563,12 +9007,12 @@ async function run() {
 
     // Stage 46: a browser with WebRTC turned off connects through Ephera's relay without being
     // asked, sealed end to end like any other connection: with an ordinary browser, either way
-    // round, and with one like itself. What needs a direct connection is not offered to it,
-    // and the ordinary browser says why.
+    // round, and with one like itself. It talks live and shows its screen through it like any
+    // other (Stage 49). Only connecting without internet, which needs WebRTC, is not offered to it.
     async function runNoWebRtcScenario() {
       for (const [who, hostInit, guestInit] of [['joins', null, NO_WEBRTC], ['makes', NO_WEBRTC, null], ['both', NO_WEBRTC, NO_WEBRTC]]) {
         const label = `no-webrtc-${who}`;
-        const pair = await connectPair({ label, hostInit, guestInit, verify: false });
+        const pair = await connectPair({ label, initScript: FAKE_CALL, hostInit, guestInit, verify: false });
         const { host, guest } = pair;
         try {
           await waitOnEpheraRelay([host, guest]);
@@ -8597,16 +9041,34 @@ async function run() {
                 signal: el('product-signal-label').textContent,
               };
             });
-            const relayOnly = 'Not through Ephera’s relay: it carries files and messages only';
-            const want = off
-              ? { rtc: 'undefined', offline: true, talk: 'hidden', screen: 'hidden', recording: 'on', live: RECORDING_HOW, signal: 'Connected, your address hidden' }
-              : { rtc: 'function', offline: ui.offline, talk: `off: ${relayOnly}`, screen: `off: ${relayOnly}`, recording: 'hidden', live: relayOnly, signal: 'Connected through a relay' };
+            const want = {
+              rtc: off ? 'undefined' : 'function',
+              offline: off || ui.offline,
+              talk: 'on: Talk with the other device, live: nothing is sent until they answer',
+              screen: 'on: Show your screen live, once the other device presses Watch',
+              recording: 'hidden',
+              live: '',
+              signal: off ? 'Connected, your address hidden' : 'Connected through a relay',
+            };
             if (JSON.stringify(ui) !== JSON.stringify(want)) throw new Error(`${label}: the ${name}: ${JSON.stringify(ui)}`);
           }
+          const { ready, role, over } = callHelpers(label);
+          for (const [page, tone] of [[host, 500], [guest, 700]]) {
+            await letWorkletsRun(page);
+            await page.evaluate((hz) => { window.__e2eTone = hz; }, tone);
+          }
+          await ready(host);
+          await host.click('#talk-live');
+          await role(guest, 'ringing');
+          await guest.click('#call-answer');
+          await hears(`${label}: the host`, host, [700], { without: [500] });
+          await hears(`${label}: the guest`, guest, [500], { without: [700] });
+          await host.click('#call-end');
+          await over([host, guest]);
         } finally {
           await closePair(pair);
         }
-        console.log(`--- E2E (${label}) PASS: through Ephera's relay unasked, one code, files both ways ---`);
+        console.log(`--- E2E (${label}) PASS: through Ephera's relay unasked, one code, files both ways and a call ---`);
       }
 
       // On its own, before any room: the page says how it connects, and offers no pairing
@@ -10093,6 +10555,8 @@ async function run() {
       await runNoWebRtcScenario();
       await runSealedNoteScenario();
       await runCallScenario();
+      await runRelayLiveScenario();
+      await runGroupCallScenario();
       await runHindiScenario();
       return;
     }
@@ -10190,6 +10654,8 @@ async function run() {
       await runSealedScenario();
       await runSealedNoteScenario();
       await runCallScenario();
+      await runRelayLiveScenario();
+      await runGroupCallScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
@@ -10355,6 +10821,8 @@ async function run() {
       await runSealedScenario();
       await runSealedNoteScenario();
       await runCallScenario();
+      await runRelayLiveScenario();
+      await runGroupCallScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
@@ -10599,6 +11067,8 @@ async function run() {
     await runSealedScenario();
     await runSealedNoteScenario();
     await runCallScenario();
+    await runRelayLiveScenario();
+    await runGroupCallScenario();
     await runForgetScenario();
     await runDisguisedFilesScenario();
     await runCaptureAndPrivacyToolsScenario();
