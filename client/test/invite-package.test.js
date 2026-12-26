@@ -96,19 +96,19 @@ export async function runInvitePackageParsingTest() {
   {
     const out = parseInvitePackageText('   ');
     assert(out.ok === false, 'FAIL: empty package must fail');
-    assert(String(out.reason).toLowerCase().includes('empty'), 'FAIL: empty package reason mismatch');
+    assert(out.reason === 'There is no invite to read', 'FAIL: empty package reason mismatch');
   }
 
   {
     const out = parseInvitePackageText('Room Auth Key: abcdef0123456789abcdef0123456789');
     assert(out.ok === false, 'FAIL: missing room id must fail');
-    assert(String(out.reason).toLowerCase().includes('room id'), 'FAIL: missing room id reason mismatch');
+    assert(out.reason === 'That is not an Ephera invite', 'FAIL: missing room id reason mismatch');
   }
 
   {
     const out = parseInvitePackageText('Room ID: bad-room\nRoom Auth Key: not@valid');
     assert(out.ok === false, 'FAIL: invalid room key must fail');
-    assert(String(out.reason).toLowerCase().includes('room auth key'), 'FAIL: invalid room key reason mismatch');
+    assert(out.reason === 'That invite is missing its join key', 'FAIL: invalid room key reason mismatch');
   }
 
   {

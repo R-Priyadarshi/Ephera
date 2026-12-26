@@ -99,7 +99,8 @@ function testRareLines() {
     // Not the pieces of a text put together from several: those are looked up whole.
     const whole = written.replace(/`(?:[^`\\]|\\.)*`/g, '');
     for (const [, text] of whole.matchAll(/'((?:[^'\\]|\\.)+)'/g)) {
-      if (/[a-z]{2,} [a-z]/i.test(text)) lines.add(text.replace(/\\'/g, "'"));
+      if (!/[a-z]{2,} [a-z]/i.test(text)) continue;
+      lines.add(text.replace(/\\'/g, "'").replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16))));
     }
   }
   assert(lines.size > 250, `only ${lines.size} lines found in app.js`);

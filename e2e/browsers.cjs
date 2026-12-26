@@ -428,9 +428,11 @@ async function launchEngines(playwright, { names, required, baseUrl, hideAddress
 function watchRequests(page, baseUrl) {
   const seen = [];
   page.on('request', (request) => seen.push(request.url()));
+  const under = (start) => () => seen.filter((url) => url.startsWith(baseUrl + start)).map((url) => url.slice(baseUrl.length));
   return {
-    landing: () => seen.filter((url) => url.startsWith(`${baseUrl}/landing-react/landing-react.js`)).map((url) => url.slice(baseUrl.length)),
-    vendor: () => seen.filter((url) => url.startsWith(`${baseUrl}/vendor/`)).map((url) => url.slice(baseUrl.length)),
+    landing: under('/landing-react/landing-react.js'),
+    vendor: under('/vendor/'),
+    fonts: under('/fonts/'),
     outside: () => seen.filter((url) => !url.startsWith(baseUrl) && !/^(data|blob):/.test(url)),
   };
 }

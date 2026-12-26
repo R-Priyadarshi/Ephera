@@ -8,8 +8,9 @@ function scrollToLandingSection(id) {
   if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-function openDashboard() {
-  window.dispatchEvent(new CustomEvent('ephera:open-dashboard'));
+// `join`: straight to where the join code is typed.
+function openDashboard({ join } = {}) {
+  window.dispatchEvent(new CustomEvent('ephera:open-dashboard', { detail: { join } }));
 }
 
 const mount = document.getElementById('landing-react-root');

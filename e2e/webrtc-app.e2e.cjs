@@ -632,9 +632,14 @@ async function run() {
     // at that moment; it is printed only if the run fails, so a timeout that a scenario
     // expects costs nothing.
     const openPages = new Set();
+    const failedRequests = new WeakMap();
     function watchPage(page) {
       openPages.add(page);
       page.on('close', () => openPages.delete(page));
+      const failed = [];
+      failedRequests.set(page, failed);
+      page.on('requestfailed', (request) => failed.push(`${request.url()}: ${request.failure()?.errorText}`));
+      page.on('response', (response) => { if (response.status() >= 400) failed.push(`${response.url()}: ${response.status()}`); });
       const waitForFunction = page.waitForFunction.bind(page);
       page.waitForFunction = async (...args) => {
         try {
@@ -680,7 +685,7 @@ async function run() {
     // tail of its in-memory activity log. Used only to explain a failed wait.
     async function describePageState(page) {
       try {
-        return await page.evaluate(() => {
+        const state = await page.evaluate(() => {
           const s = window.__epheraE2E || {};
           const log = Array.from(document.querySelectorAll('#activity-timeline .activity-item'))
             .slice(-18)
@@ -697,8 +702,10 @@ async function run() {
             status: (document.getElementById('status') || {}).textContent || '',
             log,
             connectionErrors: Array.from(window.__epheraRtcErrors || []),
+            notLoaded: Boolean(document.querySelector('.no-app')),
           };
         });
+        return { ...state, failedRequests: failedRequests.get(page) };
       } catch (err) {
         return { unavailable: String(err && err.message ? err.message : err) };
       }
@@ -2109,8 +2116,8 @@ async function run() {
 
         console.log(`--- E2E (${label}): waiting for WebRTC transport open ---`);
         await Promise.all([
-          sender.waitForFunction(() => (document.getElementById('status') || {}).textContent.includes('P2P connected'), null, { timeout: 20_000 }),
-          receiver.waitForFunction(() => (document.getElementById('status') || {}).textContent.includes('P2P connected'), null, { timeout: 20_000 }),
+          sender.waitForFunction(() => (document.getElementById('status') || {}).textContent === 'Connected', null, { timeout: 20_000 }),
+          receiver.waitForFunction(() => (document.getElementById('status') || {}).textContent === 'Connected', null, { timeout: 20_000 }),
         ]);
         const nearbySockets = await receiver.evaluate(() => window.__nearbySockets);
         if (nearbySockets !== 0) throw new Error(`The page opened from the join link opened ${nearbySockets} nearby socket(s)`);
@@ -2481,17 +2488,20 @@ async function run() {
         await receiver.route('**/vendor/jsQR.js', (route) => (blocked.reader ? route.abort() : route.continue()));
 
         console.log(`--- E2E (${label}): launching pages ---`);
-        await sender.goto(`${appBaseUrl}/index.html?e2e=1`, { waitUntil: 'load' });
-        await receiver.goto(`${appBaseUrl}/index.html?e2e=1&qrScanMode=jsqr`, { waitUntil: 'load' });
-
-        for (const [name, page] of [['sender', sender], ['receiver', receiver]]) {
-          const state = await page.evaluate(() => ({
-            generator: typeof window.qrcode,
-            reader: typeof window.jsQR,
-            tags: document.querySelectorAll('script[src*="vendor/"]').length,
+        for (const [name, page, extra] of [['sender', sender, ''], ['receiver', receiver, '&qrScanMode=jsqr']]) {
+          // As the page's load ends: a moment later it fetches them on purpose.
+          await page.addInitScript(() => window.addEventListener('load', () => {
+            window.__atLoad = {
+              generator: typeof window.qrcode,
+              reader: typeof window.jsQR,
+              tags: document.querySelectorAll('script[src*="vendor/"]').length,
+              fetched: performance.getEntriesByType('resource').filter((entry) => entry.name.includes('/vendor/')).length,
+            };
           }));
-          if (state.generator !== 'undefined' || state.reader !== 'undefined' || state.tags !== 0 || fetched[name].length !== 0) {
-            throw new Error(`${name}: a QR library was part of the page load: ${JSON.stringify({ state, fetched: fetched[name] })}`);
+          await page.goto(`${appBaseUrl}/index.html?e2e=1${extra}`, { waitUntil: 'load' });
+          const state = await page.evaluate(() => window.__atLoad);
+          if (state.generator !== 'undefined' || state.reader !== 'undefined' || state.tags !== 0 || state.fetched !== 0) {
+            throw new Error(`${name}: a QR library was part of the page load: ${JSON.stringify(state)}`);
           }
         }
 
@@ -3075,7 +3085,7 @@ async function run() {
         });
 
         const text = `${state.status} ${state.inviteState}`.toLowerCase();
-        if (!text.includes('missing valid room auth key')) {
+        if (!text.includes('that invite is missing its join key')) {
           throw new Error(`Expected invalid package reason in UI, got: ${JSON.stringify(state)}`);
         }
         if (state.signaling === 'room-joined' || state.signaling === 'room-created') {
@@ -6217,6 +6227,8 @@ async function run() {
           status: row.querySelector('.transfer-status').textContent,
           outcome: row.querySelector('.transfer-outcome').textContent,
           actions: Array.from(row.querySelectorAll('.transfer-action')).map((b) => b.textContent),
+          // Goes in one piece, so there is no progress to show.
+          bar: !row.querySelector('.transfer-progress').hidden,
         };
       }, { d: direction, t: text });
 
@@ -6248,9 +6260,9 @@ async function run() {
         }));
         if (counts.delivered !== 1 || counts.box !== '') throw new Error(`After sending a message: ${JSON.stringify(counts)}`);
         const inRow = await rowOf(guest, 'in', NOTE);
-        if (!inRow || inRow.status !== 'Received' || inRow.outcome !== SHOWN || inRow.actions.join() !== 'Copy') throw new Error(`Received message: ${JSON.stringify(inRow)}`);
+        if (!inRow || inRow.status !== 'Received' || inRow.outcome !== SHOWN || inRow.actions.join() !== 'Copy' || inRow.bar) throw new Error(`Received message: ${JSON.stringify(inRow)}`);
         const outRow = await rowOf(host, 'out', NOTE);
-        if (!outRow || outRow.status !== 'Delivered') throw new Error(`Sent message: ${JSON.stringify(outRow)}`);
+        if (!outRow || outRow.status !== 'Delivered' || outRow.bar) throw new Error(`Sent message: ${JSON.stringify(outRow)}`);
 
         console.log(`--- E2E (${label}): a web address comes back the other way and can be opened ---`);
         // A device that has chosen downloads for files still only shows a message.
@@ -7324,8 +7336,14 @@ async function run() {
         await sees(a, nameB2);
 
         console.log(`--- E2E (${label}): asked, the other says no ---`);
+        // Stage 50: its page is further down, and a button there says who is asking, and goes up.
+        await b.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }));
         await a.click('#nearby-list button[data-id]');
         await asked(b);
+        await b.waitForSelector('#way-there[data-up]', { state: 'visible', timeout: 5_000 });
+        if ((await b.textContent('#way-there')) !== 'A device wants to connect') throw new Error(`The button reads: ${await b.textContent('#way-there')}`);
+        await b.click('#way-there');
+        await b.waitForSelector('#way-there', { state: 'hidden', timeout: 5_000 });
         const request = await b.textContent('#nearby-request-text');
         if (!request.startsWith(`${nameA} (`)) throw new Error(`Request reads: ${request}`);
         await b.click('#nearby-decline');
@@ -8022,6 +8040,8 @@ async function run() {
         if (row.title !== 'A screen to watch' || row.actions.join() !== 'Watch,No thanks' || !(await guest.evaluate(() => document.getElementById('screen-view').hidden))) {
           throw new Error(`The invitation: ${JSON.stringify(row)}`);
         }
+        // Stage 50: it is further down than the page shows, and the button to it names it.
+        await guest.waitForFunction(() => { const b = document.getElementById('way-there'); return !b.hidden && b.textContent === 'A screen to watch'; }, null, { timeout: 5_000 });
         // Offered one, a device does not ask the other to watch its own: a connection carries
         // one screen at a time.
         const offered = await guest.evaluate(() => ({ disabled: document.getElementById('show-screen').disabled, title: document.getElementById('show-screen').title }));
@@ -8296,6 +8316,7 @@ async function run() {
         .filter((r) => !r.hidden && r.querySelector('.transfer-title').textContent === 'Live call')
         .map((r) => ({
           status: r.querySelector('.transfer-status') ? r.querySelector('.transfer-status').textContent : '',
+          size: r.querySelector('.transfer-bytes').textContent,
           outcome: r.querySelector('.transfer-outcome').textContent,
         })).pop() || null);
       const waitRow = async (page, check, what) => {
@@ -8455,7 +8476,8 @@ async function run() {
           const stats = await page.evaluate(() => window.__epheraE2E.callStats());
           if (stats.videoOut) throw new Error(`${label}: a picture went with the camera off: ${JSON.stringify(stats)}`);
         }
-        await waitRow(host, (r) => r.status === 'Talking' && r.outcome === 'Live, and never recorded.', 'The calling side’s row');
+        // A call has no size to show.
+        await waitRow(host, (r) => r.status === 'Talking' && r.outcome === 'Live, and never recorded.' && r.size === '', 'The calling side’s row');
         if ((await host.evaluate(() => window.__epheraE2E.transportsMade || 0)) !== madeBefore) throw new Error(`${label}: a new connection was made for the call`);
 
         console.log(`--- E2E (${label}): muted, and the other side is told ---`);
@@ -9057,12 +9079,19 @@ async function run() {
             await letWorkletsRun(page);
             await page.evaluate((hz) => { window.__e2eTone = hz; }, tone);
           }
+          // What keeps the pace of live media is lost on its way to the host, once.
+          let clocks = 0;
+          await host.route('**/live-clock.js', (route) => {
+            clocks += 1;
+            return clocks === 1 ? route.abort() : route.continue();
+          });
           await ready(host);
           await host.click('#talk-live');
           await role(guest, 'ringing');
           await guest.click('#call-answer');
           await hears(`${label}: the host`, host, [700], { without: [500] });
           await hears(`${label}: the guest`, guest, [500], { without: [700] });
+          if (clocks !== 2) throw new Error(`${label}: the pace of live media was fetched ${clocks} times`);
           await host.click('#call-end');
           await over([host, guest]);
         } finally {
@@ -9482,6 +9511,77 @@ async function run() {
       console.log(`--- E2E (${label}) PASS: sealed and opened, in memory and to a file, every refusal said ---`);
     }
 
+    async function runWayThereScenario() {
+      const label = 'way-there';
+      // Stage 50: what arrives out of sight is named by a button at the foot of the screen, which
+      // goes to it: first what needs an answer. It accepts nothing by itself, and is gone once
+      // the offer is answered, or the message has been in view.
+      const pair = await connectPair({ label, guestCtxOptions: { viewport: { width: 390, height: 640 }, reducedMotion: 'reduce' } });
+      const { host, guest } = pair;
+      const button = guest.locator('#way-there');
+      const toTop = () => guest.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+      const names = async (text) => {
+        await guest.waitForFunction((t) => {
+          const el = document.getElementById('way-there');
+          return t ? !el.hidden && el.textContent === t : el.hidden;
+        }, text, { timeout: 10_000 }).catch(async () => {
+          throw new Error(`Expected the button to say "${text}": ${await button.evaluate((el) => `${el.hidden ? 'hidden' : 'shown'}, "${el.textContent}"`)}`);
+        });
+      };
+      const inView = (text) => guest.evaluate((t) => {
+        const row = Array.from(document.querySelectorAll('#transfers .transfer-in')).find((r) => r.textContent.includes(t));
+        const { top, bottom } = row.querySelector('.transfer-head').getBoundingClientRect();
+        return { seen: top >= 0 && bottom <= window.innerHeight, focused: document.activeElement === row };
+      }, text);
+      const write = async (text, once = false) => {
+        await host.setChecked('#message-once', once);
+        await host.fill('#message-input', text);
+        await host.click('#send-message');
+      };
+      try {
+        await names('');
+        await write('Shall we meet at six?');
+        await names('A message arrived');
+
+        console.log(`--- E2E (${label}): an offer comes first, and a key held down accepts nothing ---`);
+        await host.setInputFiles('#file-input', [{ name: 'map-of-the-way.png', mimeType: 'image/png', buffer: crypto.randomBytes(40_000) }]);
+        await host.waitForFunction(() => !document.getElementById('send-file').disabled, null, { timeout: 10_000 });
+        await host.click('#send-file');
+        await names('Files to accept or decline');
+        await button.focus();
+        for (let i = 0; i < 5; i += 1) await guest.keyboard.down('Enter');
+        await guest.keyboard.up('Enter');
+        // The offer is reached. The message is above it, and has not been in view yet.
+        await guest.waitForSelector('#way-there[data-up]', { state: 'visible', timeout: 5_000 });
+        await names('A message arrived');
+        const at = await inView('map-of-the-way.png');
+        const answered = await guest.evaluate(() => (window.__epheraE2E.offersAccepted || 0) + (window.__epheraE2E.offersDeclined || 0));
+        if (!at.seen || !at.focused || answered !== 0) throw new Error(`After the button: ${JSON.stringify({ at, answered })}`);
+        await button.click();
+        await names('');
+        if (!(await inView('Shall we meet at six?')).seen) throw new Error('The button does not reach the message');
+
+        console.log(`--- E2E (${label}): back while the offer waits, and gone with its answer ---`);
+        await toTop();
+        await names('Files to accept or decline');
+        await guest.evaluate(() => {
+          Array.from(document.querySelectorAll('#transfers .transfer-action')).find((b) => b.textContent === 'Decline').click();
+        });
+        await host.waitForFunction(() => (window.__epheraE2E.offersDeclinedByPeer || 0) > 0 || /declined/i.test(document.getElementById('transfers').textContent), null, { timeout: 10_000 });
+        await names('');
+
+        console.log(`--- E2E (${label}): something to see once, and nothing left behind in the next room ---`);
+        await write('The door code is 4071', true);
+        await names('A message to read once');
+        await guest.click('#disconnect');
+        await names('');
+        console.log(`--- E2E (${label}) PASS: what arrives out of sight is named, gone to and answered there ---`);
+      } finally {
+        await pair.hostCtx.close();
+        await pair.guestCtx.close();
+      }
+    }
+
     async function runForgetScenario() {
       const label = 'forget';
       // A page nobody uses warns, then leaves the session and clears all it showed. Never
@@ -9593,6 +9693,8 @@ async function run() {
           if (row.outcome !== outcome || !(row.actions || []).includes('Save anyway')) throw new Error(`${title}: ${JSON.stringify(row)}`);
         }
         if (s.held !== 3 || s.offered !== 1 || (rowOf('notes.txt').outcome || '').startsWith('Careful')) throw new Error(`Downloads: ${JSON.stringify(s)}`);
+        // Stage 50: they are further down than the page shows, and the button to them says so.
+        await guest.waitForFunction(() => { const b = document.getElementById('way-there'); return !b.hidden && b.textContent === 'A file to check'; }, null, { timeout: 5_000 });
         const [download] = await Promise.all([
           guest.waitForEvent('download', { timeout: 10_000 }),
           guest.evaluate(() => {
@@ -10055,7 +10157,7 @@ async function run() {
         console.log(`--- E2E (${label}): room controls on a fresh page, which then joins as a second device ---`);
         await addSeat(host, 3);
         await host.click('#copy-invite-package');
-        await waitText(host, 'status', /^Invite package copied$/);
+        await waitText(host, 'status', /^Invite copied$/);
         const invite = await copied(host);
         if (!invite.includes(`Room ID: ${roomId}\n`) || !invite.includes(`Room Auth Key: ${roomJoinKey}\n`) || !invite.includes('Passphrase: e2e-passphrase')) {
           throw new Error(`Invite text: ${invite}`);
@@ -10088,7 +10190,7 @@ async function run() {
         await waitText(third, 'status', /^Enter the join key first$/);
         await third.fill('#invite-package-input', invite);
         await third.click('#apply-invite-package');
-        await waitText(third, 'status', /^Invite package applied$/);
+        await waitText(third, 'status', /^Invite read$/);
         await waitText(third, 'invite-package-state', /^Invite read\.$/);
         const filled = await third.evaluate(() => ['room-id', 'room-join-key', 'passphrase'].map((i) => document.getElementById(i).value));
         if (filled.join() !== [roomId, roomJoinKey, 'e2e-passphrase'].join()) throw new Error(`Filled from the invite: ${JSON.stringify(filled)}`);
@@ -10194,16 +10296,17 @@ async function run() {
         page.on('pageerror', (err) => errors.push(`${who}: ${err.message}`));
         page.on('console', (msg) => { if (msg.type() === 'error') errors.push(`${who}: ${msg.text()}`); });
       }
-      // Visible lines of plain English outside what people named or typed.
+      // Visible lines of plain English, and hints in the fields, outside what people named or
+      // typed.
       const englishLeft = (page) => page.evaluate(() => {
-        const left = [];
-        const walker = document.createTreeWalker(document.querySelector('main.app'), NodeFilter.SHOW_TEXT);
+        const app = document.querySelector('main.app');
+        const texts = [...app.querySelectorAll('[placeholder]')].filter((el) => el.checkVisibility()).map((el) => el.placeholder);
+        const walker = document.createTreeWalker(app, NodeFilter.SHOW_TEXT);
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           const el = node.parentElement;
-          if (el.closest('[translate="no"], script, style, textarea') || !el.checkVisibility()) continue;
-          if (/\b(?:the|to|and|of|is|are|your|this|with|from|for)\b/.test(node.data) && !/[\u0900-\u097F]/.test(node.data)) left.push(node.data.trim());
+          if (!el.closest('[translate="no"], script, style, textarea') && el.checkVisibility()) texts.push(node.data.trim());
         }
-        return left;
+        return texts.filter((text) => /\b(?:the|to|and|of|is|are|your|this|with|from|for)\b/.test(text) && !/[\u0900-\u097F]/.test(text));
       });
       const pageState = (page) => page.evaluate(() => ({
         lang: document.documentElement.lang,
@@ -10656,6 +10759,7 @@ async function run() {
       await runCallScenario();
       await runRelayLiveScenario();
       await runGroupCallScenario();
+      await runWayThereScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
@@ -10692,7 +10796,7 @@ async function run() {
         sameOrigin: true,
         baseUrlOverride: appBaseUrl,
         expectSendDisabled: true,
-        expectDisabledReason: 'protocol version mismatch',
+        expectDisabledReason: 'run different versions of ephera',
         skipPeerReadyWait: true,
         senderExtraQuery: 'protoVersion=3&protoMin=3',
         receiverExtraQuery: 'protoVersion=1&protoMin=1',
@@ -10823,6 +10927,7 @@ async function run() {
       await runCallScenario();
       await runRelayLiveScenario();
       await runGroupCallScenario();
+      await runWayThereScenario();
       await runForgetScenario();
       await runDisguisedFilesScenario();
       await runCaptureAndPrivacyToolsScenario();
@@ -10888,7 +10993,7 @@ async function run() {
       passphrase: null,
       expectAutoPassphrase: true,
       expectSendDisabled: true,
-      expectDisabledReason: 'protocol version mismatch',
+      expectDisabledReason: 'run different versions of ephera',
       skipPeerReadyWait: true,
       senderExtraQuery: 'protoVersion=3&protoMin=3',
       receiverExtraQuery: 'protoVersion=1&protoMin=1',
@@ -11069,6 +11174,7 @@ async function run() {
     await runCallScenario();
     await runRelayLiveScenario();
     await runGroupCallScenario();
+    await runWayThereScenario();
     await runForgetScenario();
     await runDisguisedFilesScenario();
     await runCaptureAndPrivacyToolsScenario();

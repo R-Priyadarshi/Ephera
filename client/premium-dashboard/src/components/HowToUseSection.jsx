@@ -1,11 +1,11 @@
-import Icon from './Icon';
+import FactPicture from './FactPictures';
 
 const quickSteps = [
   {
     title: 'Open Ephera on both devices',
     short: 'One device creates the room. The other one joins it.',
     details: [
-      'Open ephera.pages.dev on both devices and press Start a transfer. Any current browser works, on a computer or a phone.',
+      'Open ephera.pages.dev on both devices. Press Start a private room on Device A, and Join with a code on Device B. Any current browser works, on a computer or a phone.',
       'Keep both tabs open, and both devices awake and online, until the transfer has finished.',
       'The four numbered steps at the top of the screen (Room, Connect, Verify, Transfer) show where you are. The heading under them always says what to do next.'
     ]
@@ -71,21 +71,20 @@ const quickSteps = [
 ];
 
 const threeSteps = [
-  ['Create a room', 'On the first device, press Start a transfer, then Create a room. Nothing is sent yet.'],
-  ['Bring in the other device', 'Type the join code it shows, open the invite link or scan its QR code. On the same Wi-Fi, tap it under Nearby devices; without internet, the two swap QR codes.'],
+  ['Create a room', 'On the first device, press Start a private room, then Create a room. Nothing is sent yet.'],
+  ['Bring in the other device', 'Press Join with a code there and type the code shown, open the invite link, or scan the QR code. On the same Wi\u2011Fi, the two find each other under Nearby devices; without internet, they swap QR codes.'],
   ['Choose files and press Send', 'The other device sees what is coming and accepts it first. At the end, both screens show the same fingerprint for each file.']
 ];
 
 const goodToKnow = [
   ['tabs', 'Keep both tabs open', 'A transfer lives in the two open pages. Leave them open until every file says Delivered.'],
-  ['reconnect', 'A dropped connection is not the end', 'The two devices reconnect and the file continues from where it stopped.'],
-  ['devices', 'Any device to any device', 'Phone to computer, computer to phone, phone to phone, tablet to either: any current browser on Android, iPhone, iPad, Windows, Mac or Linux. Chrome and Edge on a computer can also save very large files straight to a folder.'],
-  ['noaccount', 'Nothing to sign up for', 'No account and nothing to install. An unused page clears itself after ten minutes, and you can install Ephera as an app if you use it often.']
+  ['reconnect', 'If the connection drops', 'The two devices reconnect and the file continues from where it stopped, as long as both tabs stay open.'],
+  ['devices', 'Any device to any device', 'Phone, tablet or computer, in any pairing and any current browser: Android, iPhone, iPad, Windows, Mac or Linux.'],
+  ['noaccount', 'Nothing to sign up for', 'No account and nothing to install. Add Ephera as an app if you use it often.']
 ];
 
 const manualChapters = [
   {
-    number: '01',
     eyebrow: 'Invitations',
     title: 'Every way to bring in the second device',
     intro: 'An invite is a temporary ticket. It names the room and proves that the joining device was invited.',
@@ -98,12 +97,11 @@ const manualChapters = [
       ['Join a room', 'Accepts a join code, a pasted invite, a pasted link, or Ephera\'s JSON invite format. Paste reads the clipboard when the browser allows it. A wrong or out-of-date invite is refused with an explanation, and you can simply try again.'],
       ['Scan QR code', 'Uses the camera to read the code on the other screen and joins as soon as it is recognised. Stop camera switches the camera off. QR from a picture reads a screenshot or a photo instead.'],
       ['Nearby devices', 'On the same network, devices with Ephera\'s first screen open see each other, under names made up for this visit. Tap one to ask it to connect; nothing happens until it accepts. Untick Visible to stay out of sight. Nearby devices connect without a passphrase, so check that the security code is the same on both screens.'],
-      ['Connect without internet', 'On the first screen. On the same Wi-Fi, or with one device on the other\'s hotspot, one device shows a QR code and the other scans it, then the other way round, and the two connect directly with no server at all. Open Ephera on both while there is still internet, and keep the tabs open.'],
+      ['Connect without internet', 'On the first screen. On the same Wi\u2011Fi, or with one device on the other\'s hotspot, one device shows a QR code and the other scans it, then the other way round, and the two connect directly with no server at all. Open Ephera on both while there is still internet, and keep the tabs open.'],
       ['Several devices at once', 'Once one device is connected, press Add a device above Send: the invite and a new join code are for one more, up to eight. Files and messages go to every device ticked in the list, and each one accepts or declines its own batch and can send back. Remove takes a device out of the room. The devices you add connect only to yours, never to each other, and each connection has its own security code.']
     ]
   },
   {
-    number: '02',
     eyebrow: 'Rooms',
     title: 'What a room is and who controls it',
     intro: 'A room lives only in the server\'s memory. It holds the devices invited into it, and the device that created it is its owner.',
@@ -119,8 +117,7 @@ const manualChapters = [
     ]
   },
   {
-    number: '03',
-    eyebrow: 'Receiving',
+    eyebrow: 'Receive',
     title: 'Three ways to receive',
     intro: 'Nothing is written anywhere until the person receiving makes a clear choice.',
     items: [
@@ -140,8 +137,7 @@ const manualChapters = [
     ]
   },
   {
-    number: '04',
-    eyebrow: 'Sending',
+    eyebrow: 'Send',
     title: 'Files, folders, and what unlocks Send',
     intro: 'You can choose files at any point. Send unlocks when the other side is ready for them.',
     items: [
@@ -158,23 +154,36 @@ const manualChapters = [
       ['Speed limit', 'Above the list of transfers. Keeps a large transfer from taking the whole connection, so calls and browsing stay smooth. It applies to sending and receiving, changes running transfers at once, and is forgotten with the page.'],
       ['Waiting for the other device to accept', 'Shown on a batch until the other device answers. Cancel takes the offer back, and Declined means the other device refused it; either way nothing was sent. A dropped connection does not lose an offer: it is answered once the two devices are connected again.'],
       ['Delivered', 'After the last byte, the receiver reports what it did: saved, downloaded or discarded. Only then does the row say Delivered.'],
-      ['Messages', 'Type or paste text or a link under Live and press Send message, or Ctrl+Enter. It goes as soon as the devices are connected, even before the other one has chosen how to receive files, and is shown there with Copy, and Open link when it is a web address. A message is never saved. Tick Read once and it is gone from their screen when they close it.'],
-      ['Show my screen', 'Under Live, on a computer, once a device is connected; any device can watch. Choose a screen, a window or a tab, and the other device is asked first: nothing is sent until it presses Watch, and it can stop watching at any moment. In Chrome and Edge its sound can go too: tick it where the browser asks what to share, and the other device can turn it off. Nothing of it is recorded. A phone\'s browser cannot show its screen live, so on a phone Send a screen recording sends one made with its own recorder, to be seen once.'],
-      ['Talk live', 'Under Live, once a device is connected, on a phone or a computer. The other device rings, and nothing is sent until it presses Answer; a call nobody answers stops after 45 seconds. It starts with voice: Mute, Camera on and, with two cameras, Switch camera are at hand, and Hang up ends it. Tick several devices first and it calls them all, so that everyone hears and sees everyone. Voices and pictures then go through the device that made the room, which can bring in another device or take one out at any time. Nothing of a call is recorded.'],
-      ['Sealed file', 'On the first screen, with no room needed. Seal files locks them with seven words made for them, into one .ephera file to send any way you like: a chat, an email, a USB stick. Send the words another way. Open a sealed file takes the file and its seven words, in Ephera on any device. Both happen on the device: no server sees the file or the words, and lost words cannot be found again.'],
-      ['Sealed note', 'On the first screen too. Seal a note locks a few lines of text with seven words into a link: the note travels inside the link, after the #, which browsers never send to a server, so it is kept nowhere. Send the link one way and the words another. Opening the link asks for the words, and Open a note takes a link that came as text. The link cannot delete itself once read: anyone with it and the words can open it again.'],
       ['Camera or voice', 'Take a photo, record a video or a voice note in the page, and it joins the files to send. It is never saved to the gallery, and a photo made here has no location or device details. A photo never turns the microphone on.'],
       ['Black out or crop', 'Shown when photos are chosen. Drag over anything to cover it with solid black, or crop, one photo after another; Done puts the edited copies in their place. Tick Send smaller copies for photos at most 2,048 pixels across. It all happens on your device.'],
-      ['Hide file names', 'Files go as photo-1.jpg, video-1.mp4, file-1.pdf and so on, keeping only the ending a device needs to open them. A folder keeps its names, which are its layout.'],
+      ['Hide file names', 'Files go as photo\u20111.jpg, video\u20111.mp4, file\u20111.pdf and so on, keeping only the ending a device needs to open them. A folder keeps its names, which are its layout.'],
       ['Paste', 'Pasting a screenshot, or files copied elsewhere, chooses them for sending as if they had been dropped.'],
       ['Speed and time left', 'While files move, the line at the top also says how fast they are going and about how long is left. Pictures show a small thumbnail on both devices.']
     ]
   },
   {
-    number: '05',
+    eyebrow: 'Live',
+    title: 'Messages, calls and screens',
+    intro: 'Once two devices are connected, they can also write, talk and show a screen, encrypted all the way. Nothing of it is recorded or kept.',
+    items: [
+      ['Messages', 'Type or paste text or a link under Live and press Send message, or Ctrl+Enter. It goes as soon as the devices are connected, even before the other one has chosen how to receive files, and is shown there with Copy, and Open link when it is a web address. A message is never saved. Tick Read once and it is gone from their screen when they close it.'],
+      ['Talk live', 'Under Live, once a device is connected, on a phone or a computer. The other device rings, and nothing is sent until it presses Answer; a call nobody answers stops after 45 seconds. It starts with voice: Mute, Camera on and, with two cameras, Switch camera are at hand, and Hang up ends it. Tick several devices first and it calls them all, so that everyone hears and sees everyone. Voices and pictures then go through the device that made the room, which can bring in another device or take one out at any time. Nothing of a call is recorded.'],
+      ['Show my screen', 'Under Live, on a computer, once a device is connected; any device can watch. Choose a screen, a window or a tab, and the other device is asked first: nothing is sent until it presses Watch, and it can stop watching at any moment. In Chrome and Edge its sound can go too: tick it where the browser asks what to share, and the other device can turn it off. Nothing of it is recorded. A phone\'s browser cannot show its screen live, so on a phone Send a screen recording sends one made with its own recorder, to be seen once.']
+    ]
+  },
+  {
+    eyebrow: 'No room needed',
+    title: 'Sealed files and notes',
+    intro: 'Lock files, or a short note, with seven words and send them any way you like: a chat, an email, a USB stick. Only someone with the words can open them, here in Ephera.',
+    items: [
+      ['Sealed file', 'On the first screen, with no room needed. Seal files locks them with seven words made for them, into one .ephera file to send any way you like: a chat, an email, a USB stick. Send the words another way. Open a sealed file takes the file and its seven words, in Ephera on any device. Both happen on the device: no server sees the file or the words, and lost words cannot be found again.'],
+      ['Sealed note', 'On the first screen too. Seal a note locks a few lines of text with seven words into a link: the note travels inside the link, after the #, which browsers never send to a server, so it is kept nowhere. Send the link one way and the words another. Opening the link asks for the words, and Open a note takes a link that came as text. The link cannot delete itself once read: anyone with it and the words can open it again.']
+    ]
+  },
+  {
     eyebrow: 'Security',
     title: 'The passphrase and what it protects',
-    intro: 'WebRTC already encrypts the connection. Ephera adds its own AES-256-GCM encryption to every chunk, with keys from the passphrase and, on current browsers, a quantum-safe exchange. That protection does not depend on the server being honest.',
+    intro: 'WebRTC already encrypts the connection. Ephera adds its own AES\u2011256\u2011GCM encryption to every chunk, with keys from the passphrase and, on current browsers, a quantum-safe exchange. That protection does not depend on the server being honest.',
     items: [
       ['Automatic passphrase', 'Creating a room generates a random passphrase. It is shown in the Passphrase card: Show reveals it, Copy copies it, Share opens the share sheet.'],
       ['Both sides must match', 'The two devices prove to each other that they hold the same passphrase without sending it. Until they do, the Verify step stays open and Send stays locked.'],
@@ -188,7 +197,6 @@ const manualChapters = [
     ]
   },
   {
-    number: '06',
     eyebrow: 'Network',
     title: 'Connecting, and what to do when it will not',
     intro: 'Most people never need these settings. They live under Advanced, in Network.',
@@ -204,7 +212,6 @@ const manualChapters = [
     ]
   },
   {
-    number: '07',
     eyebrow: 'Advanced',
     title: 'What the extra panels are for',
     intro: 'Everything under Advanced describes the session in this tab. None of it is an account or a server-side history.',
@@ -219,7 +226,6 @@ const manualChapters = [
     ]
   },
   {
-    number: '08',
     eyebrow: 'End states',
     title: 'Success, failure, retry, and cleanup',
     intro: 'A clear ending is part of a safe transfer. Ephera does not blur "started" into "delivered".',
@@ -235,7 +241,6 @@ const manualChapters = [
     ]
   },
   {
-    number: '09',
     eyebrow: 'App',
     title: 'Install Ephera as an app',
     intro: 'Optional. Installed, Ephera opens in a window of its own, straight to the dashboard, from an icon like any other app. It is the same Ephera: it needs the internet, updates itself with the website, and keeps nothing on the device.',
@@ -285,47 +290,40 @@ const glossary = [
   ['Transfer log', 'A summary of this session that disappears with the tab.']
 ];
 
-function QuickStep({ step, index }) {
+function QuickStep({ step, number }) {
   return (
-    <article className="how-step-card">
-      <div className="how-step-number" aria-hidden="true">{String(index + 1).padStart(2, '0')}</div>
+    <li className="how-step-card">
+      <span className="how-step-number" aria-hidden="true">{number}</span>
       <div className="how-step-content">
-        <h3>{step.title}</h3>
+        <h4>{step.title}</h4>
         <p className="how-step-short">{step.short}</p>
-        <ol className="how-detail-list">
-          {step.details.map((detail, detailIndex) => (
-            <li key={detail}>
-              <span>{index + 1}.{detailIndex + 1}</span>
-              <p>{detail}</p>
-            </li>
-          ))}
-        </ol>
+        <ul className="how-detail-list">
+          {step.details.map((detail) => <li key={detail}>{detail}</li>)}
+        </ul>
       </div>
-    </article>
+    </li>
   );
 }
+
+// What each of them is, in rows that share the page's style for a term and its explanation.
+const lines = (items) => items.map(([term, text]) => (
+  <div key={term}>
+    <dt>{term}</dt>
+    <dd>{text}</dd>
+  </div>
+));
 
 function ManualChapter({ chapter }) {
   return (
     <details className="how-manual-card">
       <summary>
-        <span className="how-manual-index">{chapter.number}</span>
-        <span className="how-manual-heading">
-          <span className="landing-kicker">{chapter.eyebrow}</span>
-          <strong>{chapter.title}</strong>
-        </span>
-        <span className="how-manual-toggle" aria-hidden="true">+</span>
+        <span className="landing-kicker">{chapter.eyebrow}</span>
+        <strong>{chapter.title}</strong>
+        <span className="how-manual-toggle" aria-hidden="true" />
       </summary>
       <div className="how-manual-body">
-        <p className="how-manual-intro">{chapter.intro}</p>
-        <dl>
-          {chapter.items.map(([term, description]) => (
-            <div key={term}>
-              <dt>{term}</dt>
-              <dd>{description}</dd>
-            </div>
-          ))}
-        </dl>
+        <p>{chapter.intro}</p>
+        <dl className="fact-lines">{lines(chapter.items)}</dl>
       </div>
     </details>
   );
@@ -351,7 +349,7 @@ export default function HowToUseSection({ onLaunchDashboard }) {
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-primary">
-                Start a transfer
+                Start a private room
               </button>
               <button type="button" onClick={openGuide} className="landing-button landing-button-secondary">
                 Read the full guide
@@ -373,9 +371,9 @@ export default function HowToUseSection({ onLaunchDashboard }) {
         </div>
 
         <div className="how-know-grid">
-          {goodToKnow.map(([icon, title, text]) => (
-            <article key={title} className="landing-card" data-reveal>
-              <Icon name={icon} />
+          {goodToKnow.map(([of, title, text]) => (
+            <article key={title} data-reveal>
+              <FactPicture of={of} />
               <h4>{title}</h4>
               <p>{text}</p>
             </article>
@@ -384,29 +382,27 @@ export default function HowToUseSection({ onLaunchDashboard }) {
 
         <details id="how-full-guide" className="how-guide landing-scroll-anchor" data-reveal>
           <summary>
-            <span className="how-manual-heading">
-              <span className="landing-kicker">The full guide</span>
-              <strong>Every step and every button, explained.</strong>
-            </span>
-            <span className="how-manual-toggle" aria-hidden="true">+</span>
+            <span className="landing-kicker">The full guide</span>
+            <strong>Every step and every button, explained.</strong>
+            <span className="how-manual-toggle" aria-hidden="true" />
           </summary>
 
           <div className="how-guide-body">
-            <div className="how-section-heading how-guide-first-heading">
+            <div className="how-section-heading">
               <div id="how-quick-start" className="landing-scroll-anchor">
                 <p className="landing-kicker">The careful first transfer</p>
-                <h3>Follow these seven cards in order.</h3>
+                <h3>Follow these seven steps in order.</h3>
               </div>
               <p>Device A creates the room and is usually the sender. Device B joins and is usually the receiver. Files can go in either direction once both are connected.</p>
             </div>
 
-            <div className="how-steps">
+            <ol className="how-steps">
               {quickSteps.map((step, index) => (
-                <QuickStep key={step.title} step={step} index={index} />
+                <QuickStep key={step.title} step={step} number={index + 1} />
               ))}
-            </div>
+            </ol>
 
-            <div className="how-section-heading how-manual-heading-block">
+            <div className="how-section-heading">
               <div>
                 <p className="landing-kicker">Every control, explained</p>
                 <h3>The complete feature manual.</h3>
@@ -414,45 +410,29 @@ export default function HowToUseSection({ onLaunchDashboard }) {
               <p>Open any chapter to see what each button does, when to use it, and what Ephera will never do behind your back.</p>
             </div>
 
-            <div className="how-manual-grid">
-              {manualChapters.map((chapter) => (
-                <ManualChapter key={chapter.number} chapter={chapter} />
-              ))}
-            </div>
+            {manualChapters.map((chapter) => (
+              <ManualChapter key={chapter.title} chapter={chapter} />
+            ))}
 
             <div className="how-section-heading">
               <div>
                 <p className="landing-kicker">When something says no</p>
-                <h3>Read the light. Fix one small thing.</h3>
+                <h3>What stops a transfer, and the fix.</h3>
               </div>
               <p>Ephera blocks unsafe or incomplete actions on purpose, and says why. A disabled button is protecting the transfer, not hiding it.</p>
             </div>
 
-            <div className="how-fix-grid">
-              {fixes.map(([problem, answer], index) => (
-                <article key={problem}>
-                  <span>{String(index + 1).padStart(2, '0')}</span>
-                  <h4>{problem}</h4>
-                  <p>{answer}</p>
-                </article>
-              ))}
-            </div>
+            <dl className="fact-lines fact-lines-four how-fixes">{lines(fixes)}</dl>
 
-            <div className="how-glossary landing-panel-strong">
-              <div className="how-glossary-intro">
+            <div className="how-section-heading">
+              <div>
                 <p className="landing-kicker">Tiny dictionary</p>
                 <h3>Words that sound harder than they are.</h3>
-                <p>If a word on the screen feels technical, this is the plain-language version.</p>
               </div>
-              <dl>
-                {glossary.map(([term, meaning]) => (
-                  <div key={term}>
-                    <dt>{term}</dt>
-                    <dd>{meaning}</dd>
-                  </div>
-                ))}
-              </dl>
+              <p>If a word on the screen feels technical, this is the plain-language version.</p>
             </div>
+
+            <dl className="how-glossary">{lines(glossary)}</dl>
           </div>
         </details>
 
@@ -462,7 +442,7 @@ export default function HowToUseSection({ onLaunchDashboard }) {
             <p>Do not close either device until every file says Delivered on the sender's screen.</p>
           </div>
           <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-warm">
-            Start a transfer
+            Start a private room
           </button>
         </div>
       </div>

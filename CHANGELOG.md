@@ -1,5 +1,91 @@
 # Changelog
 
+## 2026-12-26
+
+### "Nobody in between.": the landing page drawn afresh, with calls and screens, and a fuller comparison (Stage 50)
+
+- **The landing page opens with its promise.** "Nobody in between." stands between a computer and a
+  phone that one line joins, and both show the same security code. They are the words the app
+  itself uses once that code has been compared. Under the line is what it means: files, calls, a
+  screen or a message go from one browser to the other, and Ephera can neither read them nor keeps
+  them. The page's bar is flat and quiet, like the app's own, with one button.
+- **Two ways in.** "Start a private room" opens the app. "Join with a code" is for the second
+  device and goes straight to the box where the code is typed. The dashboard's first heading says
+  what that screen is for: "Connect another device".
+- **The example has four scenes.** Files, messages, a video call and a shared screen take turns on
+  the two devices, in the words the app itself uses, and tell one story: a contract is sent,
+  written about, talked over and read together. The four names under the buttons choose one, which
+  then stays; the line under each name fills as its scene plays, and the two screens never change
+  size. What goes across is light on the line: with the files, with each message, and with the
+  voice of whoever speaks.
+- **Drawn for this page.** The two people on the call, one by a window and one by a lamp, are drawn
+  in light and shade alone. The three pictures under "More than files." show a moment of each, in
+  place of icons; the messages are the app's own rows, and one that may be read once is read and
+  gone.
+- **Pictures of the thing itself.** What is worth knowing is shown happening: two tabs that finish
+  together, a connection that drops and goes on, every kind of device joined to every other, an
+  address typed and nothing else asked. "What happens when you press Send" is drawn afresh: the
+  server introduces the two and steps aside, each half of the key crosses and closes the lock, the
+  photo goes over piece by piece, and both sides are ticked. Each time round it is another pair of
+  devices.
+- **The intro is the app's mark being put together:** two devices, the way between them, and the
+  point where they meet. The mark then goes to its place in the page's bar. It is the loading
+  screen it always was, and "Skip intro" is still there.
+- **What moves, and when.** A picture moves only while it can be seen, and goes on from where it
+  was. Where less motion is asked for it stands still, finished.
+- **The comparison asks eleven questions.** New are voice and video calls, showing a screen live
+  and writing messages, checked on 25 December 2026 against each service's own pages. Ephera is
+  Partly for showing a screen, since a phone's browser cannot. Under the table a list names
+  everything Ephera does, and says nothing about the others.
+- **The full guide, set out afresh.** Its seven steps stand two to a row where there is room, each
+  with a plain number and a list. A chapter opens in place, with what is in it under its title.
+  Messages, calls and screens have a chapter of their own now, and so have sealed files and notes;
+  both were spread through the one about sending.
+- **The link in a chat, and the install window.** The picture that comes with a shared link is the
+  top of the page, with a call on its two devices, and the two in a browser's install window show
+  the app as it is today.
+- **Lines that break well.** Where the browser can, a heading breaks into even lines and no text
+  ends on one word alone. The note under the comparison is set in two columns, and a card that ends
+  in buttons has the same room under them as every other.
+- **Bars that stay clean.** The landing page's bar and the dashboard's relied on a blur that a
+  browser without a graphics chip draws by half or not at all, and the text passing behind them
+  showed through. They are solid now, with a hairline under them.
+- **A page that did not load says so.** The app is one script and the parts it imports, and if one
+  part does not arrive, because a phone changes networks at that moment, say, none of it runs.
+  The intro then said "Loading" for good, and a join link opened a page whose buttons did nothing.
+  Now the page says what happened, in English or Hindi, and offers to load again. Two parts
+  fetched later are asked for again by themselves: the Hindi text, which Chrome never asked for
+  twice once it was lost, so that choosing Hindi did nothing, and the script that keeps the pace
+  of a call through the relay, without which the call was silent.
+- **Every card in its place.** On the landing page each section starts the same distance after the
+  one before it, and no row of facts or promises is left half empty. On the dashboard, cards that
+  stand side by side start and end level, whatever is on them: before a room, with an invite, with
+  a device connected, and without internet, where Start a room had been taller than Join. Buttons
+  next to each other are of one width, and stand two by two where four do not fit. The windows for
+  a sealed file and a sealed note had opened 880 px wide since Stage 45; they are the 560 px they
+  were drawn for.
+- **The way to what has arrived.** What comes in is listed at the end of the page: files to accept
+  stood two screens down on a computer and three and a half on a phone. A button at the foot of the
+  screen now says what is there, "Files to accept or decline", and goes to it. An offer, a screen to
+  watch and a nearby device that wants to connect keep it until they are answered; a message, or a
+  file held back because it is not what its name says, until it has been seen. It only goes there:
+  nothing is accepted by it.
+- **Plain words.** What the dashboard says while it works had words of its makers in it: peers,
+  payloads, signaling. It says the same as a person would now, in English and in Hindi: "Connected",
+  "No QR code found in that picture. Try a closer or sharper one." With several devices, it says
+  where each one's security code is. The technical words are still in the activity log and under
+  Advanced settings.
+- **Details of the dashboard.** The boxes to tick are drawn by the app and look the same in every
+  browser, "Visible" among them, which is also easier to hit. A message has no progress bar, since
+  it goes in one piece, and a call or a screen no longer says "0 B". Nearby devices are lined up,
+  two to a row on a phone. Names such as Wi‑Fi and photo‑1.jpg no longer break in two at the end of a
+  line.
+- **Hindi, read more easily.** The lines of a Hindi heading were as close as an English one's, so
+  the marks above and below the letters ran into each other; they have room now. And the hints in
+  the boxes for an invite and for a message, which stayed in English on the Hindi page although
+  their Hindi was there, are read too; what a person types is left alone, as before. In Firefox on
+  Linux, a name inside a Hindi text was drawn too thin, and is as strong as the words around it now.
+
 ## 2026-12-25
 
 ### Calls and screens through the relay, a screen's sound, calls of several, and sound that tells nothing on the way (Stage 49)

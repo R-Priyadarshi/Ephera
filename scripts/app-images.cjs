@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* eslint-disable no-console */
 /**
- * EPHERA — the pictures an installed app needs, drawn from the source
+ * EPHERA — the pictures an installed app and a shared link need, drawn from the source
  *
  * Writes into client/:
  * - icon-192.png, icon-512.png: the logo (favicon.svg) as it is, corners see-through.
@@ -9,9 +9,13 @@
  *   cut every app icon to.
  * - screenshot-wide.jpg, screenshot-phone.jpg: the dashboard's first screen, which the browser
  *   shows in its install dialog.
+ * - social.jpg: what chat apps and social sites show with the link: the top of the landing page,
+ *   with a call on its two devices and the name in place of the buttons.
  *
- * Run it after the logo or the dashboard's first screen changes:  npm run build:app-images
- * The sizes are named in client/manifest.webmanifest, and the layout gate checks they match.
+ * Run it after the logo, the dashboard's first screen, or the top of the landing page changes:
+ *   npm run build:app-images
+ * The sizes are named in client/manifest.webmanifest and in the head of client/index.html, and
+ * the layout gate checks they match.
  */
 
 const fs = require('fs');
@@ -95,8 +99,9 @@ async function drawSvg(browser, svg, size, file) {
   }
 }
 
+// In the dark, as the app's own colours in the manifest and the page its install button is on.
 async function shootDashboard(browser, base, options, file) {
-  const context = await browser.newContext(options);
+  const context = await browser.newContext({ ...options, colorScheme: 'dark' });
   try {
     const page = await context.newPage();
     await page.goto(`${base}?dashboard=1`, { waitUntil: 'load' });
@@ -106,6 +111,46 @@ async function shootDashboard(browser, base, options, file) {
       await Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {})));
     });
     await page.screenshot({ path: path.join(CLIENT, file), type: 'jpeg', quality: 82 });
+  } finally {
+    await context.close();
+  }
+}
+
+const SOCIAL = { width: 1200, height: 630 };
+const SOCIAL_CSS = `
+  .landing-nav-shell, .landing-root main > :not(#hero), .hero-lead:not(.hero-vow), .hero-actions, .scene-picks, .hero-promises { display: none; }
+  #hero { position: fixed; inset: 0; padding: 18px 26px; }
+  #hero .landing-container { width: 100%; height: 100%; }
+  #hero .hero { --device: 300px; --between: 26px; height: 100%; }
+  #hero .hero-promise { padding-bottom: 38px; }
+  #hero h1 { margin-top: 26px; }
+  #hero .hero-proof { padding: 34px 0 0; }
+  #hero .hero-proof p { margin: 0; font-size: 25px; line-height: 1.5; }
+  #hero .hero-proof .hero-vow { margin-top: 14px; }
+  .social-name { display: flex; align-items: center; justify-content: center; gap: 15px; margin: 0; color: #fff; font: 700 34px Sora; letter-spacing: -0.02em; }
+  .social-name img { width: 58px; }
+  .scene-way i:first-child { opacity: 1; background-position: 50% 0; }
+`;
+
+async function shootSocial(browser, base, file) {
+  // With less motion asked for, the example stands still.
+  const context = await browser.newContext({ viewport: SOCIAL, deviceScaleFactor: 1, reducedMotion: 'reduce', bypassCSP: true });
+  try {
+    const page = await context.newPage();
+    await page.goto(base, { waitUntil: 'load' });
+    await page.locator('#ephera-preloader').waitFor({ state: 'hidden' });
+    await page.locator('#hero').getByRole('button', { name: 'Talk live' }).click();
+    await page.addStyleTag({ content: SOCIAL_CSS });
+    await page.evaluate(async () => {
+      const name = document.createElement('p');
+      name.className = 'social-name';
+      name.innerHTML = '<img src="/favicon.svg" alt="">Ephera';
+      document.querySelector('.hero-promise').prepend(name);
+      document.querySelector('.hero-proof').prepend(document.querySelector('.hero-what'));
+      await document.fonts.ready;
+      await Promise.all([...document.querySelectorAll('#hero img')].map((img) => img.decode()));
+    });
+    await page.screenshot({ path: path.join(CLIENT, file), type: 'jpeg', quality: 90 });
   } finally {
     await context.close();
   }
@@ -129,7 +174,8 @@ async function run() {
     const base = `http://127.0.0.1:${port}/`;
     await shootDashboard(browser, base, { viewport: { width: 1280, height: 768 }, deviceScaleFactor: 1 }, 'screenshot-wide.jpg');
     await shootDashboard(browser, base, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }, 'screenshot-phone.jpg');
-    for (const file of ['icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'screenshot-wide.jpg', 'screenshot-phone.jpg']) {
+    await shootSocial(browser, base, 'social.jpg');
+    for (const file of ['icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'screenshot-wide.jpg', 'screenshot-phone.jpg', 'social.jpg']) {
       console.log(`${file}: ${(fs.statSync(path.join(CLIENT, file)).size / 1024).toFixed(1)} KB`);
     }
   } finally {

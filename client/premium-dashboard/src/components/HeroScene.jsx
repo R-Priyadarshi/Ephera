@@ -1,54 +1,43 @@
 import DeviceScene from './DeviceScene';
 
-const proofPoints = [
-  'Nothing stored, on a server or in the browser',
-  'Encrypted end to end, with quantum-safe keys',
-  'Checked on both screens: nobody in between',
+const PROMISES = [
+  'No account, and nothing stored',
+  'Encrypted end to end, quantum-safe',
+  'The same security code on both screens',
   'Picks up again after a dropped connection'
 ];
 
-export default function HeroScene({ onLaunchDashboard, scrollToSection }) {
-  const scroll = (id) => {
-    if (typeof scrollToSection === 'function') scrollToSection(id);
-  };
-
+// The two devices stand at the sides with one line from the first to the second, and the only
+// thing in between is what the page has to say: the promise above the line, how it is kept
+// below it.
+export default function HeroScene({ onLaunchDashboard }) {
   return (
-    <section id="hero" className="landing-section landing-hero landing-scroll-anchor">
+    <section id="hero" className="landing-hero landing-scroll-anchor">
       <div className="landing-container">
-        <div className="grid items-center gap-10 lg:grid-cols-12 lg:gap-12 xl:gap-16">
-          <div className="lg:col-span-6">
-            <p className="landing-kicker landing-enter">Private sharing and calls, browser to browser</p>
-            <h1 className="landing-display landing-enter mt-4 max-w-[14ch]">
-              Send files straight from one device to another.
-            </h1>
-
-            <p className="landing-body landing-enter landing-enter-1 mt-6 max-w-[34rem]">
-              No account and no upload. Files go from your browser straight to the other one, encrypted all the way, and the two devices can also write, talk and share a screen. Ephera keeps nothing once you leave.
+        <div className="hero">
+          <div className="hero-promise">
+            <p className="hero-what landing-enter">Private file transfer, calls and screen sharing</p>
+            <h1 className="landing-display landing-enter">{'Nobody in\u00a0between.'}</h1>
+          </div>
+          <div className="hero-proof landing-enter landing-enter-1">
+            <p className="hero-lead">
+              Files, calls, your screen, a message: all of it goes from your browser to theirs, encrypted from end to end.
             </p>
-
-            <div className="landing-enter landing-enter-2 mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+            <p className="hero-lead hero-vow">Ephera cannot read it, and keeps none of it.</p>
+            <div className="hero-actions">
               <button type="button" onClick={onLaunchDashboard} className="landing-button landing-button-primary landing-button-lg">
-                Start a transfer
+                Start a private room
               </button>
-              <button type="button" onClick={() => scroll('how-to-use')} className="landing-button landing-button-secondary landing-button-lg">
-                How it works
+              <button type="button" onClick={() => onLaunchDashboard({ join: true })} className="landing-button landing-button-quiet landing-button-lg">
+                Join with a code
               </button>
             </div>
-
-            <ul className="landing-proof landing-enter landing-enter-3 mt-9">
-              {proofPoints.map((point) => (
-                <li key={point}>
-                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
-                  {point}
-                </li>
-              ))}
-            </ul>
           </div>
-
-          <div className="landing-enter landing-enter-scene lg:col-span-6">
-            <DeviceScene />
-          </div>
+          <DeviceScene />
         </div>
+        <ul className="hero-promises landing-enter landing-enter-3">
+          {PROMISES.map((promise) => <li key={promise}>{promise}</li>)}
+        </ul>
       </div>
     </section>
   );

@@ -46,7 +46,7 @@
   - Pass the language check: `E2E_TEXT_PROBE=<file> npm run e2e`, then `node scripts/lang-check.cjs <file>`, which lists every text the suite showed that would still read in English in Hindi (CI runs it on the fast and the full E2E)
   - Pass the zero-memory scan: `npm run scan` (since Stage 35 it also fails on any Cloudflare storage in `cloudflare/`)
   - Pass WebRTC E2E: `npm run e2e`
-  - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px, and the landing page alone at five more up to 1440 px)
+  - Pass the layout gate: `npm run e2e:mobile` (landing, intro, and a full two-device session at five widths up to 768 px; the dashboard at three more up to 1440 px, where cards beside each other have to start and end level; and the landing page alone at five more up to 1440 px)
   - Pass the cross-browser gate when the change touches the wire protocol, crypto, flow control,
     receipts or a receive sink, or how the page loads its scripts and fonts:
     `npm run e2e:cross-browser` (Chromium, Firefox and WebKit: the front door in each, then every
@@ -55,8 +55,9 @@
     (`npm run build:embed` in `client/premium-dashboard/` does both) and commit them together
     with any change to the landing page's source; `npm run check:prerender` there says whether
     `index.html` is up to date
-  - Run `npm run build:app-images` when the logo or the dashboard's first screen changes, and
-    commit the app's icons and screenshots with the change
+  - Run `npm run build:app-images` when the logo, the dashboard's first screen, or the top of the
+    landing page changes, and commit the app's icons, its screenshots and the
+    picture for a shared link with the change
   - Re-run manual memory heap snapshot
   - Explicitly list affected invariants (or state 'none')
 
@@ -79,6 +80,17 @@ buffer sampling), `npm run e2e:soak`, `npm run e2e:cross-browser` (needs
 `npx playwright install firefox webkit`; set `CROSS_BROWSER_REQUIRE=firefox,webkit` so a missing
 engine fails instead of being skipped), and `npm run e2e:offline` with Firefox and WebKit (the
 same install; `OFFLINE_REQUIRE=chromium,firefox,webkit`).
+
+Chromium ends every request that still waits when a network interface comes or goes, and a container
+being started is enough. A page that loads at that moment opens without its app and says so; a failed
+E2E prints `notLoaded` for it, with the requests that failed. Where containers come and go, run the
+browser suites in a network of their own: `unshare --map-current-user --keep-caps -n`, with `lo` up
+and one `dummy` interface that has an address and the default route.
+
+A browser's sound moves at the pace of the machine's sound device. Where that hangs, every check that
+listens hears nothing. Playing a second of silence (`paplay`) shows whether it does. The suites can
+have a sound server of their own: `pulseaudio -n` with `module-null-sink` and
+`module-native-protocol-unix`, and `PULSE_SERVER` set to its socket.
 
 Note: GitHub disables scheduled workflows after 60 days without repository activity. If the nightly
 runs stop, re-enable the workflow with `gh workflow enable ci.yml`. The same applies to

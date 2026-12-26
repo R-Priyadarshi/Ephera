@@ -718,6 +718,8 @@ const stepConnectEl = document.getElementById('step-connect');
 const stepVerifyEl = document.getElementById('step-verify');
 const stepTransferEl = document.getElementById('step-transfer');
 const connectStageEl = document.getElementById('room-controls');
+const sealedCardEl = document.getElementById('sealed-card');
+const cardPairEl = document.getElementById('card-pair');
 const nearbyStatusEl = document.getElementById('nearby-status');
 const nearbyListEl = document.getElementById('nearby-list');
 const nearbyRequestEl = document.getElementById('nearby-request');
@@ -750,6 +752,7 @@ const securityCodeEl = document.getElementById('security-code');
 const securityPqEl = document.getElementById('security-pq');
 const securityCodeValueEl = document.getElementById('security-code-value');
 const securityWordsEl = document.getElementById('security-words');
+const securityManyEl = document.getElementById('security-many');
 const securityWordsValueEl = document.getElementById('security-words-value');
 const securityCheckedEl = document.getElementById('security-checked');
 const securityScanEl = document.getElementById('security-scan');
@@ -1159,7 +1162,7 @@ function inferActivityKindFromStatus(text) {
   if (t.includes('error') || t.includes('failed') || t.includes('abort') || t.includes('cancel')) return 'warn';
   if (t.includes('delivery') || t.includes('delivered') || t.includes('receipt')) return 'receipt';
   if (t.includes('send') || t.includes('receive') || t.includes('transfer')) return 'transfer';
-  if (t.includes('signaling') || t.includes('p2p') || t.includes('ice') || t.includes('reconnect') || t.includes('joined room') || t.includes('waiting for peer')) return 'conn';
+  if (t.includes('signaling') || t.includes('p2p') || t.includes('ice') || t.includes('connect') || t.includes('server') || t.includes('joined the room') || t.includes('waiting for peer')) return 'conn';
   return 'status';
 }
 
@@ -2253,11 +2256,11 @@ function applyInvitePackage(rawText, { join = false } = {}) {
   }
 
   if (join) {
-    setStatus('Invite package applied. Joining room...');
+    setStatus('Invite read. Joining the room…');
     if (launchpadJoinBtn) launchpadJoinBtn.click();
     else if (joinRoomBtn) joinRoomBtn.click();
   } else {
-    setStatus('Invite package applied');
+    setStatus('Invite read');
   }
 
   return true;
@@ -2412,7 +2415,7 @@ function paintInviteQr(text) {
 
   try {
     if (!drawQr(inviteQrCanvas, text)) {
-      setQrPairingState('QR canvas unavailable.', false);
+      setQrPairingState('The QR code could not be drawn.', false);
       return false;
     }
     lastInviteQrPayload = text;
@@ -2422,7 +2425,7 @@ function paintInviteQr(text) {
     updateQrE2EState();
     return true;
   } catch {
-    setQrPairingState('Failed to render QR (payload too large or invalid).', false);
+    setQrPairingState('The QR code could not be drawn. Copy the invite link instead.', false);
     return false;
   }
 }
@@ -2556,6 +2559,8 @@ async function decodeQrFromSource(source, options) {
   return { raw: '', engine: '' };
 }
 
+// What is said when two pages cannot work together; the activity log has the versions.
+const VERSIONS_DIFFER = 'The two devices run different versions of Ephera: reload the page on both';
 const QR_READER_UNAVAILABLE_TEXT = 'Could not load the QR code reader. Check the connection and try again, or paste the invite instead.';
 
 // Called when someone is about to scan: the reader is fetched while they pick a picture or
@@ -2589,7 +2594,7 @@ async function loadQrImageSourceFromFile(file) {
 function applyScannedQrRaw(rawValue, source, engine = '') {
   const raw = typeof rawValue === 'string' ? rawValue.trim() : '';
   if (!raw) {
-    setQrPairingState('QR scan yielded no payload.', false);
+    setQrPairingState('No QR code found in that picture. Try a closer or sharper one.', false);
     updateQrE2EState({ source, status: 'empty', engine: engine || '' });
     return false;
   }
@@ -2597,12 +2602,12 @@ function applyScannedQrRaw(rawValue, source, engine = '') {
   if (invitePackageInput) invitePackageInput.value = raw;
   const ok = applyInvitePackage(raw, { join: true });
   if (!ok) {
-    setQrPairingState('QR payload invalid. Verify room ID and auth key.', false);
+    setQrPairingState('That QR code is not an Ephera invite.', false);
     updateQrE2EState({ source, status: 'invalid', engine: engine || '' });
     return false;
   }
 
-  setQrPairingState('QR payload applied. Joining room...', true);
+  setQrPairingState('Invite read. Joining the room…', true);
   updateQrE2EState({ source, status: 'ok', engine: engine || '' });
   return true;
 }
@@ -2729,6 +2734,7 @@ function renderSecurityCheck() {
   if (securityScanEl) securityScanEl.hidden = codes.length === 0;
   const many = multiDevice() && links.length > 1;
   const by = !many && link.transportOpen ? link.checkedBy : '';
+  if (securityManyEl) securityManyEl.hidden = !many || codes.length === 0;
   if (securityCheckedEl) {
     securityCheckedEl.textContent = by ? CHECKED_TEXT[by] : '';
     securityCheckedEl.hidden = !by;
@@ -2768,7 +2774,7 @@ if (checkScanBtn) {
 
 async function scanQrFromImageFile(file, target = JOIN_SCAN) {
   if (!file) {
-    target.say('No image selected for QR scan.', false);
+    target.say('No picture chosen.', false);
     target.report({ source: 'image', status: 'empty' });
     return false;
   }
@@ -2788,7 +2794,7 @@ async function scanQrFromImageFile(file, target = JOIN_SCAN) {
     if (source && typeof source.close === 'function') {
       try { source.close(); } catch {}
     }
-    target.say('Failed to decode QR from image.', false);
+    target.say('That picture could not be read.', false);
     target.report({ source: 'image', status: 'error' });
     return false;
   }
@@ -2819,7 +2825,7 @@ function stopQrCamera({ silent = false } = {}) {
   }
 
   qrScan.camera(false);
-  if (!silent) qrScan.say('QR camera stopped.', null);
+  if (!silent) qrScan.say('Camera off.', null);
   qrScan.report();
 }
 
@@ -2829,12 +2835,12 @@ async function startQrCameraScan(target = JOIN_SCAN) {
   qrScan = target;
   const video = target.video;
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-    target.say('Camera QR scan unavailable in this browser.', false);
+    target.say('This browser gives this page no camera.', false);
     target.report({ source: 'camera', status: 'unsupported' });
     return false;
   }
   if (!(video instanceof HTMLVideoElement)) {
-    target.say('Camera preview unavailable.', false);
+    target.say('The camera could not be started.', false);
     target.report({ source: 'camera', status: 'error' });
     return false;
   }
@@ -2847,7 +2853,7 @@ async function startQrCameraScan(target = JOIN_SCAN) {
       video: { facingMode: 'environment' },
     });
   } catch {
-    target.say('Camera permission denied or unavailable.', false);
+    target.say('The camera was not allowed, or there is none.', false);
     target.report({ source: 'camera', status: 'denied' });
     return false;
   }
@@ -2866,13 +2872,13 @@ async function startQrCameraScan(target = JOIN_SCAN) {
     await video.play();
   } catch {
     stopQrCamera({ silent: true });
-    target.say('Failed to start camera preview.', false);
+    target.say('The camera could not be started.', false);
     target.report({ source: 'camera', status: 'error' });
     return false;
   }
 
   target.camera(true);
-  target.say('Scanning QR from camera...', null);
+  target.say('Point the camera at the QR code on the other screen.', null);
 
   qrScanTimer = setInterval(async () => {
     if (video.hidden || !qrCameraStream || qrScan !== target) return;
@@ -3865,12 +3871,12 @@ function getGuide(g, security) {
     if (serverUnreachable()) {
       return {
         title: navigator.onLine === false ? 'No internet. You can still connect.' : 'Ephera’s server cannot be reached. You can still connect.',
-        detail: 'Put both devices on the same Wi-Fi, or one on the other’s hotspot, and use Connect without internet below.',
+        detail: 'Put both devices on the same Wi\u2011Fi, or one on the other’s hotspot, and use Connect without internet below.',
       };
     }
     return {
-      title: 'Send files straight to another device',
-      detail: 'Create a room on one device and open the invite on the other. Files travel directly between the two browsers and are never stored on a server.',
+      title: 'Connect another device',
+      detail: 'Create a room on one device and open the invite on the other. What you send, say or show goes straight between the two browsers and is never stored on a server.',
     };
   }
 
@@ -3910,7 +3916,7 @@ function getGuide(g, security) {
   if (!link.capabilitiesCompatible) {
     return {
       title: 'These two devices cannot talk to each other yet',
-      detail: `${link.compatibilityReason || 'The protocol versions do not match'}. Reload the page on both devices so they run the same version.`,
+      detail: 'They run different versions of Ephera. Reload the page on both.',
     };
   }
 
@@ -4120,6 +4126,8 @@ function renderExperience(gate) {
   if (securityCardEl) securityCardEl.hidden = !inRoom;
   if (transferSection) transferSection.hidden = !(anyLinkOpen() || (inRoom && anyLinkRecovering()));
   if (liveSoonEl) liveSoonEl.hidden = !!transferSection && !transferSection.hidden;
+  if (sealedCardEl) sealedCardEl.hidden = !!connectStageEl && connectStageEl.hidden;
+  if (cardPairEl) cardPairEl.hidden = [sealedCardEl, liveSoonEl].every((card) => !card || card.hidden);
 
   if (inviteChipEl) {
     const label = inviting ? 'Waiting for the next device' : (link.transport ? 'Connecting…' : 'Waiting for them to join');
@@ -4580,6 +4588,63 @@ async function removeUnfinishedReceiveFile(target) {
   } catch {}
 }
 
+// Stage 50: what has arrived out of sight. New rows are at the end of a long page, so a button at
+// the foot of the screen says what is there and goes to it. What needs an answer keeps the button
+// until it has one; anything else, until it has been in view.
+const wayThereBtn = document.getElementById('way-there');
+const awaited = new Map();
+let wayThereTo = null;
+let awaitedSight = null;
+
+function setAwaited(el, words = '', { answer = false } = {}) {
+  if (!el || !wayThereBtn || (awaited.has(el) ? awaited.get(el).words : '') === words) return;
+  if (!awaitedSight) {
+    // What is under the bar at the top is not in view; on a phone the bar scrolls away.
+    const bar = document.querySelector('.topbar');
+    const over = getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0;
+    awaitedSight = new IntersectionObserver(seeAwaited, { rootMargin: `-${over}px 0px 0px`, threshold: 0.9 });
+  }
+  if (words) {
+    awaited.set(el, { away: false, ...awaited.get(el), words, answer });
+    awaitedSight.observe(el);
+  } else {
+    awaited.delete(el);
+    awaitedSight.unobserve(el);
+  }
+  renderWayThere();
+}
+
+function seeAwaited(entries) {
+  for (const { target, intersectionRatio } of entries) {
+    const it = awaited.get(target);
+    if (!it) continue;
+    it.away = intersectionRatio < 0.9;
+    if (!it.away && !it.answer) setAwaited(target);
+  }
+  renderWayThere();
+}
+
+function renderWayThere() {
+  const away = [...awaited].filter(([, it]) => it.away);
+  const [el, it] = away.find(([, one]) => one.answer) || away[0] || [null];
+  wayThereTo = el;
+  wayThereBtn.hidden = !el;
+  if (!el) return;
+  wayThereBtn.toggleAttribute('data-up', el.getBoundingClientRect().top < 0);
+  if (englishText(wayThereBtn) !== it.words) wayThereBtn.textContent = it.words;
+}
+
+if (wayThereBtn) {
+  wayThereBtn.onclick = () => {
+    const at = wayThereTo.closest('.transfer') || wayThereTo;
+    at.scrollIntoView({ block: 'start', behavior: motionAllowed() ? 'smooth' : 'instant' });
+    // To the row and not its first button: a key still held down would press that.
+    at.tabIndex = -1;
+    at.focus({ preventScroll: true });
+  };
+  window.addEventListener('scroll', () => { if (wayThereTo) renderWayThere(); }, { passive: true });
+}
+
 // `ours`: the title is Ephera's own words, such as "A photo to see once", to be shown in the
 // page's language. Any other title is a file's name and stays as it is.
 function addTransferRow({ direction, title, hidden = false, device = null, ours = false }) {
@@ -4623,6 +4688,8 @@ function addTransferRow({ direction, title, hidden = false, device = null, ours 
     }
     extraButtons = [];
     const items = Array.isArray(list) ? list : [];
+    // With nothing left to press, there is nothing left to answer.
+    if (!items.length) setAwaited(head);
     for (const item of items) {
       if (!item || typeof item.onClick !== 'function') continue;
       const btn = document.createElement('button');
@@ -4687,7 +4754,6 @@ function addTransferRow({ direction, title, hidden = false, device = null, ours 
 
   const bytes = document.createElement('span');
   bytes.className = 'transfer-bytes';
-  bytes.textContent = '0 B';
 
   const speed = document.createElement('span');
   speed.className = 'transfer-speed';
@@ -4846,8 +4912,10 @@ function addTransferRow({ direction, title, hidden = false, device = null, ours 
     },
     setThumbnail,
     setFingerprint,
+    setAwaited: (words, options) => setAwaited(head, words, options),
     destroy: () => {
       setThumbnail(null);
+      setAwaited(head);
       try { row.remove(); } catch {}
     },
   };
@@ -4920,6 +4988,7 @@ function offerHeldDownload(row, held, fileName, { hold = false } = {}) {
   ]);
 
   if (hold) {
+    row.setAwaited('A file to check');
     if (E2E_STATE) E2E_STATE.downloadsHeld = (E2E_STATE.downloadsHeld || 0) + 1;
     return entry;
   }
@@ -6198,12 +6267,12 @@ function createPeerLink() {
     }
     if (!peerCapabilities) {
       const pendingReason = compatibilityReason && compatibilityReason !== 'Protocol negotiation pending'
-        ? compatibilityReason
+        ? VERSIONS_DIFFER
         : 'Checking that both devices run compatible versions';
       return { enabled: false, reason: pendingReason, localMode, modeOk, passOk, fileCount };
     }
     if (!capabilitiesCompatible) {
-      return { enabled: false, reason: compatibilityReason || 'Protocol incompatible with peer', localMode, modeOk, passOk, fileCount };
+      return { enabled: false, reason: VERSIONS_DIFFER, localMode, modeOk, passOk, fileCount };
     }
     const held = heldSecret();
     if (held && held.kind === 'code') {
@@ -7441,7 +7510,7 @@ function createPeerLink() {
         addActivity('transfer', 'Connection back; interrupted transfers continue once both devices are verified');
       }
       if (recovered) scheduleOfferReaskCheck();
-      setStatus(transport.relay ? 'Connected through Ephera’s relay' : 'P2P connected');
+      setStatus(transport.relay ? 'Connected through Ephera’s relay' : 'Connected');
       sendLocalCapabilities('transport open', peerId);
       // Announce our crypto mode right away (ready or not) so each side can
       // tell the person whether a passphrase is still missing.
@@ -8006,7 +8075,7 @@ function createPeerLink() {
           if (restartInFlight) {
             restartInFlight = false;
             if (E2E_STATE) E2E_STATE.restartInFlight = false;
-            setStatus('P2P connected');
+            setStatus('Connected');
           }
         }
       }
@@ -8042,7 +8111,7 @@ function createPeerLink() {
           E2E_STATE.peerProtocolVersion = null;
         }
         addActivity('warn', compatibilityReason);
-        setStatus(compatibilityReason);
+        setStatus(VERSIONS_DIFFER);
         renderPeerState();
         updateSendButton();
         if (localReady) {
@@ -8065,7 +8134,7 @@ function createPeerLink() {
         sendFingerprints();
       } else {
         addActivity('warn', compatibilityReason);
-        setStatus(compatibilityReason);
+        setStatus(VERSIONS_DIFFER);
       }
 
       renderPeerState();
@@ -8197,7 +8266,7 @@ function createPeerLink() {
       const offer = await transport.createOffer({ iceRestart: true });
       sendSignal({ sdp: offer }, peerId);
       addActivity('conn', `ICE restart triggered (${reason})`);
-      setStatus(`Reconnecting (${reason})`);
+      setStatus('Reconnecting…');
     } catch (err) {
       restartInFlight = false;
       if (E2E_STATE) E2E_STATE.restartInFlight = false;
@@ -8310,7 +8379,8 @@ function createPeerLink() {
 
         if (!cancelled && totalBytes > 0) {
           const pct = Math.min(100, Math.floor(((resumeFrom + sentBytes) / totalBytes) * 100));
-          row.setProgress(pct);
+          // A message goes in one piece, so its row has no bar, here or on the other device.
+          if (text === null) row.setProgress(pct);
           if (pct !== lastPct) {
             lastPct = pct;
             row.setStatus(`${(!inline && holdText()) || (resume ? 'Continuing' : 'Sending')} · ${pct}%`);
@@ -8437,7 +8507,7 @@ function createPeerLink() {
       if (!cancelled && localSender.cancelReason) throw new Error(String(localSender.cancelReason));
 
       row.setBytes(totalBytes || sentBytes);
-      if (totalBytes > 0) row.setProgress(100);
+      if (totalBytes > 0 && text === null) row.setProgress(100);
       row.setSpeed('');
 
       if (cancelled) {
@@ -8866,7 +8936,7 @@ function createPeerLink() {
       setStatus('Connection lost. Paused transfers continue once the other device is back.');
       return;
     }
-    setStatus(fail === 0 ? 'Sent' : `Send complete: ${ok} sent, ${fail} failed/cancelled`);
+    setStatus(fail === 0 ? 'Sent' : `${ok} sent, ${fail} not sent`);
   }
 
   function peerSupportsOffers() {
@@ -9199,6 +9269,7 @@ function createPeerLink() {
       thumbs: offer.thumbs.map((t) => ({ index: t.index, src: jpegDataUrl(t.bytes) })),
     }));
     renderInboundOfferChoices(rec);
+    row.setAwaited('Files to accept or decline', { answer: true });
     setStatus(offer.count === 1 ? 'The other device wants to send a file' : `The other device wants to send ${offer.count} files`);
     if (E2E_STATE) {
       E2E_STATE.offersShown = (E2E_STATE.offersShown || 0) + 1;
@@ -9644,7 +9715,7 @@ function createPeerLink() {
         outcome: reason,
       });
       addActivity('warn', `Inbound blocked for ${id.slice(0, 8)}: ${reason}`);
-      setStatus(reason);
+      setStatus(VERSIONS_DIFFER);
       sendPeerAbort(session.transferId);
       return;
     }
@@ -10165,7 +10236,7 @@ function createPeerLink() {
 
         if (totalExpected && totalExpected > 0) {
           const pct = Math.min(100, Math.floor(((baseOffset + bytes) / totalExpected) * 100));
-          row.setProgress(pct);
+          if (!isText) row.setProgress(pct);
           if (pct !== lastPct) {
             lastPct = pct;
             row.setStatus(`${(holdable && holdText()) || 'Receiving'} · ${pct}%${modeNote}`);
@@ -10280,7 +10351,6 @@ function createPeerLink() {
         inlineParts = null;
         if (textOnce) offerSeenOnce(row, { kind: 'message', text, bytes: 0 });
         else showReceivedMessage(row, text);
-        row.setProgress(100);
         row.setSpeed('');
         updateTransferLedgerTransfer(ledgerTransfer, {
           bytes,
@@ -11192,7 +11262,7 @@ async function handleRoomMessage(msg) {
         if (l.transport && !l.transportOpen) l.handleTransportEnded();
       }
     } else {
-      setStatus('Peer joined signaling (P2P active)');
+      setStatus('The other device is in touch with the server again');
     }
     renderPeerState();
     updateSendButton();
@@ -11233,7 +11303,7 @@ async function handleRoomMessage(msg) {
     if (l.transportOpen) {
       // Signaling presence is not authoritative once P2P is established.
       // Transport close is the source of truth.
-      setStatus('Peer left signaling (P2P active)');
+      setStatus('The other device lost the server; the two stay connected');
       return true;
     }
 
@@ -11349,7 +11419,7 @@ function handleSignalingSocketClosed() {
   // transfer. Keep the WebRTC transport alive; only renegotiation (ICE
   // restart) waits until signaling returns.
   if (anyLinkOpen()) {
-    setStatus('Signaling disconnected (P2P active)');
+    setStatus('The server is out of reach; the devices stay connected');
     scheduleSignalingReconnect();
     return;
   }
@@ -11506,7 +11576,7 @@ async function attemptSignalingReconnect() {
           // A room made again has no room number: the code shown gets a new one.
           if (hostJoinCode) requestJoinCode();
 
-          setStatus('Signaling reconnected');
+          setStatus('In touch with the server again');
           addActivity('conn', 'Signaling reconnect succeeded');
           finish(true);
           return;
@@ -11892,7 +11962,7 @@ async function sendSelectedFile() {
   const seenOnce = seenOnceWanted();
   const gate = seenOnce ? getPageSendGate(seenOnceGateOptions()) : getPageSendGate();
   if (!gate.enabled) {
-    setStatus(gate.reason || 'Send blocked');
+    setStatus(gate.reason || 'Not ready to send');
     return;
   }
   const shown = seenOnce ? await showKinds(pendingOutboundEntries) : null;
@@ -12098,6 +12168,7 @@ function offerSeenOnce(row, item) {
     primary: true,
     onClick: () => { openSeenOnce(item); },
   }]);
+  row.setAwaited(words.waiting);
   if (E2E_STATE) E2E_STATE.seenOnceWaiting = seenOnceHeld.size;
 }
 
@@ -12357,7 +12428,7 @@ async function sendRecording(file) {
   const targets = sendTargets();
   const gate = getPageSendGate(RECORDING_GATE);
   if (recordingSending || !gate.enabled || !targets.length || targets.some((l) => !l.transport)) {
-    if (!recordingSending) setStatus(gate.reason || 'Send blocked');
+    if (!recordingSending) setStatus(gate.reason || 'Not ready to send');
     return;
   }
   recordingSending = true;
@@ -12375,7 +12446,7 @@ async function sendRecording(file) {
     const ready = getPageSendGate(RECORDING_GATE);
     const now = sendTargets().filter((l) => l.transport);
     if (!ready.enabled || !now.length) {
-      setStatus(ready.reason || 'Send blocked');
+      setStatus(ready.reason || 'Not ready to send');
       return;
     }
     sendSeenOnce(entriesToSend(entries, check, 'files').map((entry) => ({ ...entry, show: kind })), now, sendWeight());
@@ -12853,6 +12924,7 @@ function inviteToWatch(l, hasSound) {
     { label: 'Watch', title: 'Watch the other device’s screen', primary: true, onClick: () => { watchScreen(l); } },
     { label: 'No thanks', title: 'Do not watch', onClick: () => { declineScreen(l); } },
   ]);
+  st.row.setAwaited('A screen to watch', { answer: true });
   tellArrival('screen');
   if (E2E_STATE) E2E_STATE.screenInvited = (E2E_STATE.screenInvited || 0) + 1;
   renderScreenButton();
@@ -14383,7 +14455,7 @@ const INBOUND_ATTEMPT_WAIT_MS = 60 * 1000;
 const OFFLINE_ROOM_ID = 'offline';
 // How long a second device makes its code again while the first one has not used it.
 const OFFLINE_ANSWER_LIFE_MS = 2 * 60 * 1000;
-const OFFLINE_FAILED_TEXT = 'Check that both devices are on the same Wi-Fi, or one on the other’s hotspot. Some public Wi-Fi keeps devices apart; a phone’s hotspot does not. Then swap codes again.';
+const OFFLINE_FAILED_TEXT = 'Check that both devices are on the same Wi\u2011Fi, or one on the other’s hotspot. Some public Wi\u2011Fi keeps devices apart; a phone’s hotspot does not. Then swap codes again.';
 const OFFLINE_SCAN = {
   video: offlineCameraEl,
   apply: readScannedOfflineCode,
@@ -14846,7 +14918,10 @@ function cleanup() {
   fileInput.value = '';
   if (sendWeightInput) sendWeightInput.value = '1';
   if (sendWeightValue) sendWeightValue.textContent = '1';
-  if (transfersEl) transfersEl.textContent = '';
+  if (transfersEl) {
+    for (const el of [...awaited.keys()]) if (transfersEl.contains(el)) setAwaited(el);
+    transfersEl.textContent = '';
+  }
   updateSendButton();
   syncReceiveDestinationUI();
   if (passphraseInput) {
@@ -15019,8 +15094,13 @@ for (let i = 0; i < returnLandingEls.length; i++) {
   });
 }
 
-window.addEventListener('ephera:open-dashboard', () => {
+window.addEventListener('ephera:open-dashboard', (event) => {
   requestDashboardView();
+  // "Join with a code" on the landing page: straight to where the code is typed.
+  if (event.detail && event.detail.join && joinCodeInput) {
+    joinCodeInput.scrollIntoView({ block: 'center' });
+    joinCodeInput.focus({ preventScroll: true });
+  }
 });
 
 window.addEventListener('ephera:return-landing', () => {
@@ -15064,9 +15144,9 @@ function handleFolderSelectionChange() {
   setPendingOutboundEntries(entries, source);
 
   if (!supportsFolderUpload && entries.length > 0) {
-    setStatus('Folder upload metadata unavailable in this browser. Staged as regular files.');
+    setStatus('This browser does not say which folder they are in, so they go as single files');
   } else if (supportsFolderUpload && source !== 'folder' && entries.length > 0) {
-    setStatus('Folder hierarchy metadata unavailable for this selection. Staged as regular files.');
+    setStatus('This browser does not say which folder they are in, so they go as single files');
   }
 
   if (fileInput) {
@@ -15132,7 +15212,7 @@ async function handleSendDrop(event) {
   }
 
   if (!Array.isArray(entries) || entries.length < 1) {
-    setStatus('No dropped payloads detected. Use Choose Files or Choose Folder.');
+    setStatus('Nothing there that can be sent. Use Choose files or Choose a folder.');
     return;
   }
 
@@ -15217,6 +15297,7 @@ function readSingleLink(text) {
 
 function showReceivedMessage(row, text) {
   tellArrival('message');
+  row.setAwaited('A message arrived');
   row.setMessage(text);
   row.setStatus('Received');
   // Replaces the line about where an arriving file goes, set before this was known.
@@ -15312,7 +15393,7 @@ function renderNearby(state) {
       : `Waiting for ${state.asking.name} to answer…`;
   } else {
     status = state.self ? `This device appears as ${state.self.name}.` : '';
-    if (state.peers.length === 0) status += ' No other device here yet: open Ephera on it, on the same Wi-Fi.';
+    if (state.peers.length === 0) status += ' No other device here yet: open Ephera on it, on the same Wi\u2011Fi.';
   }
   nearbyStatusEl.textContent = `${state.note} ${status}`.trim();
 
@@ -15325,6 +15406,7 @@ function renderNearby(state) {
     nearbyAcceptBtn.hidden = asked.accepted;
     nearbyDeclineBtn.hidden = asked.accepted;
   }
+  setAwaited(nearbyRequestEl, asked && !asked.accepted ? 'A device wants to connect' : '', { answer: true });
 
   const busy = !!(state.asking || state.asked);
   nearbyListEl.replaceChildren(...state.peers.map((peer) => {
@@ -15419,7 +15501,7 @@ if (folderInput) folderInput.onchange = handleFolderSelectionChange;
 if (pickSendFolderBtn) {
   pickSendFolderBtn.onclick = () => {
     if (!folderInput || !detectSenderFolderUploadCapable()) {
-      setStatus('Folder picker unavailable');
+      setStatus('This browser cannot choose a folder');
       return;
     }
     try { folderInput.click(); } catch {}
@@ -15620,7 +15702,7 @@ function enteredRoomAsGuest() {
   createRoomBtn.disabled = true;
   joinRoomBtn.disabled = true;
   disconnectBtn.disabled = false;
-  setStatus('Joined room, waiting for offer');
+  setStatus('Joined the room. Waiting for the other device…');
   if (E2E_STATE) E2E_STATE.signaling = 'room-joined';
 
   // E2E automation: signal "ready" without requiring a folder picker.
@@ -15937,7 +16019,7 @@ if (launchpadHostBtn) {
   launchpadHostBtn.onclick = () => {
     if (roomEntryInFlight) return;
     if (createRoomBtn.disabled || activeRoomId || link.transportOpen || (ws && ws.readyState === WebSocket.OPEN)) {
-      setStatus('Already connected. Disconnect first to host a new session.');
+      setStatus('Already in a room. Leave it first to start another.');
       return;
     }
 
@@ -15955,7 +16037,7 @@ if (launchpadJoinBtn) {
   launchpadJoinBtn.onclick = () => {
     if (roomEntryInFlight) return;
     if (joinRoomBtn.disabled || activeRoomId || link.transportOpen || (ws && ws.readyState === WebSocket.OPEN)) {
-      setStatus('Already connected. Disconnect first to join another session.');
+      setStatus('Already in a room. Leave it first to join another.');
       return;
     }
 
@@ -15981,12 +16063,12 @@ if (copyInvitePackageBtn) {
   copyInvitePackageBtn.onclick = async () => {
     const text = buildInvitePackageText();
     if (!text) {
-      setStatus('Create a room first to generate invite package');
+      setStatus('Create a room first');
       return;
     }
     try {
       const ok = await copyText(text);
-      setStatus(ok ? 'Invite package copied' : 'Copy failed');
+      setStatus(ok ? 'Invite copied' : 'Copy failed');
     } catch {
       setStatus('Copy failed');
     }
@@ -15996,7 +16078,7 @@ if (copyInvitePackageBtn) {
 if (pasteInvitePackageBtn) {
   pasteInvitePackageBtn.onclick = async () => {
     if (!(navigator.clipboard && typeof navigator.clipboard.readText === 'function')) {
-      setStatus('Clipboard read unavailable. Paste package manually.');
+      setStatus('This browser does not let a page read what you copied. Paste the invite into the box yourself.');
       return;
     }
     try {
@@ -16009,7 +16091,7 @@ if (pasteInvitePackageBtn) {
       setInvitePackageState('Pasted. Press Join.', true);
       setStatus('Invite pasted');
     } catch {
-      setStatus('Clipboard read blocked. Paste package manually.');
+      setStatus('Reading what you copied was not allowed. Paste the invite into the box yourself.');
     }
   };
 }
@@ -16032,28 +16114,28 @@ if (showInviteQrBtn) {
   showInviteQrBtn.onclick = async () => {
     const payload = getInviteQrPayload();
     if (!payload) {
-      setStatus('Create a room first to generate invite QR');
-      setQrPairingState('Invite QR unavailable until room + key are set.', false);
+      setStatus('Create a room first');
+      setQrPairingState('Create a room first.', false);
       return;
     }
     const ok = await renderInviteQr(payload);
-    if (ok === true) setStatus('Invite QR ready');
-    else if (ok === false) setStatus('Failed to render invite QR');
+    if (ok === true) setStatus('QR code shown');
+    else if (ok === false) setStatus('The QR code could not be drawn');
   };
 }
 
 if (clearInviteQrBtn) {
   clearInviteQrBtn.onclick = () => {
     clearInviteQr();
-    setQrPairingState('Invite QR cleared.', null);
-    setStatus('Invite QR cleared');
+    setQrPairingState('QR code hidden.', null);
+    setStatus('QR code hidden');
   };
 }
 
 if (scanQrImageBtn) {
   scanQrImageBtn.onclick = () => {
     if (!scanQrImageInput) {
-      setQrPairingState('QR image picker unavailable.', false);
+      setQrPairingState('This browser cannot choose a picture here.', false);
       return;
     }
     warmUpQrReader();
@@ -16068,8 +16150,8 @@ if (scanQrImageInput) {
       : null;
     try {
       const ok = await scanQrFromImageFile(file);
-      if (ok) setStatus('QR image scanned');
-      else setStatus('QR image scan failed');
+      if (ok) setStatus('QR code read');
+      else setStatus('The QR code was not read');
     } finally {
       try { scanQrImageInput.value = ''; } catch {}
     }
@@ -16079,14 +16161,14 @@ if (scanQrImageInput) {
 if (startQrCameraBtn) {
   startQrCameraBtn.onclick = async () => {
     const ok = await startQrCameraScan();
-    setStatus(ok ? 'Camera scan started' : 'Camera scan unavailable');
+    setStatus(ok ? 'Scanning with the camera' : 'The camera could not be started');
   };
 }
 
 if (stopQrCameraBtn) {
   stopQrCameraBtn.onclick = () => {
     stopQrCamera();
-    setStatus('Camera scan stopped');
+    setStatus('Camera off');
   };
 }
 
@@ -16376,7 +16458,7 @@ function chooseReceiveDiscard() {
     l.sendReadySignal();
     l.refreshInboundOfferChoices();
   }
-  setStatus('Ready to receive (discarding)');
+  setStatus('Ready to receive (test only)');
 }
 
 if (pickReceiveFolderBtn) pickReceiveFolderBtn.onclick = () => { chooseReceiveFolder(); };

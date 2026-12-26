@@ -20,6 +20,12 @@
   --inset: #07121e;
   --hover: rgba(255, 255, 255, 0.07);
 
+  /* From one card to the next, from the edge of a card to what is in it, and the longest
+     line of text. */
+  --gap: 20px;
+  --pad: clamp(18px, 1rem + 1.2vw, 26px);
+  --measure: 46rem;
+
   --line: rgba(160, 205, 235, 0.15);
   --line-strong: rgba(160, 205, 235, 0.3);
   --line-bright: rgba(160, 205, 235, 0.46);
@@ -58,9 +64,6 @@
      this site (fonts.css). */
   --font-sans: system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
-
-  /* Consumed by preloader.css. */
-  --premium-font-mono: "IBM Plex Mono", ui-monospace, monospace;
 }
 
 /* Stage 40: the app follows the device. Light when it is set to light, and stronger lines
@@ -179,6 +182,21 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Where the browser can: a heading breaks into even lines, and no text ends on one word
+   alone. */
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p,
+li,
+dd,
+label {
+  text-wrap: pretty;
+}
+
 [hidden] {
   display: none !important;
 }
@@ -203,14 +221,12 @@ body {
 
 /* ---------- Shell modes ---------- */
 
-/* Landing: the React page owns the whole viewport. */
+/* Landing: the React page owns the whole viewport and paints its own ground
+   (landing-react.css). This is the colour past its ends, where a phone lets the page be
+   pulled further. */
 body.body-shell-landing {
   min-height: 100vh;
-  background:
-    radial-gradient(circle at 12% 14%, rgba(67, 182, 255, 0.16), transparent 24%),
-    radial-gradient(circle at 86% 10%, rgba(95, 228, 255, 0.14), transparent 20%),
-    radial-gradient(circle at 50% 110%, rgba(35, 178, 255, 0.1), transparent 30%),
-    linear-gradient(180deg, #030a11 0%, #06111b 42%, #071520 100%);
+  background: #060d16;
   color: #eff7ff;
 }
 
@@ -221,11 +237,6 @@ body.body-shell-landing {
   margin: 0;
   padding: 0;
   color: #f2f8ff;
-  background:
-    radial-gradient(circle at 10% 14%, rgba(24, 108, 191, 0.28), transparent 26%),
-    radial-gradient(circle at 88% 12%, rgba(0, 212, 255, 0.16), transparent 24%),
-    radial-gradient(circle at 50% 110%, rgba(23, 211, 170, 0.14), transparent 30%),
-    linear-gradient(180deg, #020617 0%, #04101a 52%, #020915 100%);
 }
 
 .app.app-shell-landing .topbar,
@@ -238,7 +249,6 @@ body.body-shell-landing {
   z-index: 1;
   display: block;
   min-height: 100svh;
-  margin-top: 22px;
 }
 
 .app.app-shell-landing #landing-react-root {
@@ -258,13 +268,27 @@ html.ephera-opens-dashboard .landing-shell {
 /* Stage 42: a page in another language keeps its words out of sight until they read in it
    (preloader-boot.js, client/i18n.js); the intro's picture plays meanwhile. */
 html.translating main.app,
-html.translating .ephera-preloader :is(.ephera-preloader-skip, .ephera-preloader-meta, .ephera-preloader-tagline, .ephera-preloader-sequence, .ephera-preloader-status, .ephera-preloader-foot) {
+html.translating .ephera-preloader :is(.ephera-preloader-skip, .ephera-preloader-tagline, .ephera-preloader-status) {
   visibility: hidden;
 }
 
 /* Devanagari joins the letters of a word along one line: spaced apart, the words break. */
 html:lang(hi) :not([translate="no"], [translate="no"] *) {
   letter-spacing: 0 !important;
+}
+
+/* Its marks stand above and below the letters: in lines as close as an English heading's they
+   run into each other. */
+html:lang(hi) :is(h1, h2, h3, h4) {
+  line-height: 1.32;
+}
+
+/* Firefox on Linux takes the system's font for Hindi, which has no Latin letters: "Ephera" or
+   the name of a file then came from any other font, too thin. */
+@supports (-moz-appearance: none) {
+  html:lang(hi) {
+    --font-sans: "Noto Sans", system-ui, sans-serif;
+  }
 }
 
 /* Dashboard: quiet, dark, readable. */
@@ -292,7 +316,7 @@ body.body-shell-dashboard {
   margin: 0 auto;
   padding: 20px 20px 56px;
   display: grid;
-  gap: 20px;
+  gap: var(--gap);
 }
 
 /* ---------- Top bar ---------- */
@@ -304,11 +328,9 @@ body.body-shell-dashboard {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 10px 20px;
+  padding: 10px max(20px, calc(50% - 500px));
   border-bottom: var(--hairline) solid var(--line);
-  background: color-mix(in srgb, var(--bg) 90%, transparent);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  background: var(--bg);
 }
 
 .topbar-brand {
@@ -403,6 +425,14 @@ body.body-shell-dashboard {
   align-items: center;
   gap: 8px;
   flex: none;
+}
+
+/* A quiet button has no edge to see: at the end of a row, its words end where the row does. */
+.topbar-actions,
+.card-head-side > .btn-quiet,
+.devices-head > .btn-quiet,
+.sheet-head > .btn-quiet {
+  margin-right: -16px;
 }
 
 /* A button's shorter label, for a narrow bar. Each label is a whole phrase, because another
@@ -532,10 +562,6 @@ body.body-shell-dashboard {
 }
 
 /* ---------- Sealed files (Stage 45) ---------- */
-
-.sheet-narrow {
-  width: min(100%, 560px);
-}
 
 .seal-step {
   display: grid;
@@ -872,6 +898,10 @@ body.body-shell-dashboard {
   min-width: 0;
 }
 
+.sheet-narrow {
+  width: min(100%, 560px);
+}
+
 .sheet-head,
 .sheet-tools,
 .sheet-foot {
@@ -897,6 +927,12 @@ body.body-shell-dashboard {
 
 .sheet-foot {
   justify-content: flex-end;
+}
+
+/* A quiet button on its own begins where the text above it does. */
+#note-again {
+  justify-self: start;
+  margin-left: -16px;
 }
 
 .sheet-stage {
@@ -1059,12 +1095,11 @@ body.body-shell-dashboard {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: 4px 12px;
 }
 
-.message-actions .hint {
-  flex: 1 1 12rem;
-  margin: 0;
+.message-actions > .check {
+  flex: 1 1 0;
 }
 
 /* Installing Ephera as an app is offered before there is a room, never while one is open. */
@@ -1183,6 +1218,15 @@ body.body-shell-dashboard {
   color: var(--text-soft);
 }
 
+/* 8px above its field, whatever the distance between the rest. */
+:is(.card, .security-body) > .field-label {
+  margin-bottom: -6px;
+}
+
+:is(.invite-main, .panel-body) > .field-label {
+  margin-bottom: -2px;
+}
+
 .shell select {
   min-height: var(--tap);
   padding: 8px 36px 8px 12px;
@@ -1275,12 +1319,73 @@ body.body-shell-dashboard {
   cursor: pointer;
 }
 
-.check input {
+/* Each is a full tap tall, so in a card they stand closer than the rest. */
+.card > .check {
+  margin-block: -5px;
+}
+
+.panel-body > .check {
+  margin-block: -3px;
+}
+
+/* The box to tick, drawn here: the browsers' own is grey in the dark and differs in each. */
+.check input,
+.device-pick input {
+  appearance: none;
+  display: grid;
+  place-items: center;
   flex: none;
   width: 20px;
   height: 20px;
   margin: 1px 0 0;
-  accent-color: var(--accent);
+  border: 1.5px solid color-mix(in srgb, var(--text-dim) 80%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--inset) 40%, var(--surface));
+  cursor: inherit;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.check input::before,
+.device-pick input::before {
+  content: "";
+  width: 10px;
+  height: 5px;
+  margin-top: -3px;
+  border: solid var(--accent-ink);
+  border-width: 0 0 2px 2px;
+  transform: rotate(-45deg) scale(0);
+  transition: transform 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+:is(.check, .device-pick) input:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+:is(.check, .device-pick) input:checked::before {
+  transform: rotate(-45deg);
+}
+
+:is(.check, .device-pick) input:disabled {
+  opacity: 0.5;
+}
+
+@media (hover: hover) {
+  :is(.check, .device-pick):hover input:enabled {
+    border-color: var(--accent);
+  }
+}
+
+/* A person's own colours come first: there the browser draws the box. */
+@media (forced-colors: active) {
+  .check input,
+  .device-pick input {
+    appearance: auto;
+  }
+
+  :is(.check, .device-pick) input::before {
+    content: none;
+  }
 }
 
 .shell input[type="range"] {
@@ -1306,9 +1411,19 @@ body.body-shell-dashboard {
   letter-spacing: -0.015em;
 }
 
+/* 2px under its label in every card, also where the two stand in the card's own grid. */
+.card > .eyebrow + .card-title {
+  margin-top: -12px;
+}
+
 .card-copy {
   margin: 0;
   color: var(--text-soft);
+}
+
+:is(.card-copy, .hint, .fine, .guide-detail, .footer p),
+#security-card > p {
+  max-width: var(--measure);
 }
 
 .hint,
@@ -1400,7 +1515,7 @@ body.body-shell-dashboard {
 .guide {
   display: grid;
   gap: 14px;
-  padding: 4px 2px 0;
+  padding-top: 4px;
 }
 
 .stepper {
@@ -1479,7 +1594,6 @@ body.body-shell-dashboard {
 }
 
 .guide-detail {
-  max-width: 68ch;
   margin: 0;
   color: var(--text-soft);
   font-size: 1.02rem;
@@ -1488,6 +1602,49 @@ body.body-shell-dashboard {
 .guide .status-line {
   font-size: 0.85rem;
   color: var(--text-dim);
+}
+
+/* To what has arrived out of sight: over the foot of the page, and over a call's window where the
+   two would meet. */
+.way-there {
+  --foot: max(16px, env(safe-area-inset-bottom));
+  position: fixed;
+  z-index: 19;
+  bottom: calc(var(--foot) + var(--call-room, 0px));
+  left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  translate: -50%;
+  box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.55);
+  animation: rise-in 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+}
+
+.way-there::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.way-there[data-up]::after {
+  margin-top: 4px;
+  transform: rotate(-135deg);
+}
+
+@media (min-width: 1200px) {
+  .way-there {
+    bottom: var(--foot);
+  }
+}
+
+/* Where it stops: a little below the top, and clear of the bar there. */
+.transfer,
+.nearby-request {
+  scroll-margin-top: max(130px, 22vh);
 }
 
 .status-line:has(> #status:empty) {
@@ -1500,7 +1657,7 @@ body.body-shell-dashboard {
   display: grid;
   gap: 14px;
   min-width: 0;
-  padding: clamp(18px, 1rem + 1.2vw, 26px);
+  padding: var(--pad);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-lg);
   background: linear-gradient(180deg, var(--surface-top), var(--surface));
@@ -1509,7 +1666,7 @@ body.body-shell-dashboard {
 
 .card-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 14px;
@@ -1533,6 +1690,12 @@ body.body-shell-dashboard {
 
 #security-card[data-compact="true"] {
   padding-block: 12px;
+}
+
+/* One line on its own; with the security code or the checks under it, it ends as any other
+   card does. */
+#security-card[data-compact="true"]:has(> :is(.security-code, .security-pq, .security-scan):not([hidden])) {
+  padding-bottom: var(--pad);
 }
 
 #security-card[data-compact="true"] .security-body,
@@ -1604,7 +1767,7 @@ body.body-shell-dashboard {
 
 .stage {
   display: grid;
-  gap: 20px;
+  gap: var(--gap);
   min-width: 0;
 }
 
@@ -1614,23 +1777,64 @@ body.body-shell-dashboard {
 }
 
 /* Side by side, connecting without internet sits under Start a room, beside the taller Join
-   a room. With no server it goes first, across the row; on a phone the order is the page's. */
+   a room, whose box for the invite takes what height is left. Hide my address takes its place
+   where it goes first, with no server, and where it is not offered, in Tor Browser. On a
+   phone the order is the page's. */
 @media (min-width: 861px) {
-  .stage-connect:not([data-no-server="true"]) {
+  .stage-connect {
     grid-template-areas:
       "nearby nearby"
       "host join"
       "offline join"
-      "hide hide"
-      "sealed sealed";
+      "hide hide";
+    grid-template-rows: auto auto 1fr;
   }
 
-  .stage-connect:not([data-no-server="true"]) .card-nearby { grid-area: nearby; }
-  .stage-connect:not([data-no-server="true"]) #host-card { grid-area: host; }
-  .stage-connect:not([data-no-server="true"]) #join-card { grid-area: join; align-self: stretch; align-content: start; }
-  .stage-connect:not([data-no-server="true"]) .card-offline { grid-area: offline; }
-  .stage-connect:not([data-no-server="true"]) .hide-address { grid-area: hide; }
-  .stage-connect:not([data-no-server="true"]) .card-sealed { grid-area: sealed; }
+  .stage-connect[data-no-server="true"] {
+    grid-template-areas:
+      "offline offline"
+      "nearby nearby"
+      "host join"
+      "hide join";
+    grid-template-rows: auto auto auto 1fr;
+  }
+
+  .stage-connect:has(> .card-offline[hidden]) {
+    grid-template-areas:
+      "nearby nearby"
+      "host join"
+      "hide join";
+    grid-template-rows: auto auto 1fr;
+  }
+
+  .stage-connect .card-nearby { grid-area: nearby; }
+  .stage-connect #host-card { grid-area: host; }
+  .stage-connect #join-card { grid-area: join; }
+  .stage-connect .card-offline { grid-area: offline; align-self: stretch; }
+  .stage-connect .hide-address { grid-area: hide; align-self: stretch; }
+
+  #join-card {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+  }
+
+  #invite-package-input {
+    flex: 1 0 auto;
+  }
+}
+
+/* Its four buttons stand two by two, the second column never narrower than its words. The
+   narrowest phones have no room for that: there they wrap. */
+@media (min-width: 861px), (min-width: 346px) and (max-width: 560px) {
+  #join-card > .actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(max-content, 1fr);
+  }
+
+  #join-card > .actions > .btn {
+    padding-inline: 10px;
+  }
 }
 
 /* Stage 32: nearby devices, across the whole row above the two choices. */
@@ -1648,17 +1852,41 @@ body.body-shell-dashboard {
   order: -1;
 }
 
-/* Stage 45: sealed files need no room, so they come last, across the row. */
-.card-sealed {
-  grid-column: 1 / -1;
+/* Stage 45: sealed files need no room, so they come after connecting, beside what opens once
+   a device is connected (Stage 48). The lines of the two cards keep level: label, title,
+   text, buttons, note. With only one of them there, it has the row. */
+.card-pair {
+  display: grid;
+  gap: var(--gap);
+  min-width: 0;
+}
+
+@media (min-width: 861px) {
+  .card-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 14px;
+  }
+
+  .card-pair > .card {
+    grid-row: 1 / span 5;
+    grid-template-rows: subgrid;
+  }
+
+  .card-pair > [hidden] + .card {
+    grid-column: 1 / -1;
+  }
+
+  .card-pair .actions {
+    align-content: start;
+  }
 }
 
 /* Stage 37: across the row under the two choices, before connecting. */
 .hide-address {
   grid-column: 1 / -1;
-  padding: 14px 18px;
+  padding: calc(var(--pad) - 10px) var(--pad) var(--pad);
   border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--inset);
 }
 
@@ -1666,17 +1894,9 @@ body.body-shell-dashboard {
   margin: 4px 0 0;
 }
 
-.nearby-visible {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.9rem;
-  color: var(--text-soft);
-}
-
 .nearby-list {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.75rem, 1fr));
   gap: 10px;
   margin: 0;
   padding: 0;
@@ -1696,11 +1916,17 @@ body.body-shell-dashboard {
 
 .nearby-device {
   display: grid;
+  flex: 1 1 8.75rem;
+  justify-content: start;
   justify-items: start;
   gap: 2px;
-  min-width: 10rem;
   padding: 10px 14px;
   text-align: left;
+}
+
+/* With its Cancel beside it. */
+.nearby-list li:has([data-cancel]) {
+  grid-column: span 2;
 }
 
 .nearby-device-kind {
@@ -1741,7 +1967,7 @@ body.body-shell-dashboard {
 .join-code-entry,
 .join-code-box {
   display: grid;
-  gap: 6px;
+  gap: 8px;
 }
 
 .join-code-box {
@@ -1776,17 +2002,19 @@ body.body-shell-dashboard {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 300px);
   gap: 24px;
-  align-items: start;
 }
 
 .invite-main,
 .invite-qr {
   display: grid;
+  align-content: start;
   gap: 10px;
   min-width: 0;
 }
 
+/* As tall as what is beside it, with the code, or the button that shows it, in the middle. */
 .invite-qr {
+  align-content: center;
   padding: 16px;
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-md);
@@ -1802,6 +2030,15 @@ body.body-shell-dashboard {
   image-rendering: pixelated;
 }
 
+.invite-qr .actions {
+  justify-content: center;
+}
+
+.invite-qr :is(.fine, .hint) {
+  text-align: center;
+  text-wrap: balance;
+}
+
 #clear-invite-qr:disabled {
   display: none;
 }
@@ -1809,6 +2046,7 @@ body.body-shell-dashboard {
 /* The code, or the camera that reads the other one, leads. */
 .offline-grid {
   grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  align-items: center;
 }
 
 /* ---------- Encryption ---------- */
@@ -1858,6 +2096,11 @@ details[open] > summary::before {
   transform: rotate(45deg);
 }
 
+/* Closed at the end of its card, a line a full tap tall leaves room enough below its words. */
+#security-more:not([open]) {
+  margin-bottom: calc(10px - var(--pad));
+}
+
 .disclosure[open] {
   display: grid;
   gap: 10px;
@@ -1869,8 +2112,45 @@ details[open] > summary::before {
 .transfer-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
-  align-items: start;
+  gap: var(--gap);
+}
+
+/* Side by side, Receive ends where Send does: its choices take what height is left, its state
+   stands last. In a card of half the width a row of buttons runs from edge to edge, each as
+   wide as the next where their words allow it. */
+@media (min-width: 861px) {
+  #receive-card {
+    display: flex;
+    flex-direction: column;
+  }
+
+  #receive-card .choices {
+    flex: 1 1 auto;
+    max-height: 27rem;
+  }
+
+  #receive-destination-state {
+    margin-top: auto;
+  }
+
+  :is(#host-card, .stage-connect:not([data-no-server="true"]) .card-offline, #sealed-card,
+    #sealed-card:not([hidden]) + #live-soon, #send-card) > .actions > .btn {
+    flex: 1 1 0;
+    min-width: fit-content;
+    padding-inline: 12px;
+  }
+}
+
+/* Send's four, once photos are chosen, the same way. */
+@media (min-width: 861px), (min-width: 380px) and (max-width: 740px) {
+  #send-card > .actions:has(> #edit-photos:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(max-content, 1fr);
+  }
+
+  #send-card > .actions:has(> #edit-photos:not([hidden])) > .btn {
+    padding-inline: 10px;
+  }
 }
 
 /* Live, with its messages, runs under Receive and Send. */
@@ -1885,6 +2165,7 @@ details[open] > summary::before {
 
 .choice {
   display: grid;
+  align-content: center;
   gap: 2px;
   width: 100%;
   min-height: 60px;
@@ -1908,7 +2189,7 @@ details[open] > summary::before {
   width: 18px;
   height: 18px;
   margin-top: -9px;
-  border: 2px solid var(--line-strong);
+  border: 2px solid color-mix(in srgb, var(--text-dim) 70%, transparent);
   border-radius: 50%;
 }
 
@@ -1948,10 +2229,6 @@ details[open] > summary::before {
   background: radial-gradient(circle, var(--ok) 0 45%, transparent 50%);
 }
 
-.choice-quiet {
-  background: transparent;
-}
-
 /* Saving straight to a folder is only offered where the browser can do it. */
 #pick-receive-folder:disabled {
   display: none;
@@ -1960,6 +2237,7 @@ details[open] > summary::before {
 .dropzone {
   display: grid;
   place-items: center;
+  align-content: center;
   gap: 4px;
   min-height: 132px;
   padding: 20px;
@@ -2405,13 +2683,14 @@ body[data-drop]::after {
 }
 
 .advanced-summary {
-  flex-wrap: wrap;
-  padding: 12px 18px;
+  padding: 12px var(--pad);
   color: var(--text);
 }
 
+/* Where the two do not fit on one line, this one gives way. */
 .advanced-hint {
-  margin-left: auto;
+  flex: 1 1 0;
+  text-align: end;
   font-size: 0.82rem;
   font-weight: 500;
   color: var(--text-dim);
@@ -2420,7 +2699,7 @@ body[data-drop]::after {
 .advanced-body {
   display: grid;
   gap: 0;
-  padding: 0 18px 10px;
+  padding: 0 var(--pad) 10px;
 }
 
 .panel {
@@ -2623,7 +2902,12 @@ body[data-drop]::after {
 
 /* Activity */
 
+.activity-kinds {
+  gap: 0 20px;
+}
+
 .activity-kinds .check {
+  align-items: center;
   padding: 0;
 }
 
@@ -2674,7 +2958,7 @@ body[data-drop]::after {
 .footer {
   display: grid;
   gap: 4px;
-  padding: 8px 2px 0;
+  padding-top: 8px;
   font-size: 0.85rem;
   color: var(--text-dim);
 }
@@ -2706,6 +2990,10 @@ body[data-drop]::after {
 /* ---------- Privacy and Terms (Stage 44) ---------- */
 
 /* privacy.html and terms.html: the app's bar and colours, and one column to read. */
+.doc .topbar {
+  padding-inline: max(20px, calc(50% - 22rem));
+}
+
 .doc .topbar-brand {
   min-height: var(--tap);
   color: inherit;
@@ -2823,6 +3111,7 @@ body[data-drop]::after {
 
   .topbar-actions {
     gap: 6px;
+    margin-right: -10px;
   }
 
   .topbar-actions .btn {
@@ -2831,14 +3120,25 @@ body[data-drop]::after {
 }
 
 @media (max-width: 560px) {
+  :root {
+    --gap: 16px;
+  }
+
   .shell {
-    gap: 16px;
     padding: 14px 12px 40px;
   }
 
   .topbar {
     gap: 8px 10px;
     padding: 8px 12px;
+  }
+
+  .topbar-actions {
+    margin-right: -8px;
+  }
+
+  .topbar-actions .btn-quiet {
+    padding-inline: 8px;
   }
 
   /* Phones install from the browser's own prompt and menu: the bar has no room for it. */
@@ -2850,11 +3150,14 @@ body[data-drop]::after {
     padding: 6px 12px;
   }
 
+  /* The step at hand says its name and takes the room; with none at hand, all four share it. */
   .stepper {
+    display: flex;
     gap: 6px;
   }
 
   .step {
+    flex: none;
     justify-content: center;
     padding: 6px;
   }
@@ -2863,30 +3166,91 @@ body[data-drop]::after {
     display: none;
   }
 
-  .stepper {
-    grid-template-columns: auto auto auto auto;
-    justify-content: start;
+  .step.is-active {
+    flex: 1 1 auto;
+    justify-content: flex-start;
   }
 
-  .step.is-active {
-    padding: 6px 12px 6px 6px;
+  .stepper:not(:has(.is-active)) .step {
+    flex: 1 1 0;
   }
 
   .actions > .btn,
   .field-row > .btn,
-  .transfer-actions > .btn {
+  .transfer-actions > .btn,
+  .message-actions > .btn {
+    flex: 1 1 0;
+    min-width: fit-content;
+  }
+
+  .message-actions > .check {
+    flex: 1 1 100%;
+  }
+
+  /* A window's buttons fill the row: one of them all of it, four stand two by two. */
+  .sheet-foot {
+    align-items: stretch;
+  }
+
+  .sheet-foot > .btn {
+    flex: 1 1 40%;
+  }
+
+  #note-again {
+    justify-self: stretch;
+    margin-left: 0;
+  }
+
+  .card-head {
+    column-gap: 10px;
+  }
+
+  #speed-limit {
+    padding: 8px 30px 8px 10px;
+  }
+
+  .card-head-side > .btn-quiet {
+    margin-right: -10px;
+    padding-inline: 10px;
+  }
+
+  /* The label has the row to itself, and the chip stands at the end of the title's line. */
+  .card-head:has(> .chip) {
+    row-gap: 8px;
+  }
+
+  .card-head:has(> .chip) > div {
+    display: contents;
+  }
+
+  .card-head:has(> .chip) .eyebrow {
+    flex: 1 1 100%;
+    margin-bottom: -8px;
+  }
+
+  .card-head:has(> .chip) .card-title {
     flex: 1 1 auto;
+  }
+
+  /* A short name leaves its buttons room on its own line, at the end of it. */
+  .transfer-title {
+    flex-basis: auto;
+    max-width: calc(100% - 4.5rem);
+  }
+
+  .transfer-actions {
+    margin-left: auto;
+  }
+
+  /* Folded, what it says and its Details have a row of their own, one at each end. */
+  #security-card[data-compact="true"] .card-head-side {
+    flex: 1 1 100%;
+    justify-content: space-between;
   }
 
   /* Give a field the whole row; its buttons share the next one. */
   .field-row > input {
     flex-basis: 100%;
-  }
-
-  .advanced-summary,
-  .advanced-body {
-    padding-left: 14px;
-    padding-right: 14px;
   }
 
   .advanced-hint {
@@ -2925,7 +3289,7 @@ body[data-drop]::after {
 #invite-card,
 #offline-pair-card,
 #security-card,
-#live-soon,
+.card-pair > .card,
 .transfer-grid > .card,
 #transfers-card,
 .transfer,
@@ -2942,7 +3306,7 @@ body[data-drop]::after {
 
 .stage-connect > :nth-child(3),
 .transfer-grid > :nth-child(3),
-#live-soon {
+.card-pair > [hidden] + .card {
   --i: 2;
 }
 
@@ -2951,7 +3315,9 @@ body[data-drop]::after {
   --i: 3;
 }
 
-.stage-connect > :nth-child(n + 5) {
+.stage-connect > :nth-child(5),
+.card-pair > :not([hidden]),
+.card-pair > :not([hidden]) + .card {
   --i: 4;
 }
 
@@ -3028,9 +3394,10 @@ body[data-drop]::after {
   }
 }
 
-/* Shown only where JavaScript is switched off: nothing on this page can work there */
+/* Shown where nothing on this page can work: JavaScript is switched off, or a part of the app
+   did not arrive (preloader-boot.js). */
 
-.noscript {
+.no-app {
   position: fixed;
   z-index: 200000;
   inset: 0;
@@ -3044,13 +3411,20 @@ body[data-drop]::after {
   text-align: center;
 }
 
-.noscript strong {
+.no-app strong {
   font-size: 1.4rem;
+  line-height: 1.32;
+  text-wrap: balance;
 }
 
-.noscript span {
+.no-app span {
   max-width: 44ch;
   color: var(--text-soft);
+  text-wrap: pretty;
+}
+
+.no-app .btn {
+  margin-top: 12px;
 }
 
 /* Stage 34: the devices a session is with and, on a host with several, which of them a
@@ -3058,7 +3432,6 @@ body[data-drop]::after {
 .devices {
   display: grid;
   gap: 8px;
-  margin-bottom: 14px;
 }
 
 .devices-head {
@@ -3067,6 +3440,11 @@ body[data-drop]::after {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+/* With Add a device beside it, the line is a full tap tall. */
+.devices-head:has(> .btn:not([hidden])) {
+  margin-block: -8px;
 }
 
 .device-list {
@@ -3097,11 +3475,7 @@ body[data-drop]::after {
 }
 
 .device-pick input {
-  flex: none;
-  width: 20px;
-  height: 20px;
   margin: 0;
-  accent-color: var(--accent);
 }
 
 .device-text {

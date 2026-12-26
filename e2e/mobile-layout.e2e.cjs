@@ -15,6 +15,8 @@ const VIEWPORTS = [320, 360, 390, 430, 768];
 // Tablet and laptop widths: the landing page only. Between 900 and 1279px it once squeezed
 // its cards until text overlapped, and nothing here looked at those widths.
 const LANDING_WIDE_VIEWPORTS = [900, 1024, 1180, 1280, 1440];
+// Two columns of cards, from their narrowest on.
+const DASHBOARD_WIDE_VIEWPORTS = [861, 1024, 1440];
 const SCREENSHOTS = /^(1|true)$/i.test(process.env.E2E_MOBILE_SCREENSHOTS || '');
 
 function getFreePort() {
@@ -107,8 +109,9 @@ async function readLayout(page, mode) {
       // A modal dialog (Stage 40), or a view that covers the page as one (Stage 45), sits over
       // the page by design, not beside its siblings; so does a call, docked at the window's foot
       // with room kept for it at the page's end (Stage 46). What is inside each is checked like
-      // the rest.
-      const children = [...parent.children].filter((child) => visible(child) && !child.matches(':modal, [aria-modal="true"], #call-view'));
+      // the rest. The button to what has arrived out of sight (Stage 50) is over the page until it
+      // has been used, and its place is checked where an offer is.
+      const children = [...parent.children].filter((child) => visible(child) && !child.matches(':modal, [aria-modal="true"], #call-view, #way-there'));
       for (let first = 0; first < children.length; first += 1) {
         for (let second = first + 1; second < children.length; second += 1) {
           const a = children[first].getBoundingClientRect();
@@ -308,22 +311,67 @@ async function readFontProblems(page) {
   });
 }
 
+// The two devices of the landing page's example: a computer and a phone.
+const COMPUTER = '#hero .scene-device[data-kind="computer"]';
+const PHONE = '#hero .scene-device[data-kind="phone"]';
+
 // What the landing page is made of: three steps on the first screens, the long guide folded
 // away until it is asked for, and an example that moves only while it can be seen.
 async function assertLandingContent(page, label, { example = false } = {}) {
-  await assertVisible(page, ['#hero .scene', '#hero .scene-laptop', '#hero .scene-phone', '.how-intro', '.how-know-grid', '.privacy-groups', '.privacy-limits'], label);
+  await assertVisible(page, ['#hero .scene', COMPUTER, PHONE, '.live-picture[data-of="message"]', '.live-picture[data-of="call"]', '.live-picture[data-of="screen"]', '.how-intro', '.how-know-grid', '.privacy-groups', '.privacy-limits'], label);
   assert.strictEqual(await page.locator('.privacy-group').count(), 3, `${label}: three groups of promises`);
+  assert.deepStrictEqual(
+    await page.locator('.privacy-group .fact-lines').evaluateAll((lists) => lists.map((list) => list.children.length % 2)),
+    [0, 0, 0],
+    `${label}: a promise without one beside it`,
+  );
   assert.strictEqual(await page.locator('.how-steps-three .how-step-card').count(), 3, `${label}: three steps`);
   assert.strictEqual(await page.locator('#how-full-guide').evaluate((el) => el.open), false, `${label}: the full guide starts folded`);
-  await assertHidden(page, ['.how-guide-body', '.how-manual-grid', '.how-fix-grid', '.how-glossary'], label);
+  await assertHidden(page, ['.how-guide-body', '.how-manual-card', '.how-fixes', '.how-glossary'], label);
   assert.strictEqual(
     await page.locator('#hero .scene').getAttribute('role'),
     'img',
     `${label}: the example is one picture to a screen reader`,
   );
 
+  // The two stand level, one line reaches from the first to the second at the middle of both,
+  // and both show the same security code: that is what the headline says.
+  const joined = await page.evaluate((devices) => {
+    const [first, second] = devices.map((device) => document.querySelector(device));
+    const [a, b, line] = [first, second, document.querySelector('#hero .scene-way')].map((el) => el.getBoundingClientRect());
+    const middle = (box) => (box.top + box.bottom) / 2;
+    return {
+      off: [a.top - b.top, a.bottom - b.bottom, a.width - b.width, middle(line) - middle(a), line.left - a.right, line.right - b.left].map((px) => Math.abs(Math.round(px))),
+      codes: [first, second].map((device) => device.querySelector('.scene-code b').textContent),
+    };
+  }, [COMPUTER, PHONE]);
+  assert.deepStrictEqual(joined.off, [0, 0, 0, 0, 0, 0], `${label}: the two devices or the line between them are out of place`);
+  assert(joined.codes[0].length > 7 && joined.codes[0] === joined.codes[1], `${label}: the security codes of the example: ${joined.codes}`);
+
+  // Its scenes lie on one another: choosing one shows it on both screens and moves nothing.
+  const scenes = () => page.evaluate((devices) => ({
+    on: devices.map((device) => [...document.querySelectorAll(`${device} .scene-act`)].map((act) => act.hasAttribute('data-on'))),
+    pressed: [...document.querySelectorAll('#hero .scene-picks button')].map((button) => button.getAttribute('aria-pressed') === 'true'),
+    size: devices.map((device) => document.querySelector(device).offsetHeight),
+    name: document.querySelector('#hero .scene').getAttribute('aria-label'),
+  }), [COMPUTER, PHONE]);
+  const names = new Set();
+  let size = null;
+  for (const pick of [1, 2, 3, 0]) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.locator('#hero .scene-picks button').nth(pick).click();
+    // eslint-disable-next-line no-await-in-loop
+    const now = await scenes();
+    const only = [0, 1, 2, 3].map((i) => i === pick);
+    assert.deepStrictEqual([now.on, now.pressed], [[only, only], only], `${label}: the example's scene ${pick}`);
+    size = size || now.size;
+    assert.deepStrictEqual(now.size, size, `${label}: the example's screens change size with scene ${pick}`);
+    names.add(now.name);
+  }
+  assert.strictEqual(names.size, 4, `${label}: the example's scenes are not told apart to a screen reader`);
+
   if (example) {
-    const line = () => page.locator('#hero .scene-laptop .scene-progress span').textContent();
+    const line = () => page.locator(`${COMPUTER} .scene-progress p span`).textContent();
     // The example runs for 10 s and then rests 3.5 s on its last frame, so a shorter look
     // than that rest can miss a change, or see none for the wrong reason.
     const changesWithin = async (ms) => {
@@ -348,14 +396,16 @@ async function assertLandingContent(page, label, { example = false } = {}) {
     await page.waitForTimeout(300);
   }
 
-  // The full guide, opened from its button: every card and chapter is there and fits.
+  // The full guide, opened from its button: every step and chapter is there and fits.
   await page.locator('#how-to-use').getByRole('button', { name: 'Read the full guide' }).click();
   await page.waitForFunction(() => document.querySelector('#how-full-guide').open === true);
-  await assertVisible(page, ['.how-guide-body', '#how-quick-start', '.how-manual-grid', '.how-fix-grid', '.how-glossary'], `${label} guide open`);
-  assert.strictEqual(await page.locator('.how-guide-body .how-steps .how-step-card').count(), 7, `${label}: seven cards in the guide`);
-  assert.strictEqual(await page.locator('.how-manual-card').count(), 9, `${label}: nine chapters in the guide`);
+  await assertVisible(page, ['.how-guide-body', '#how-quick-start', '.how-manual-card', '.how-fixes', '.how-glossary'], `${label} guide open`);
+  assert.strictEqual(await page.locator('.how-guide-body .how-steps .how-step-card').count(), 7, `${label}: seven steps in the guide`);
+  assert.strictEqual(await page.locator('.how-manual-card').count(), 11, `${label}: eleven chapters in the guide`);
   assert.strictEqual(await page.locator('.how-manual-card[open]').count(), 0, `${label}: chapters start folded`);
-  assert.strictEqual(await page.locator('.how-fix-grid article').count(), 12, `${label}: twelve fixes in the guide`);
+  assert.strictEqual(await page.locator('.how-fixes > div').count(), 12, `${label}: twelve fixes in the guide`);
+  // Left with everything open, so that the caller's checks of the layout cover all of it.
+  await page.evaluate(() => { for (const part of document.querySelectorAll('#landing-react-root details')) part.open = true; });
 }
 
 // Text that leaves the card it sits in, or is squeezed into a sliver one word wide, is a
@@ -365,16 +415,24 @@ async function assertLandingContent(page, label, { example = false } = {}) {
 // name and the buttons do not both fit, the name gives way.
 async function assertLandingBar(page, label) {
   const bar = await page.evaluate(() => {
+    // Of the text alone: the box of an element inside the button starts higher than its words.
     const lines = (el) => {
+      const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       const range = document.createRange();
-      range.selectNodeContents(el);
-      return new Set(Array.from(range.getClientRects()).filter((b) => b.width > 0).map((b) => Math.round(b.top))).size;
+      const tops = new Set();
+      while (words.nextNode()) {
+        range.selectNodeContents(words.currentNode);
+        Array.from(range.getClientRects()).filter((b) => b.width > 0).forEach((b) => tops.add(Math.round(b.top)));
+      }
+      return tops.size;
     };
     const surface = document.querySelector('.landing-nav-surface');
+    const row = surface.firstElementChild;
+    const { paddingTop, paddingBottom } = getComputedStyle(row);
     const buttons = Array.from(surface.querySelectorAll('.landing-button')).filter((b) => b.getClientRects().length);
     return {
       broken: buttons.filter((b) => lines(b) > 1).map((b) => b.innerText.trim()),
-      row: Math.round(surface.firstElementChild.getBoundingClientRect().height),
+      row: Math.round(row.getBoundingClientRect().height - parseFloat(paddingTop) - parseFloat(paddingBottom)),
       wider: surface.scrollWidth > surface.clientWidth,
     };
   });
@@ -465,7 +523,7 @@ async function runLandingOnly(browser, baseUrl, width) {
     };
     await assertWideLayout(`landing ${width}px`);
     await assertLandingContent(page, `landing ${width}px`, { example: width === 1440 });
-    await assertWideLayout(`landing ${width}px, guide open`);
+    await assertWideLayout(`landing ${width}px, everything open`);
     assert.deepStrictEqual(await readFontProblems(page), [], `landing ${width}px: fonts`);
     assert.deepStrictEqual(requests.outside(), [], `landing ${width}px: requests that left the site`);
     assert.deepStrictEqual(consoleErrors, [], `landing ${width}px: console errors`);
@@ -500,11 +558,9 @@ async function assertPreloader(page, width, releaseLanding) {
   const preloader = page.locator('#ephera-preloader');
   await preloader.waitFor({ state: 'visible', timeout: 2_000 });
   await assertVisible(page, [
-    '#ephera-preloader-title',
-    '.ephera-preloader-logo-shell img',
     '#ephera-preloader-enter',
-    '.ephera-preloader-sequence',
-    '.ephera-preloader-progress',
+    '#ephera-preloader-title svg',
+    '.ephera-preloader-tagline',
     '#ephera-preloader-status',
     '#ephera-preloader-skip',
   ], `preloader ${width}px`);
@@ -514,11 +570,9 @@ async function assertPreloader(page, width, releaseLanding) {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const selectors = [
       '#ephera-preloader',
-      '.ephera-preloader-frame',
-      '.ephera-preloader-emblem',
+      '#ephera-preloader-enter',
       '#ephera-preloader-title',
-      '.ephera-preloader-sequence',
-      '.ephera-preloader-progress',
+      '.ephera-preloader-tagline',
       '#ephera-preloader-status',
       '#ephera-preloader-skip',
     ];
@@ -621,6 +675,125 @@ async function assertTopBar(page, width, label) {
   assert.deepStrictEqual(cut, [], `${label}: cut off in the bar`);
 }
 
+// The cards keep to one grid: each is as wide as the page's column, or half of it where two
+// stand side by side, and two side by side start and end level (one above another counts as
+// one). The bar's mark stands where they start.
+async function assertCardsLevel(page, label) {
+  const off = await page.evaluate(async () => {
+    await Promise.all(document.getAnimations()
+      .filter((a) => a.effect && a.effect.getComputedTiming().iterations !== Infinity)
+      .map((a) => a.finished.catch(() => {})));
+    const near = (a, b) => Math.abs(a - b) <= 1;
+    const box = (el) => {
+      const { left, right, top, bottom } = el.getBoundingClientRect();
+      return { name: `#${el.id || el.className}`, left, right, top, bottom };
+    };
+    const column = box(document.querySelector('#guide'));
+    const found = near(box(document.querySelector('.topbar-mark')).left, column.left) ? [] : ['the mark in the bar'];
+    const cards = [...document.querySelectorAll('#dashboard-shell .card, .hide-address, #advanced-panel')]
+      .map(box).filter((c) => c.bottom > c.top).sort((a, b) => a.top - b.top);
+    const rows = [];
+    for (const card of cards) {
+      const row = rows[rows.length - 1];
+      if (row && card.top < row.bottom - 1) {
+        row.cards.push(card);
+        row.bottom = Math.max(row.bottom, card.bottom);
+      } else rows.push({ bottom: card.bottom, cards: [card] });
+    }
+    for (const { cards: row } of rows) {
+      const left = row.filter((c) => near(c.left, column.left));
+      const right = row.filter((c) => near(c.right, column.right));
+      if (row.length === 1 && left.length && right.length) continue;
+      const ends = (side) => [Math.min(...side.map((c) => c.top)), Math.max(...side.map((c) => c.bottom)), side[0] && side[0].right - side[0].left];
+      const [a, b] = [ends(left), ends(right)];
+      if (left.length + right.length !== row.length || !a.every((end, i) => near(end, b[i]))) {
+        found.push(row.map((c) => `${c.name} ${[c.left, c.right, c.top, c.bottom].map(Math.round).join(' ')}`).join(' | '));
+      }
+    }
+    // From a large phone on, a button says what it does in one line, in any font.
+    for (const button of window.innerWidth < 430 ? [] : document.querySelectorAll('#dashboard-shell .btn, .topbar .btn')) {
+      if (!button.checkVisibility()) continue;
+      const words = document.createRange();
+      words.selectNodeContents(button);
+      const tops = [...words.getClientRects()].filter((r) => r.width > 1).map((r) => r.top);
+      if (Math.max(...tops) - Math.min(...tops) > 8) found.push(`"${button.innerText.trim()}" in more than one line`);
+    }
+    return cards.length ? found : ['no cards'];
+  });
+  assert.deepStrictEqual(off, [], `${label}: out of line`);
+}
+
+// Stage 50: on a computer the cards stand two by two. With the server there and without it,
+// waiting for a device, and with one connected and photos chosen, on both sides.
+async function runDashboardWide(browser, baseUrl, width) {
+  const label = `dashboard ${width}px`;
+  const contexts = [];
+  const open = async (address) => {
+    const context = await browser.newContext({ viewport: { width, height: 900 } });
+    contexts.push(context);
+    const page = await context.newPage();
+    const errors = collectErrors(page);
+    await page.goto(address, { waitUntil: 'domcontentloaded' });
+    return { context, page, errors };
+  };
+  const check = async (page, what) => {
+    const report = await readLayout(page, 'dashboard');
+    assert.strictEqual(report.documentWidth, report.viewportWidth, `${label}, ${what}: document is ${report.documentWidth}px wide`);
+    assert.deepStrictEqual(report.outOfBounds, [], `${label}, ${what}: elements outside viewport`);
+    assert.deepStrictEqual(report.overlapPairs, [], `${label}, ${what}: sibling collisions`);
+    await assertCardsLevel(page, `${label}, ${what}`);
+  };
+
+  try {
+    const host = await open(`${baseUrl}?dashboard=1`);
+    const { page } = host;
+    await assertVisible(page, ['#host-card', '#join-card', '#offline-card', '#sealed-card', '#live-soon'], `${label}, start`);
+    await check(page, 'start');
+    // The buttons of the two cards that need no room stand on one line, whatever is above them.
+    const level = await page.evaluate(() => ['#sealed-card', '#live-soon'].map((card) => Math.round(document.querySelector(`${card} .actions`).getBoundingClientRect().top)));
+    assert.strictEqual(level[0], level[1], `${label}, start: the buttons of Sealed files and Live`);
+
+    const noServer = (value) => page.waitForFunction((v) => document.querySelector('#room-controls').dataset.noServer === v, value, { timeout: 15_000 });
+    await host.context.setOffline(true);
+    await noServer('true');
+    await check(page, 'no internet');
+    host.errors.length = 0;
+    await host.context.setOffline(false);
+    await noServer('false');
+
+    await page.locator('#launchpad-host').click();
+    await page.locator('#invite-card').waitFor({ state: 'visible' });
+    await check(page, 'invite');
+    await page.locator('#show-invite-qr').click();
+    await page.locator('#invite-qr-canvas').waitFor({ state: 'visible' });
+    await check(page, 'invite with its QR code');
+
+    await page.locator('#include-passphrase-link').check();
+    const guest = await open(await page.locator('#join-link').inputValue());
+    const ready = (device) => device.waitForFunction(() => document.querySelector('#send-gate-reason').textContent === 'Choose at least one file to send', null, { timeout: 20_000 });
+    await Promise.all([ready(page), ready(guest.page)]);
+    await check(page, 'connected');
+    await check(guest.page, 'connected, the other device');
+    const photo = Buffer.from(await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 48;
+      return canvas.toDataURL('image/jpeg').split(',')[1];
+    }), 'base64');
+    await page.locator('#file-input').setInputFiles(['one.jpg', 'two.jpg'].map((name) => ({ name, mimeType: 'image/jpeg', buffer: photo })));
+    await page.waitForFunction(() => !document.querySelector('#send-file').disabled, null, { timeout: 10_000 });
+    await assertVisible(page, ['#edit-photos', '#seen-once-row'], `${label}, photos chosen`);
+    await check(page, 'photos chosen');
+    await page.locator('#send-file').click();
+    await guest.page.locator('#transfers .transfer-in').waitFor({ state: 'visible', timeout: 10_000 });
+    await check(guest.page, 'photos offered');
+    assert.deepStrictEqual([...host.errors, ...guest.errors], [], `${label}: console errors`);
+    console.log(`PASS ${label}: every row of cards starts and ends level, with a server, without one, waiting, connected`);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+  }
+}
+
 async function runViewport(browser, baseUrl, width) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, acceptDownloads: true });
   await context.addInitScript(watchVisit);
@@ -648,13 +821,13 @@ async function runViewport(browser, baseUrl, width) {
     }
 
     await assertLandingContent(page, `landing ${width}px`, { example: width === 390 });
-    assertLayout(await readLayout(page, 'landing'), `landing ${width}px, guide open`);
-    assert.deepStrictEqual(await readLandingText(page), [], `landing ${width}px, guide open: text outside its card or squeezed`);
+    assertLayout(await readLayout(page, 'landing'), `landing ${width}px, everything open`);
+    assert.deepStrictEqual(await readLandingText(page), [], `landing ${width}px, everything open: text outside its card or squeezed`);
     assert.deepStrictEqual(await readFontProblems(page), [], `landing ${width}px: fonts`);
     // On a phone the button in the bar says "Start"; from 640px on it has room for all of it.
     assert.strictEqual(
-      (await page.locator('.landing-nav-shell .landing-button-primary').innerText()).trim(),
-      width < 640 ? 'Start' : 'Start a transfer',
+      (await page.locator('.landing-nav-shell .landing-button-secondary').innerText()).trim(),
+      width < 640 ? 'Start' : 'Start a private room',
       `landing ${width}px: the button in the bar`,
     );
     await assertLandingBar(page, `landing ${width}px`);
@@ -663,7 +836,7 @@ async function runViewport(browser, baseUrl, width) {
     assert.deepStrictEqual(requests.outside(), [], `landing ${width}px: requests that left the site`);
 
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
-    await page.locator('#hero').getByRole('button', { name: 'Start a transfer' }).click();
+    await page.locator('#hero').getByRole('button', { name: 'Start a private room' }).click();
     await page.locator('.app-shell-dashboard').waitFor({ state: 'visible' });
 
     // 1. Start: one screen, two choices, nothing else competing for attention.
@@ -683,6 +856,7 @@ async function runViewport(browser, baseUrl, width) {
     await assertHidden(page, ['#invite-card', '#security-card', '#transfer-controls', '#disconnect'], `dashboard start ${width}px`);
     assertLayout(await readLayout(page, 'dashboard'), `dashboard start ${width}px`);
     await assertTopBar(page, width, `dashboard start ${width}px`);
+    await assertCardsLevel(page, `dashboard start ${width}px`);
     // With the server there, connecting without internet (Stage 36) comes after both choices,
     // and the page as a whole stays short. (Where Create a room ends depends on the font: at
     // 320px, DejaVu Sans puts it below a 900px screen, as it did before Stage 36.)
@@ -706,7 +880,8 @@ async function runViewport(browser, baseUrl, width) {
     // Stage 45 added the sealed file's card after both choices: at 320px the page is 3,203px
     // in the system font and 3,276px in DejaVu Sans. Stage 46 added Seal a note to it: 3,310px
     // and 3,383px. Stage 48 added the waiting Live card after the sealed file's: 3,717px and 3,791px.
-    assert(start.height < 3850, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
+    // Stage 50 set the cards closer to their words: 3,516px and 3,638px.
+    assert(start.height < 3700, `dashboard start ${width}px: page is ${start.height}px tall; the first action must not be buried`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-start-${width}.png`), fullPage: true });
 
     // 1b. Stage 45: the sealed file's window fits this width, both ways round, with words.
@@ -715,6 +890,7 @@ async function runViewport(browser, baseUrl, width) {
     await page.locator('#seal-input').setInputFiles([{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') }]);
     await page.waitForFunction(() => !document.querySelector('#seal-words-box').hidden && !document.querySelector('#seal-go').disabled);
     await assertVisible(page, ['#seal-view .segmented', '#seal-words', '#seal-copy', '#seal-new-words', '#seal-go', '#seal-close'], `sealed file ${width}px`);
+    assert((await page.locator('#seal-view .sheet-panel').boundingBox()).width <= 560, `sealed file ${width}px: the window is wider than its 560px`);
     assertLayout(await readLayout(page, 'dashboard'), `sealed file ${width}px`);
     await page.locator('#seal-view .segmented label').nth(1).click();
     await page.locator('#seal-open-words').fill('one two three four five six seven');
@@ -755,6 +931,7 @@ async function runViewport(browser, baseUrl, width) {
     await assertHidden(page, ['#room-controls', '#transfer-controls', '#show-invite-qr'], `dashboard invite ${width}px`);
     assertLayout(await readLayout(page, 'dashboard'), `dashboard invite ${width}px`);
     await assertTopBar(page, width, `dashboard invite ${width}px`);
+    await assertCardsLevel(page, `dashboard invite ${width}px`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `dashboard-invite-${width}.png`), fullPage: true });
 
     // 3. A second device at the same width joins from the link and is asked for the passphrase.
@@ -775,6 +952,7 @@ async function runViewport(browser, baseUrl, width) {
       await peer.waitForFunction(() => document.querySelector('#security-chip').textContent.includes('Passphrase needed'), null, { timeout: 10_000 });
       await assertVisible(peer, ['#security-card', '#passphrase', '#receive-card', '#send-card', '#transfers-card'], `peer needs passphrase ${width}px`);
       assertLayout(await readLayout(peer, 'dashboard'), `peer needs passphrase ${width}px`);
+      await assertCardsLevel(peer, `peer needs passphrase ${width}px`);
       // A reason that does block sending is in the warning colour.
       await peer.waitForFunction(() => {
         const el = document.querySelector('#send-gate-reason');
@@ -822,6 +1000,22 @@ async function runViewport(browser, baseUrl, width) {
       await accept.waitFor({ state: 'visible', timeout: 15_000 });
       await assertVisible(peer, ['#transfers .offer', '#transfers .offer-names'], `peer offered a batch ${width}px`);
       assertLayout(await readLayout(peer, 'dashboard'), `peer offered a batch ${width}px`);
+      // Stage 50: from the top of the page, a button at the foot of the screen goes to it.
+      await peer.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+      const way = peer.locator('#way-there');
+      await way.waitFor({ state: 'visible', timeout: 5_000 });
+      const foot = await way.evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((a) => a.finished));
+        const { left, right, top, bottom, height } = el.getBoundingClientRect();
+        const words = document.createRange();
+        words.selectNodeContents(el);
+        return { left, beside: window.innerWidth - right, under: window.innerHeight - bottom, inside: top > 0, height, words: words.getBoundingClientRect().height };
+      });
+      assert(foot.inside && foot.left >= 16 && Math.abs(foot.left - foot.beside) <= 1 && foot.under >= 16 && foot.height >= 44 && foot.words < 30, `peer offered a batch ${width}px: the button to it: ${JSON.stringify(foot)}`);
+      await way.click();
+      await way.waitFor({ state: 'hidden', timeout: 5_000 });
+      const reached = await accept.evaluate((el) => { const { top, bottom } = el.getBoundingClientRect(); return top >= 0 && bottom <= window.innerHeight; });
+      assert(reached, `peer offered a batch ${width}px: the button does not reach Accept`);
       await accept.click();
       await page.waitForFunction(
         () => (document.querySelector('#transfers').textContent.match(/offered it as a download/g) || []).length === 2,
@@ -978,7 +1172,8 @@ async function runViewport(browser, baseUrl, width) {
         const live = document.querySelector('#live-card').getBoundingClientRect();
         return Math.round(live.top - send.bottom);
       });
-      assert(liveAfterSend === 20, `live card ${width}px: ${liveAfterSend}px after Send, wanted 20`);
+      const gap = width <= 560 ? 16 : 20;
+      assert(liveAfterSend === gap, `live card ${width}px: ${liveAfterSend}px after Send, wanted ${gap}`);
       await page.locator('#show-screen').click();
       await peer.locator('#transfers .transfer-action', { hasText: /^Watch$/ }).last().click();
       await peer.waitForFunction(() => document.querySelector('#screen-view').classList.contains('has-picture'), null, { timeout: 20_000 });
@@ -1218,11 +1413,11 @@ async function runReducedMotion(browser, baseUrl) {
     assert.strictEqual(await page.evaluate(() => document.querySelector('main.app').inert), false, 'reduced motion: the intro did not release the page');
     const visit = await page.evaluate(() => window.__visit);
     assert(visit.doneAt - visit.readyAt < 1_000, `reduced motion: the intro stayed ${Math.round(visit.doneAt - visit.readyAt)} ms after the page was there`);
-    const line = () => page.locator('#hero .scene-laptop .scene-progress span').textContent();
+    const line = () => page.locator(`${COMPUTER} .scene-progress p span`).textContent();
     const before = await line();
     await page.waitForTimeout(900);
     assert.strictEqual(await line(), before, 'reduced motion: the example moves');
-    assert(/^3 of 4 files · 45% · /.test(before), `reduced motion: the example is not the still moment, got "${before}"`);
+    assert(/^4 of 5 files · 45%$/.test(before), `reduced motion: the example is not the still moment, got "${before}"`);
     console.log('PASS reduced motion');
   } finally {
     await context.close();
@@ -1331,6 +1526,50 @@ async function runLandingNeverArrives(browser, baseUrl) {
   }
 }
 
+// One part of the app does not arrive, so none of it runs. The page has to say so, in the
+// visitor's language and in front of whatever it was showing, and work once loaded again.
+async function runPartMissing(browser, baseUrl) {
+  for (const [what, address, says, view] of [
+    ['a first visit', '', /did not load completely/, '.app-shell-landing'],
+    ['a join link in Hindi', '?roomId=part-missing&autojoin=1&lang=hi', /पूरा लोड नहीं हुआ/, '.app-shell-dashboard'],
+  ]) {
+    const label = `a part of the app missing, ${what}`;
+    // eslint-disable-next-line no-await-in-loop
+    const context = await browser.newContext({ viewport: { width: 320, height: 568 } });
+    try {
+      /* eslint-disable no-await-in-loop */
+      const page = await context.newPage();
+      let missing = true;
+      await page.route('**/live-relay.js*', (route) => (missing ? route.abort() : route.continue()));
+      await page.goto(`${baseUrl}${address}`, { waitUntil: 'load' });
+      const notice = page.locator('.no-app');
+      await notice.waitFor({ state: 'visible', timeout: 5_000 });
+      assert(says.test(await notice.innerText()), `${label}: the page says "${await notice.innerText()}"`);
+      const state = await notice.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return {
+          covers: box.left <= 0 && box.top <= 0 && box.right >= window.innerWidth && box.bottom >= window.innerHeight
+            && el.contains(document.elementFromPoint(window.innerWidth / 2, window.innerHeight - 20)),
+          fits: el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth,
+          buttonHeight: Math.round(el.querySelector('button').getBoundingClientRect().height),
+          focused: document.activeElement === el.querySelector('button'),
+          restOutOfReach: Array.from(document.body.children).every((part) => part === el || part.inert),
+        };
+      });
+      assert.deepStrictEqual(state, { covers: true, fits: true, buttonHeight: 44, focused: true, restOutOfReach: true }, label);
+      missing = false;
+      await notice.getByRole('button').click();
+      await page.locator(view).waitFor({ state: 'visible', timeout: 10_000 });
+      assert.strictEqual(await notice.count(), 0, `${label}: the message is still there after loading again`);
+      /* eslint-enable no-await-in-loop */
+    } finally {
+      // eslint-disable-next-line no-await-in-loop
+      await context.close();
+    }
+  }
+  console.log('PASS a part of the app that does not arrive');
+}
+
 // A link straight to the dashboard, which is what a join link is: no intro, and nothing of
 // the landing page is fetched until "About Ephera" asks for it.
 async function runDashboardLink(browser, baseUrl) {
@@ -1369,7 +1608,7 @@ async function runDashboardLink(browser, baseUrl) {
     assertLayout(await readLayout(page, 'landing'), 'About Ephera 320px');
     assert.deepStrictEqual(await readFontProblems(page), [], 'About Ephera: fonts');
 
-    await page.locator('#hero').getByRole('button', { name: 'Start a transfer' }).click();
+    await page.locator('#hero').getByRole('button', { name: 'Start a private room' }).click();
     await page.locator('.app-shell-dashboard').waitFor({ state: 'visible' });
     await page.locator('#return-landing').click();
     await page.locator('.app-shell-landing').waitFor({ state: 'visible' });
@@ -1425,7 +1664,7 @@ async function runWithoutJavaScript(browser, baseUrl) {
   const page = await context.newPage();
   try {
     await page.goto(baseUrl, { waitUntil: 'load' });
-    const notice = page.locator('.noscript');
+    const notice = page.locator('.no-app');
     assert.strictEqual(await notice.isVisible(), true, 'without JavaScript: no message');
     const text = (await notice.innerText()).replace(/\s+/g, ' ').trim();
     assert(/Ephera needs JavaScript\./.test(text) && /reload the page/.test(text), `without JavaScript: message says "${text}"`);
@@ -1734,19 +1973,20 @@ async function runSearchEngineView(browser, baseUrl) {
   const landing = root[1].replace(/<!-- -->/g, '');
   assert.strictEqual((landing.match(/<h1[\s>]/g) || []).length, 1, 'search engines: headings of the first rank in the landing page');
   for (const words of [
-    '>Send files straight from one device to another.</h1>',
-    'No account and no upload.',
+    '>Nobody in\u00a0between.</h1>',
+    'Private file transfer, calls and screen sharing',
+    'Ephera cannot read it, and keeps none of it.',
     'Three steps, no sign-up.',
-    'Nobody in between. Nothing left behind.',
+    'Every promise, and its limits.',
     'What happens when you press Send',
     'The file goes straight across',
     '>Limits</p>',
     'If a tab is closed, an unfinished file has to be sent again from the start.',
     'The complete feature manual.',
-    'How it compares.</h2>',
-    'The other person can download it later',
+    'The only one here without a No.</h2>',
+    'Can be downloaded later',
     'Install Ephera as an app',
-    'Send your first file.',
+    'Two devices are enough.',
   ]) {
     assert(landing.includes(words), `search engines: "${words}" is not in the HTML`);
   }
@@ -1784,9 +2024,9 @@ async function runSearchEngineView(browser, baseUrl) {
       landing: true,
       dashboardHidden: true,
       kept: true,
-      heading: 'Send files straight from one device to another.',
+      heading: 'Nobody in\u00a0between.',
     }, 'search engines: what a rendering crawler is shown');
-    // The comparison: Ephera and six others, eight questions, and every answer a plain word.
+    // The comparison: Ephera and six others, eleven questions, and every answer a plain word.
     const compare = await page.evaluate(() => ({
       columns: [...document.querySelectorAll('#compare thead th')].map((th) => th.textContent.trim()),
       rows: [...document.querySelectorAll('#compare tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.querySelector('.compare-answer').textContent.trim())),
@@ -1795,9 +2035,12 @@ async function runSearchEngineView(browser, baseUrl) {
     assert.deepStrictEqual(compare.columns, ['Ephera', 'LocalSend', 'PairDrop', 'Wormhole', 'WeTransfer', 'AirDrop', 'Quick Share'], 'comparison: columns');
     assert.strictEqual(compare.name, 'compare-title', 'comparison: the table has no name');
     assert(
-      compare.rows.length === 8 && compare.rows.every((row) => row.length === 7 && row.every((answer) => /^(Yes|No|Partly)$/.test(answer))),
+      compare.rows.length === 11 && compare.rows.every((row) => row.length === 7 && row.every((answer) => /^(Yes|No|Partly)$/.test(answer))),
       `comparison: answers ${JSON.stringify(compare.rows)}`,
     );
+    // Its title says that Ephera is the only one here without a No.
+    const noes = compare.columns.map((name, column) => compare.rows.filter((row) => row[column] === 'No').length);
+    assert(noes[0] === 0 && noes.slice(1).every((count) => count > 0), `comparison: how often each one says No: ${noes}`);
     // How a file travels: from any device to any device, whichever pair the picture shows.
     assert.strictEqual(await page.locator('.mech-sub').textContent(), 'From any device to any device: phone, tablet or computer.', 'how a file travels: any device');
     // Choosing a step shows it and stops the playing.
@@ -1807,12 +2050,12 @@ async function runSearchEngineView(browser, baseUrl) {
       current: document.querySelector('.mech-steps [aria-current="step"]').textContent,
       play: document.querySelector('.mech-play').getAttribute('aria-label'),
     })), { step: '2', current: '3The file goes straight across', play: 'Play the steps' }, 'how a file travels: choosing a step');
-    // On a phone it opens with three questions, and a button shows the other five.
+    // On a phone it opens with three questions, and a button shows the other eight.
     const shownRows = () => page.evaluate(() => [...document.querySelectorAll('#compare tbody tr')].filter((tr) => tr.getClientRects().length > 0).length);
     const fold = page.locator('#compare .compare-toggle');
     assert.strictEqual(await shownRows(), 3, 'comparison: rows before it is opened');
-    await page.locator('#compare').getByRole('button', { name: 'Show all 8 questions' }).click();
-    assert.strictEqual(await shownRows(), 8, 'comparison: rows once it is opened');
+    await page.locator('#compare').getByRole('button', { name: 'Show all 11 questions' }).click();
+    assert.strictEqual(await shownRows(), 11, 'comparison: rows once it is opened');
     assert.strictEqual(await fold.getAttribute('aria-expanded'), 'true', 'comparison: the button does not say it is open');
     assert.strictEqual(await fold.textContent(), 'Show fewer questions', 'comparison: the button once it is opened');
     // The page works: the full guide opens.
@@ -2063,19 +2306,30 @@ async function runHindi(browser, baseUrl, width) {
     translating: document.documentElement.classList.contains('translating'),
     hero: document.querySelector('#hero h1').textContent,
   }));
-  // Visible lines of plain English outside what is the same in every language.
+  // Visible lines of plain English, and hints in the fields, outside what is the same in
+  // every language.
   const englishLeft = (selector) => page.evaluate((within) => {
-    const left = [];
-    const walker = document.createTreeWalker(document.querySelector(within), NodeFilter.SHOW_TEXT);
+    const part = document.querySelector(within);
+    const texts = [...part.querySelectorAll('[placeholder]')].filter((el) => el.checkVisibility()).map((el) => el.placeholder);
+    const walker = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const el = node.parentElement;
-      if (el.closest('[translate="no"], script, style, textarea, svg') || !el.checkVisibility()) continue;
-      if (/\b(?:the|to|and|of|is|are|your|this|with|from|for)\b/.test(node.data) && !/[\u0900-\u097F]/.test(node.data)) left.push(node.data.trim());
+      if (!el.closest('[translate="no"], script, style, textarea, svg') && el.checkVisibility()) texts.push(node.data.trim());
     }
-    return left;
+    return texts.filter((text) => /\b(?:the|to|and|of|is|are|your|this|with|from|for)\b/.test(text) && !/[\u0900-\u097F]/.test(text));
   }, selector);
   // After a change, the page translates what was added before the next frame is drawn.
   const settled = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+  // Hindi's marks stand above and below its letters. Lines closer than this touch.
+  const tightLines = () => page.evaluate(() => Array.from(document.querySelectorAll('main.app *')).filter((el) => {
+    const { fontSize, lineHeight } = getComputedStyle(el);
+    if (!(parseFloat(lineHeight) / parseFloat(fontSize) < 1.3) || !el.checkVisibility()) return false;
+    const range = document.createRange();
+    return Array.from(el.childNodes).filter((node) => node.nodeType === 3 && /[\u0900-\u097F]/.test(node.data)).some((node) => {
+      range.selectNodeContents(node);
+      return new Set(Array.from(range.getClientRects()).map((line) => Math.round(line.top))).size > 1;
+    });
+  }).map((el) => el.textContent.trim().slice(0, 60)));
   const checkLayout = async (what, mode) => {
     const report = await readLayout(page, mode);
     if (width < 900) {
@@ -2086,11 +2340,14 @@ async function runHindi(browser, baseUrl, width) {
       assert.deepStrictEqual(report.overlapPairs, [], `${label}, ${what}: sibling collisions`);
     }
     if (mode === 'landing') assert.deepStrictEqual(await readLandingText(page), [], `${label}, ${what}: text outside its card or squeezed`);
+    assert.deepStrictEqual(await tightLines(), [], `${label}, ${what}: lines whose marks run into each other`);
   };
 
   try {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await waitForLanding(page);
+    // The intro ends by flying its mark into the bar: measured before that, the bar has two.
+    await page.locator('#ephera-preloader').waitFor({ state: 'hidden', timeout: 14_000 });
     await page.waitForFunction(() => !document.documentElement.classList.contains('translating'));
     await page.evaluate(() => document.fonts.ready);
     let now = await language();
@@ -2116,11 +2373,12 @@ async function runHindi(browser, baseUrl, width) {
     await settled();
     assert(DEVANAGARI.test((await language()).hero), `${label}: not in Hindi again`);
 
-    await page.locator('#hero').getByRole('button', { name: hi['Start a transfer'] }).click();
+    await page.locator('#hero').getByRole('button', { name: hi['Start a private room'] }).click();
     await page.locator('.app-shell-dashboard').waitFor({ state: 'visible' });
     await settled();
     await checkLayout('dashboard start', 'dashboard');
     await assertTopBar(page, width, `${label}, dashboard start`);
+    await assertCardsLevel(page, `${label}, dashboard start`);
     assert.deepStrictEqual(await englishLeft('main.app'), [], `${label}: English left on the dashboard`);
     // Stage 45: the sealed file's window, in Hindi too.
     await page.locator('#seal-start').click();
@@ -2149,6 +2407,7 @@ async function runHindi(browser, baseUrl, width) {
     await settled();
     await checkLayout('dashboard invite', 'dashboard');
     await assertTopBar(page, width, `${label}, dashboard invite`);
+    await assertCardsLevel(page, `${label}, dashboard invite`);
     assert.deepStrictEqual(await englishLeft('main.app'), [], `${label}: English left on the invite`);
     if (SCREENSHOTS) await page.screenshot({ path: path.join(ROOT, 'output', 'playwright', `hindi-dashboard-${width}.png`), fullPage: true });
 
@@ -2187,6 +2446,10 @@ async function run() {
       // eslint-disable-next-line no-await-in-loop
       await runViewport(browser, `http://127.0.0.1:${port}/`, width);
     }
+    for (const width of DASHBOARD_WIDE_VIEWPORTS) {
+      // eslint-disable-next-line no-await-in-loop
+      await runDashboardWide(browser, `http://127.0.0.1:${port}/`, width);
+    }
     for (const width of LANDING_WIDE_VIEWPORTS) {
       // eslint-disable-next-line no-await-in-loop
       await runLandingOnly(browser, `http://127.0.0.1:${port}/`, width);
@@ -2204,6 +2467,7 @@ async function run() {
     await runSkipIntro(browser, base);
     await runLandingFetchedAgain(browser, base);
     await runLandingNeverArrives(browser, base);
+    await runPartMissing(browser, base);
     await runDashboardLink(browser, base);
     await runAboutCannotLoad(browser, base);
     await runWithoutJavaScript(browser, base);

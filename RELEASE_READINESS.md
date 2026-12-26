@@ -166,7 +166,18 @@ Stage 49 (calls and screens through Ephera's relay; a screen's sound, in Chrome 
 of several devices; and the sound of a call in packets of one size, with no loudness beside
 them) follows on 2026-12-25. What is new passes between the devices, inside the connection they
 have, and goes only to a device that offers `live-relay-v1` or `group-call-v1`; nothing changes
-between devices and servers, so only the files are deployed. Its gates are under "Gates".
+between devices and servers. Its gates are under "Gates". It went live on 2026-12-25 (`e9d66fc`).
+Only the files were deployed: the Worker had not changed. The live check passed (all 77 files and
+the headers the same), and so did the smoke test, a call through the relay between Chromium and
+Firefox, and every job of `CI`.
+
+Stage 50 (the landing page and the intro drawn afresh: the page opens with its promise, "Nobody in
+between.", and two devices beside it show files, messages, a call and a shared screen in turn; a
+comparison of eleven questions and a list of everything Ephera does; the full guide set out again;
+the dashboard's cards on one grid, level in every state; a button that goes to what has arrived out
+of view; plain words in what the dashboard says; bars that need no blur; a message where a part of
+the app did not arrive; and Hindi hints in the fields) follows on 2026-12-26. Nothing that passes
+between devices or servers changes, so only the files are deployed. Its gates are under "Gates".
 
 What changed since the last checkpoint (details in `CHANGELOG.md`, 2026-11-27 and 2026-11-28):
 
@@ -931,6 +942,62 @@ address's rooms were awake nearly all day beside them. The test address's rooms 
 time, before they are woken. The relay's objects take next to none of it (0.3 s awake for 482
 messages).
 
+Then, on Stage 50 (the landing page and the intro drawn afresh, the dashboard's cards on one grid,
+and a message where a part of the app did not arrive), these were run again and passed, on Node 22,
+after the last change to the app: the zero-memory scan; `npm test`; the landing page's prerendered
+HTML; the layout gate, and again with DejaVu Sans, now with every chapter of the guide open, each
+scene of the example chosen at every width, its two devices level, of one size and with one code,
+the distance between the lines of Hindi headings, a part of the app kept from arriving, and the
+dashboard at 861, 1024 and 1440 px, where cards beside each other have to start and end level; the
+fast E2E (78 scenario checks) and the full E2E (105 and the GC check, in four parts side by side),
+now with the clock of a call through the relay lost on its way to one device, and with what arrives
+out of view; every text the full one showed, checked for English left in it in Hindi (20,024 in its
+four parts); the cross-browser gate in its three parts (15 pairings), whose front door now opens the
+app with "Join with a code" and loses the Hindi file and a part of the app in each engine; the
+offline gate, all 9 pairings; the checks of Stages 41, 42 and 45 across engines (9, 9 and 6
+pairings); the Cloudflare copy's tests and its remote E2E (19 fast, 78 full); the 100 MB performance
+check (peak heap growth about 1.2 MB on the sending page and 1.3 MB on the receiving one, near the
+baseline again after GC, peak `bufferedAmount` 3.08 MB, within the 3 MiB flow window); and the soak. The scan, `npm test`, the fast
+E2E and the layout gate passed on Node 20 too. The relay gate ran again, against a coturn 4.6.2
+container on this machine with a secret made for the run: 107 scenario checks.
+
+The page's first screen was drawn twice in this stage. On the second, the layout gate found the
+Hindi headline on two lines too close to each other: Chrome 149, in which the gate runs, breaks it
+where the Chromium 140 it had been looked at in does not. It is held to two lines now, with room
+between them. The landing page named the system's font by itself, so that setting DejaVu Sans in the
+app's own did not reach it. It follows the app's now, and the run with that font found the name of a
+file cut off in the example on a 320 px phone. It also counted two lines in a button that has one,
+which was the check's own mistake. Looking at the page in that font found the light beside
+"Connected directly" squeezed away at 1120 px, and in Firefox on Linux, names inside a Hindi text
+drawn too thin. All are put right.
+
+On 2026-12-26 the machine had been restarted, and its sound server hung: no player on it could get
+to the end of one second of silence. A browser's sound waits for that device, so the tests that
+listen heard nothing. The suites then ran with a sound server of their own (`docs/GATES.md`). Two
+parts of the Cloudflare copy's E2E failed once more with it, one while a file went beside a call and
+one waiting to hear a call of several, with another project's build taking up the processor; the
+same code passed both when they were run again.
+
+The dashboard's cards had not been measured before. Checks of its states, and of its buttons at 21
+widths, found Start a room taller than Join without internet, a passphrase card with too little room
+at its end when several devices were connected, buttons whose words broke in two on a phone, and the
+windows for a sealed file and a sealed note at 880 px in place of 560 since Stage 45. What arrives
+was two screens below what a person sees on a computer, and three and a half on a phone. All are put
+right, and the layout gate and the E2E ask for it; with the focus put on the offer's first button in
+place of its row, the new scenario fails, as it should.
+
+Before that, one page of the Cloudflare copy's E2E had opened without its app, and one of the full
+E2E had shown the new message while its scenario passed. The first began to wait at 12:56:35, and
+at 12:56:35 the system log has a container of another project taking its network interface away:
+Chromium ends every request still waiting when that happens, as it does on a phone that changes
+networks. Looking for what else a lost request leaves behind found two faults that had been there
+before: Chromium does not ask twice for a module that failed, so a page whose Hindi file was lost
+stayed in English however often Hindi was chosen; and a call through the relay whose clock was
+lost stayed silent. Both are asked for again now, and the new tests of both fail on the code
+before. The browser suites then ran in a network of their own (`docs/GATES.md`). One failure was
+the test's own: that no QR library is part of the page load was read after another page had loaded
+too, by when the page had fetched them on purpose.
+
 | Gate | Command | Result |
 |---|---|---|
 | Zero-memory scan | `npm run scan` | pass (Node 22 and Node 20) |
@@ -942,7 +1009,7 @@ messages).
 | Soak | `npm run e2e:soak` | pass: 60 s idle session then a 10 MB transfer; 20 connect/disconnect cycles with every session collectible |
 | Cross-browser | `npm run e2e:cross-browser` | pass: Chromium 149, Firefox 141, WebKit 26.0: the front door in each (the intro, the landing page and the invite QR code fetched when needed, a failed fetch tried again, and since Stage 30 the landing page's HTML taken over, not drawn again, by an automated browser), then all 6 pairings, both directions, SHA-256 verified. Since Stage 37 each pairing also agrees quantum-safe keys, since Stage 45 shows a screen both ways (twice each since Stage 48), and since Stage 46 makes a call both ways (with the cameras on since Stage 48). Since Stage 46, too, a Firefox set up as Tor Browser is at its Safer level connects with each engine through Ephera's relay, and a note sealed in any of the four opens in every other. Since Stage 48 the browser without WebRTC is offered a recording of its screen. Since Stage 49 the calls and the screens go both ways through Ephera's relay too, each device told apart by its tone; every packet of a call's sound is of one size; each engine is the middle of a call of three; and the browser without WebRTC watches a screen and hears it |
 | Without internet | `npm run e2e:offline` | pass on Stage 36: Chromium 149, Firefox 141 and WebKit 26.0, all 9 pairings with the server stopped: the page says the server cannot be reached, the two devices swap QR codes read from pictures, check the same security code, send files both ways (SHA-256 verified), continue a 16 MiB file cut off at 20 % or more after swapping new codes, and leave; each engine with the network switched off shows the way to connect without it. Again with addresses hidden behind `.local` names (`OFFLINE_HIDE_ADDRESSES=1`, `OFFLINE_SCAN_PAUSE_MS=20000`). In CI with Chromium, in `fast-checks`. Again on Stage 37, all 9 pairings, the file that was cut off with one fingerprint on both devices, and on Stage 38 |
-| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37, 38, 46, 47, 48 and 49, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79, 84, 103, 103, 104 and 106 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
+| TURN relay | `npm run e2e:relay:required` | pass on Stage 30, and again on Stages 32, 33, 34, 35, 36, 37, 38, 46, 47, 48, 49 and 50, against a coturn 4.6.2 container on this machine, with a secret made for each run (59, 62, 69, 70, 73, 73, 79, 84, 103, 103, 104, 106 and 107 scenario checks; `relay-runtime-config` requires the page to say "Connected through a relay"). In CI: see the `CI` row |
 | Cloudflare copy | `npm --prefix cloudflare test`, then `npm --prefix cloudflare run e2e`, with and without `E2E_FAST=1` | pass on Stage 35, in `workerd`, Cloudflare's runtime, run by Wrangler on this machine: the same 48 files, bytes and headers as the app server, the same answers to the health checks and `/runtime-config`, and the same rooms, refusals, pings and nearby devices; then the remote E2E against it, with its server pinging every 2 s (8 scenario checks fast, 46 full). Again with Cloudflare Pages in front of the Worker (`wrangler pages dev`), for the move to `ephera.pages.dev`: the same files and headers (Pages' own `Access-Control-Allow-Origin: *` taken off), nearby devices grouped by the address Pages passes on and kept apart from another, the Worker's own address sending visitors on to the same path of the site, and the remote E2E (8 fast, 46 full). Again on Stage 37 (8 fast, 50 full) and Stage 38 (8 fast, 55 full) |
 | Live check | `npm run verify:live -- <site>` | pass on Stage 35, in `npm test` (a repository made for the test: its newest commit, an older one, too few commits, a changed file, a missing file, a weaker header and bad usage), and against the app server serving this stage, committed in a scratch clone: all 48 files and the four security headers the same. On GitHub, the `Live check` workflow runs it against the public site every hour; it passed after the Stage 35 deploy (`1bdf984`), all 48 files the same. On Stage 36, against the test address and then the public site (`305955f`), all 49 files the same |
 | Deployed-site smoke test, against a local `npm start` | `STAGING_BASE_URL=http://127.0.0.1:<port> npm run e2e:staging-smoke` | pass on Stage 30 (3 checks); the remote fast list, `npm run e2e:remote:fast`, passed against the same server (8 scenarios) |

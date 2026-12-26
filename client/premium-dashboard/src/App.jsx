@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import CompareSection from './components/CompareSection';
+import { Shades } from './components/Drawings';
 import FinalCta from './components/FinalCta';
 import HeroScene from './components/HeroScene';
 import HowToUseSection from './components/HowToUseSection';
@@ -50,10 +51,11 @@ export default function App({ onLaunchDashboard, scrollToSection }) {
 
   return (
     <div ref={rootRef} className="landing-root ephera-premium-landing">
+      <Shades />
       <LandingNav onLaunchDashboard={launchDashboard} scrollToSection={scroll} />
 
       <main className="relative z-10">
-        <HeroScene onLaunchDashboard={launchDashboard} scrollToSection={scroll} />
+        <HeroScene onLaunchDashboard={launchDashboard} />
         <LiveSection />
         <HowToUseSection onLaunchDashboard={launchDashboard} />
         <PrivacySection />

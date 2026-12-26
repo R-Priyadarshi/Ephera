@@ -31,6 +31,44 @@
   }
   // The Privacy and Terms pages (Stage 44) need the language and nothing else from here.
   if (root.hasAttribute('data-doc')) return;
+
+  // The app is one script and the parts it imports. If one part does not arrive (a phone that
+  // changes networks meanwhile is enough), none of it runs: the intro would say "Loading" for
+  // good, and a join link would open a page whose buttons do nothing. Once every request has
+  // ended, the app has shown one of its two views (renderShellView). If it has not, the page
+  // says what happened. The translator is a part of the app, so the words are here.
+  const NOT_LOADED = {
+    en: [
+      'Ephera did not load completely.',
+      'Part of it did not arrive, so nothing here works yet. Check the connection and load it again. If that does not help, try a newer browser.',
+      'Load again',
+    ],
+    hi: [
+      'Ephera पूरा लोड नहीं हुआ।',
+      'इसका एक हिस्सा नहीं पहुँचा, इसलिए यहाँ अभी कुछ काम नहीं करता। कनेक्शन जाँचें और इसे फिर से लोड करें। इससे बात न बने, तो कोई नया ब्राउज़र आज़माएँ।',
+      'फिर से लोड करें',
+    ],
+  };
+  window.addEventListener('load', () => {
+    if (document.querySelector('.app-shell-landing, .app-shell-dashboard')) return;
+    const [title, detail, again] = NOT_LOADED[language].map((words, i) => {
+      const el = document.createElement(['strong', 'span', 'button'][i]);
+      el.textContent = words;
+      return el;
+    });
+    again.type = 'button';
+    again.className = 'btn btn-primary';
+    again.addEventListener('click', () => window.location.reload());
+    const notice = document.createElement('div');
+    notice.className = 'no-app';
+    notice.setAttribute('role', 'alert');
+    notice.setAttribute('translate', 'no');
+    notice.setAttribute('data-nosnippet', ''); // not a line for a search result to quote
+    notice.append(title, detail, again);
+    for (const part of document.body.children) part.inert = true;
+    document.body.append(notice);
+    again.focus();
+  });
   const joinLink = params.get('autojoin') === '1' || Boolean(String(params.get('roomId') || '').trim());
   // Stage 46: a sealed note's link (client/sealed-note.js) opens on the dashboard, asking for
   // the note's words.

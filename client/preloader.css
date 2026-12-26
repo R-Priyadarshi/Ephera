@@ -1,47 +1,13 @@
 /*
- * EPHERA — Intro sequence
+ * EPHERA — Intro
  *
- * The block below the first rule set is the intro exactly as designed. The
- * rules directly under this comment are the generic button styles it was
- * designed on top of; they used to come from the page-wide stylesheet and are
- * kept here, scoped to the intro only. `:where()` keeps their low specificity
- * so every intro-specific rule still overrides them as before.
+ * The app's mark puts itself together: two devices come in from the two sides, each bringing
+ * its half of the way between them, and meet. Then the name. When the page is there, the mark
+ * goes to its place in the page's bar (preloader.js) and the rest makes way. While the page
+ * is still on its way, light keeps running along the line.
+ *
+ * Everything is written the way it ends up; the animations tell how it gets there.
  */
-button:where(#ephera-preloader, #ephera-preloader *) {
-  padding: 10px 13px;
-  border-radius: 10px;
-  border: 1px solid rgba(27, 27, 36, 0.16);
-  background: rgba(255, 255, 255, 0.72);
-  color: #1b1b24;
-  font-weight: 560;
-  cursor: pointer;
-  transition: transform 120ms, border-color 120ms, background 120ms, box-shadow 120ms;
-}
-
-button:hover:where(#ephera-preloader, #ephera-preloader *) {
-  transform: translateY(-1px);
-  border-color: rgba(27, 27, 36, 0.26);
-  box-shadow: rgba(17, 30, 44, 0.08) 0px 4px 10px;
-}
-
-button:active:where(#ephera-preloader, #ephera-preloader *) {
-  transform: translateY(0px);
-}
-
-button:disabled:where(#ephera-preloader, #ephera-preloader *) {
-  cursor: not-allowed;
-  opacity: 0.48;
-  transform: none;
-  box-shadow: none;
-}
-
-@media (max-width: 560px) {
-  button:where(#ephera-preloader, #ephera-preloader *) {
-    width: 100%;
-  }
-}
-
-/* Cinematic landing boot sequence */
 html.ephera-preloader-enabled,
 html.ephera-preloader-enabled body {
   overflow: hidden;
@@ -61,485 +27,188 @@ html.ephera-preloader-enabled .ephera-preloader {
   z-index: 100000;
   inset: 0;
   display: grid;
-  width: 100%;
-  min-width: 0;
+  place-items: center;
   height: 100vh;
   height: 100dvh;
-  min-height: 100svh;
   overflow: hidden;
-  isolation: isolate;
-  color: #f4fbff;
-  background:
-    radial-gradient(circle at 50% 43%, rgba(19, 126, 154, 0.18), transparent 21%),
-    radial-gradient(circle at 16% 16%, rgba(44, 109, 178, 0.14), transparent 24%),
-    radial-gradient(circle at 86% 78%, rgba(35, 144, 129, 0.1), transparent 22%),
-    linear-gradient(145deg, #02060c 0%, #050d16 47%, #02070d 100%);
-  opacity: 1;
-  clip-path: inset(0 0 0 0);
-  transition:
-    clip-path 550ms cubic-bezier(0.76, 0, 0.24, 1),
-    opacity 550ms ease;
   contain: strict;
+  color: #f4fbff;
+  font-family: system-ui, sans-serif;
 }
 
-html.ephera-preloader-enabled .ephera-preloader.is-exiting {
-  opacity: 0;
-  clip-path: inset(0 0 100% 0);
-  pointer-events: none;
-}
-
-.ephera-preloader::before,
-.ephera-preloader::after {
+/* The page's own ground (landing-react.css), so that only what stands on it changes. */
+.ephera-preloader::before {
+  content: '';
   position: absolute;
   z-index: -1;
-  content: '';
-  pointer-events: none;
-}
-
-.ephera-preloader::before {
   inset: 0;
   background:
-    linear-gradient(90deg, transparent 0%, rgba(126, 231, 255, 0.025) 50%, transparent 100%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.018), transparent 25%, transparent 75%, rgba(255, 255, 255, 0.015));
-  animation: epheraBootScan 1656ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.ephera-preloader::after {
-  inset: -18%;
-  border: 1px solid rgba(116, 218, 251, 0.04);
-  background: conic-gradient(
-    from 180deg at 50% 50%,
-    transparent 0deg,
-    rgba(103, 232, 249, 0.035) 58deg,
-    transparent 118deg,
-    transparent 250deg,
-    rgba(94, 234, 212, 0.025) 318deg,
-    transparent 360deg
-  );
-  animation: epheraBootAtmosphere 12s linear infinite;
-}
-
-.ephera-preloader-grid {
-  position: absolute;
-  z-index: -2;
-  inset: -64px;
-  background-image:
-    linear-gradient(rgba(130, 188, 219, 0.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(130, 188, 219, 0.045) 1px, transparent 1px);
-  background-size: clamp(42px, 5vw, 72px) clamp(42px, 5vw, 72px);
-  mask-image: radial-gradient(circle at center, #000 0%, rgba(0, 0, 0, 0.62) 44%, transparent 78%);
-  opacity: 0;
-  transform: perspective(760px) rotateX(58deg) translateY(12%);
-  transform-origin: center 68%;
-  animation: epheraBootGrid 1008ms 86ms ease-out forwards;
-}
-
-.ephera-preloader-aurora {
-  position: absolute;
-  z-index: -2;
-  width: min(58vw, 860px);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  opacity: 0.13;
-  filter: blur(90px);
-  pointer-events: none;
-  animation: epheraBootAurora 4.8s ease-in-out infinite alternate;
-}
-
-.ephera-preloader-aurora-a {
-  top: -36%;
-  left: -18%;
-  background: rgba(44, 142, 209, 0.44);
-}
-
-.ephera-preloader-aurora-b {
-  right: -22%;
-  bottom: -42%;
-  background: rgba(30, 191, 166, 0.32);
-  animation-delay: -2.2s;
-}
-
-.ephera-preloader-frame {
-  position: relative;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  padding: clamp(20px, 3.4vw, 52px);
-}
-
-.ephera-preloader-meta,
-.ephera-preloader-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  width: 100%;
-  font-family: var(--premium-font-mono);
-  font-size: clamp(0.56rem, 0.72vw, 0.7rem);
-  font-weight: 600;
-  line-height: 1.4;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  color: rgba(178, 207, 225, 0.55);
-  opacity: 0;
-  animation: epheraBootMeta 504ms 173ms ease-out forwards;
-}
-
-.ephera-preloader-meta::before,
-.ephera-preloader-foot::before {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  content: '';
-  background: #67e8f9;
-  box-shadow: 0 0 18px rgba(103, 232, 249, 0.68);
-}
-
-.ephera-preloader-meta span:first-of-type,
-.ephera-preloader-foot span:first-of-type {
-  margin-right: auto;
+    radial-gradient(80rem 42rem at 50% -14%, rgba(40, 110, 180, 0.15), transparent 70%),
+    linear-gradient(180deg, #050a12 0%, #070f18 50%, #08121b 100%);
+  transition: opacity 460ms ease 120ms;
 }
 
 .ephera-preloader-center {
-  align-self: center;
   display: grid;
   justify-items: center;
-  width: min(100%, 920px);
-  min-width: 0;
-  margin: 0 auto;
-  padding: clamp(12px, 2vh, 24px) 0;
+  /* A little above the middle, where the eye puts it. */
+  margin-bottom: 9vh;
 }
 
-.ephera-preloader-emblem {
+.ephera-preloader-mark {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: clamp(210px, 32vmin, 400px);
-  max-width: 86vw;
-  aspect-ratio: 1;
+  width: clamp(6.5rem, 17vmin, 9rem);
+  border: 0;
+  border-radius: 28%;
   padding: 0;
-  border: 0;
-  border-radius: 50%;
-  color: inherit;
-  background: transparent;
-  box-shadow: none;
-  appearance: none;
+  background: none;
   cursor: pointer;
-  transition: filter 220ms ease;
+  transform-origin: 0 0;
+  transition: transform 560ms cubic-bezier(0.6, 0, 0.2, 1), opacity 180ms ease;
 }
 
-.ephera-preloader-emblem:hover {
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  transform: none;
-  filter: brightness(1.16);
+.ephera-preloader-mark:focus-visible {
+  outline: 2px solid #67e8f9;
+  outline-offset: 6px;
 }
 
-.ephera-preloader-emblem:active {
-  transform: scale(0.985);
-}
-
-.ephera-preloader-emblem:focus-visible {
-  outline: 2px solid rgba(103, 232, 249, 0.9);
-  outline-offset: 7px;
-}
-
-.ephera-preloader-logo-shell {
+.ephera-preloader-mark svg {
   position: relative;
-  z-index: 5;
-  display: grid;
-  place-items: center;
-  width: clamp(106px, 15vmin, 176px);
-  max-width: 44%;
-  aspect-ratio: 1;
-  border-radius: 31%;
-  opacity: 0;
-  transform: scale(0.68) rotate(-7deg);
-  filter: saturate(0.8) brightness(0.7) blur(8px);
-  animation: epheraBootLogo 720ms 216ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-.ephera-preloader-logo-shell::before {
-  position: absolute;
-  inset: -12%;
-  border-radius: 36%;
-  content: '';
-  background: radial-gradient(circle, rgba(103, 232, 249, 0.18), transparent 68%);
-  filter: blur(16px);
-}
-
-.ephera-preloader-logo-shell img {
-  position: relative;
+  display: block;
   width: 100%;
-  height: 100%;
-  filter: drop-shadow(0 20px 45px rgba(0, 0, 0, 0.48)) drop-shadow(0 0 22px rgba(103, 232, 249, 0.18));
+  height: auto;
+  fill: none;
 }
 
-.ephera-preloader-orbit {
-  position: absolute;
-  border-radius: 50%;
-  opacity: 0;
-  animation: epheraBootOrbitIn 648ms 130ms ease-out forwards;
-}
-
-.ephera-preloader-orbit::before {
+/* The way from the edge of the screen to its end of the mark */
+.ephera-preloader-way {
   position: absolute;
   top: 50%;
-  left: -4px;
-  width: 8px;
-  height: 8px;
-  margin-top: -4px;
-  border-radius: 50%;
+  overflow: hidden;
+  width: 50vw;
+  height: 2px;
+  margin-top: -1px;
+  background: linear-gradient(90deg, rgba(94, 234, 212, 0), rgba(94, 234, 212, 0.5));
+}
+
+.ephera-preloader-way[data-side='left'] {
+  right: 81.25%;
+}
+
+.ephera-preloader-way[data-side='right'] {
+  left: 81.25%;
+  background: linear-gradient(270deg, rgba(125, 211, 252, 0), rgba(125, 211, 252, 0.5));
+}
+
+.ephera-preloader-way::after {
   content: '';
-  background: #5eead4;
-  box-shadow: 0 0 18px rgba(94, 234, 212, 0.78);
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, #d5fbff, transparent) no-repeat 0 0 / 7rem 100%;
+  opacity: 0;
 }
 
-.ephera-preloader-orbit-outer {
-  inset: 5%;
-  border: 1px solid rgba(116, 218, 251, 0.13);
-  border-top-color: rgba(103, 232, 249, 0.55);
-  border-right-color: rgba(94, 234, 212, 0.28);
-  animation:
-    epheraBootOrbitIn 648ms 130ms ease-out forwards,
-    epheraBootOrbit 8s 1s linear infinite;
-}
-
-.ephera-preloader-orbit-inner {
-  inset: 18%;
-  border: 1px dashed rgba(139, 215, 242, 0.2);
-  animation:
-    epheraBootOrbitIn 648ms 187ms ease-out forwards,
-    epheraBootOrbitReverse 11s 1s linear infinite;
-}
-
-.ephera-preloader-orbit-inner::before {
-  right: -3px;
-  left: auto;
-  width: 6px;
-  height: 6px;
-  margin-top: -3px;
-  background: #7dd3fc;
+.ephera-preloader-lane,
+.ephera-preloader-ring {
+  stroke: #67e8f9;
+  stroke-dasharray: 1 2;
+  stroke-width: 3;
 }
 
 .ephera-preloader-lane {
-  position: absolute;
-  z-index: 3;
-  top: 50%;
-  width: 38%;
-  height: 1px;
-  overflow: visible;
-  background: linear-gradient(90deg, transparent, rgba(103, 232, 249, 0.8));
-  transform: scaleX(0);
-  animation: epheraBootLane 612ms 418ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  stroke: #5eead4;
 }
 
-.ephera-preloader-lane i {
+.ephera-preloader-lane + .ephera-preloader-lane {
+  stroke: #7dd3fc;
+}
+
+.ephera-preloader-core {
+  fill: #0b1a28;
+}
+
+.ephera-preloader-ring {
+  stroke-width: 1.5;
+  transform: rotate(-180deg);
+  transform-origin: 32px 32px;
+}
+
+.ephera-preloader-plus {
+  stroke: #d5fbff;
+  stroke-linecap: round;
+  stroke-width: 1.5;
+}
+
+.ephera-preloader-end {
   position: absolute;
-  top: -3px;
-  right: 8%;
-  width: 7px;
-  height: 7px;
+  top: 43.75%;
+  left: 12.5%;
+  width: 12.5%;
+  height: 12.5%;
   border-radius: 50%;
-  background: #d5fbff;
-  box-shadow: 0 0 16px rgba(103, 232, 249, 0.9);
-  animation: epheraBootPacket 1.15s 900ms ease-in-out infinite;
-}
-
-.ephera-preloader-lane-left {
-  right: 56%;
-  transform-origin: right center;
-}
-
-.ephera-preloader-lane-right {
-  left: 56%;
-  background: linear-gradient(90deg, rgba(94, 234, 212, 0.8), transparent);
-  transform-origin: left center;
-}
-
-.ephera-preloader-lane-right i {
-  right: auto;
-  left: 8%;
-  animation-name: epheraBootPacketReverse;
-}
-
-.ephera-preloader-terminal {
-  position: absolute;
-  z-index: 4;
-  top: 50%;
-  width: 11px;
-  height: 11px;
-  margin-top: -5px;
-  border: 2px solid rgba(213, 251, 255, 0.7);
-  border-radius: 50%;
-  background: #67e8f9;
-  box-shadow: 0 0 0 7px rgba(103, 232, 249, 0.06), 0 0 22px rgba(103, 232, 249, 0.46);
-  opacity: 0;
-  animation: epheraBootTerminal 346ms 547ms ease-out forwards;
-}
-
-.ephera-preloader-terminal-left {
-  left: 6%;
-}
-
-.ephera-preloader-terminal-right {
-  right: 6%;
   background: #5eead4;
 }
 
-.ephera-preloader-identity {
-  display: grid;
-  justify-items: center;
-  margin-top: clamp(-26px, -2.4vmin, -12px);
+.ephera-preloader-end[data-side='right'] {
+  left: 75%;
+  background: #7dd3fc;
 }
 
 .ephera-preloader-title {
-  display: flex;
-  justify-content: center;
-  gap: clamp(0.02em, 0.35vw, 0.12em);
-  max-width: 100%;
+  overflow: hidden;
+  width: clamp(9.5rem, 27vmin, 14.5rem);
+  margin: clamp(1.4rem, 3.4vmin, 2rem) 0 0;
+}
+
+.ephera-preloader-title svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  fill: #f6fbff;
+}
+
+.ephera-preloader-tagline,
+.ephera-preloader-status {
   margin: 0;
-  font-family: 'Sora', system-ui, sans-serif;
-  font-size: clamp(2.75rem, 7.5vw, 6.8rem);
-  font-weight: 650;
-  line-height: 0.92;
-  letter-spacing: -0.065em;
-  text-transform: uppercase;
-  color: #f6fbff;
-  text-shadow: 0 8px 36px rgba(0, 0, 0, 0.42);
-}
-
-.ephera-preloader-title span {
-  display: inline-block;
-  opacity: 0;
-  transform: translateY(28px) scaleY(1.16);
-  filter: blur(9px);
-  animation: epheraBootLetter 504ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-.ephera-preloader-title span:nth-child(1) { animation-delay: 475ms; }
-.ephera-preloader-title span:nth-child(2) { animation-delay: 522ms; }
-.ephera-preloader-title span:nth-child(3) { animation-delay: 569ms; }
-.ephera-preloader-title span:nth-child(4) { animation-delay: 616ms; }
-.ephera-preloader-title span:nth-child(5) { animation-delay: 662ms; }
-.ephera-preloader-title span:nth-child(6) { animation-delay: 709ms; }
+  color: rgba(190, 208, 224, 0.86);
+  font-size: 1rem;
+  line-height: 1.5;
+  text-align: center;
 }
 
 .ephera-preloader-tagline {
-  margin: clamp(12px, 2vh, 20px) 0 0;
-  font-family: var(--premium-font-mono);
-  font-size: clamp(0.58rem, 1.1vw, 0.78rem);
-  font-weight: 600;
-  line-height: 1.5;
-  letter-spacing: clamp(0.16em, 0.8vw, 0.36em);
-  text-align: center;
-  text-transform: uppercase;
-  color: rgba(178, 214, 232, 0.68);
-  opacity: 0;
-  transform: translateY(8px);
-  animation: epheraBootMeta 432ms 806ms ease-out forwards;
-}
-
-.ephera-preloader-sequence {
-  display: grid;
-  grid-template-columns: auto minmax(18px, 64px) auto minmax(18px, 64px) auto minmax(18px, 64px) auto;
-  align-items: center;
-  width: min(92vw, 620px);
-  margin-top: clamp(24px, 4.2vh, 42px);
-  color: rgba(190, 218, 233, 0.58);
-}
-
-.ephera-preloader-sequence span {
-  font-family: var(--premium-font-mono);
-  font-size: clamp(0.48rem, 0.8vw, 0.62rem);
-  font-weight: 600;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  opacity: 0;
-  animation: epheraBootStep 302ms ease-out forwards;
-}
-
-.ephera-preloader-sequence span:nth-of-type(1) { animation-delay: 850ms; }
-.ephera-preloader-sequence span:nth-of-type(2) { animation-delay: 986ms; }
-.ephera-preloader-sequence span:nth-of-type(3) { animation-delay: 1123ms; }
-.ephera-preloader-sequence span:nth-of-type(4) { animation-delay: 1260ms; }
-
-.ephera-preloader-sequence i {
-  display: block;
-  height: 1px;
-  margin: 0 9px;
-  background: linear-gradient(90deg, rgba(103, 232, 249, 0.12), rgba(103, 232, 249, 0.7), rgba(94, 234, 212, 0.12));
-  transform: scaleX(0);
-  animation: epheraBootSequenceLine 360ms 922ms ease-out forwards;
-}
-
-.ephera-preloader-progress {
-  width: min(76vw, 420px);
-  height: 2px;
-  margin-top: clamp(18px, 3vh, 28px);
-  overflow: hidden;
-  background: rgba(139, 197, 222, 0.09);
-}
-
-.ephera-preloader-progress span {
-  display: block;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(90deg, #4fb5ff, #67e8f9 48%, #5ef1c0);
-  box-shadow: 0 0 14px rgba(103, 232, 249, 0.72);
-  transform: scaleX(0);
-  transform-origin: left center;
-  animation: epheraBootProgress 1476ms 187ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
+  margin-top: 0.5rem;
 }
 
 .ephera-preloader-status {
-  min-height: 1.5em;
-  margin: 10px 0 0;
-  font-family: var(--premium-font-mono);
-  font-size: clamp(0.52rem, 0.76vw, 0.64rem);
-  font-weight: 600;
-  line-height: 1.5;
-  letter-spacing: 0.18em;
-  text-align: center;
-  text-transform: uppercase;
-  color: rgba(178, 214, 232, 0.58);
+  position: absolute;
+  right: 0;
+  bottom: max(1.75rem, env(safe-area-inset-bottom));
+  left: 0;
+  color: rgba(164, 177, 194, 0.9);
+  font-size: 0.9rem;
 }
 
 .ephera-preloader-skip {
   position: absolute;
-  z-index: 6;
-  top: clamp(54px, 8vw, 92px);
-  right: clamp(20px, 3.4vw, 52px);
-  display: inline-grid;
-  place-items: center;
-  min-width: 108px;
-  min-height: 44px;
-  padding: 10px 16px;
-  border: 1px solid rgba(139, 197, 222, 0.16);
-  border-radius: 999px;
-  color: rgba(222, 239, 248, 0.72);
-  background: rgba(7, 17, 27, 0.62);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
-  font-family: var(--premium-font-mono);
-  font-size: 0.62rem;
+  z-index: 1;
+  top: max(1rem, env(safe-area-inset-top));
+  right: clamp(1rem, 3vw, 2.5rem);
+  min-height: 2.75rem;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 12px;
+  padding: 0.55rem 1.1rem;
+  background: rgba(7, 12, 20, 0.6);
+  color: rgba(230, 236, 244, 0.9);
+  font: inherit;
+  font-size: 0.92rem;
   font-weight: 600;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  opacity: 0;
-  backdrop-filter: blur(14px);
-  animation: epheraBootMeta 432ms 302ms ease-out forwards;
   cursor: pointer;
 }
 
 .ephera-preloader-skip:hover {
-  border-color: rgba(103, 232, 249, 0.36);
-  color: #eafaff;
-  background: rgba(15, 41, 55, 0.78);
+  border-color: rgba(103, 232, 249, 0.5);
+  color: #fff;
 }
 
 .ephera-preloader-skip:focus-visible {
@@ -547,190 +216,131 @@ html.ephera-preloader-enabled .ephera-preloader.is-exiting {
   outline-offset: 3px;
 }
 
-@keyframes epheraBootScan {
-  0% { opacity: 0; transform: translateY(-10%); }
-  45% { opacity: 1; }
-  100% { opacity: 0.72; transform: translateY(8%); }
+/* The two come in and meet ... */
+.ephera-preloader-end {
+  animation: ephera-come-in 620ms cubic-bezier(0.3, 0, 0.15, 1) backwards;
 }
 
-@keyframes epheraBootAtmosphere {
-  to { transform: rotate(360deg); }
+.ephera-preloader-end[data-side='left'] {
+  --from: -50vw;
 }
 
-@keyframes epheraBootGrid {
-  from { opacity: 0; transform: perspective(760px) rotateX(64deg) translateY(18%); }
-  to { opacity: 0.52; transform: perspective(760px) rotateX(58deg) translateY(12%); }
+.ephera-preloader-end[data-side='right'] {
+  --from: 50vw;
 }
 
-@keyframes epheraBootAurora {
-  from { transform: translate3d(-2%, -2%, 0) scale(0.94); }
-  to { transform: translate3d(4%, 4%, 0) scale(1.08); }
+.ephera-preloader-way {
+  animation: ephera-lay 620ms cubic-bezier(0.3, 0, 0.15, 1) backwards;
+  transform-origin: 0 50%;
 }
 
-@keyframes epheraBootMeta {
-  from { opacity: 0; transform: translateY(7px); }
-  to { opacity: 1; transform: translateY(0); }
+.ephera-preloader-way[data-side='right'] {
+  transform-origin: 100% 50%;
 }
 
-@keyframes epheraBootLogo {
-  0% { opacity: 0; transform: scale(0.68) rotate(-7deg); filter: saturate(0.8) brightness(0.7) blur(8px); }
-  72% { opacity: 1; transform: scale(1.04) rotate(0); filter: saturate(1.08) brightness(1.08) blur(0); }
-  100% { opacity: 1; transform: scale(1) rotate(0); filter: saturate(1) brightness(1) blur(0); }
+.ephera-preloader-tile {
+  animation: ephera-appear 360ms ease 420ms backwards;
 }
 
-@keyframes epheraBootOrbitIn {
-  from { opacity: 0; transform: scale(0.72); }
-  to { opacity: 1; transform: scale(1); }
+/* ... the way closes between them ... */
+.ephera-preloader-lane {
+  animation: ephera-draw 300ms ease-in-out 600ms backwards;
 }
 
-@keyframes epheraBootOrbit {
-  to { transform: rotate(360deg); }
+.ephera-preloader-core {
+  animation: ephera-appear 160ms ease 820ms backwards;
 }
 
-@keyframes epheraBootOrbitReverse {
-  to { transform: rotate(-360deg); }
+.ephera-preloader-ring {
+  animation: ephera-draw 340ms ease-in-out 820ms backwards;
 }
 
-@keyframes epheraBootLane {
-  to { transform: scaleX(1); }
+.ephera-preloader-plus {
+  animation: ephera-appear 200ms ease 1100ms backwards;
 }
 
-@keyframes epheraBootPacket {
-  0% { opacity: 0; transform: translateX(-180%); }
-  25%, 70% { opacity: 1; }
-  100% { opacity: 0; transform: translateX(320%); }
+/* ... and it has a name. */
+.ephera-preloader-title path {
+  animation: ephera-rise 480ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
 }
 
-@keyframes epheraBootPacketReverse {
-  0% { opacity: 0; transform: translateX(180%); }
-  25%, 70% { opacity: 1; }
-  100% { opacity: 0; transform: translateX(-320%); }
+.ephera-preloader-title path:nth-child(1) { animation-delay: 760ms; }
+.ephera-preloader-title path:nth-child(2) { animation-delay: 795ms; }
+.ephera-preloader-title path:nth-child(3) { animation-delay: 830ms; }
+.ephera-preloader-title path:nth-child(4) { animation-delay: 865ms; }
+.ephera-preloader-title path:nth-child(5) { animation-delay: 900ms; }
+.ephera-preloader-title path:nth-child(6) { animation-delay: 935ms; }
+
+.ephera-preloader-tagline {
+  animation: ephera-appear 360ms ease 1150ms backwards;
 }
 
-@keyframes epheraBootTerminal {
-  from { opacity: 0; transform: scale(0.4); }
-  to { opacity: 1; transform: scale(1); }
+.ephera-preloader-skip {
+  animation: ephera-appear 300ms ease 300ms backwards;
 }
 
-@keyframes epheraBootLetter {
-  to { opacity: 1; transform: translateY(0) scaleY(1); filter: blur(0); }
+/* Only a page that keeps us waiting says so. */
+.ephera-preloader-status {
+  animation: ephera-appear 400ms ease 2300ms backwards;
 }
 
-@keyframes epheraBootStep {
-  from { opacity: 0; color: rgba(190, 218, 233, 0.45); }
-  to { opacity: 1; color: rgba(221, 244, 250, 0.82); }
+.ephera-preloader-way::after {
+  animation: ephera-run 1.8s ease-in-out 2100ms infinite;
 }
 
-@keyframes epheraBootSequenceLine {
-  to { transform: scaleX(1); }
+.ephera-preloader-way[data-side='right']::after {
+  animation-direction: reverse;
 }
 
-@keyframes epheraBootProgress {
-  0% { transform: scaleX(0); }
-  38% { transform: scaleX(0.26); }
-  68% { transform: scaleX(0.72); }
-  100% { transform: scaleX(1); }
+@keyframes ephera-come-in {
+  from { opacity: 0; transform: translateX(var(--from)); }
+  30% { opacity: 1; }
 }
 
-@media (max-width: 640px) {
-  .ephera-preloader-frame {
-    padding: 18px;
-  }
-
-  .ephera-preloader-meta,
-  .ephera-preloader-foot {
-    gap: 10px;
-    font-size: 0.5rem;
-    letter-spacing: 0.13em;
-  }
-
-  .ephera-preloader-meta span:last-child,
-  .ephera-preloader-foot span:last-child {
-    text-align: right;
-  }
-
-  .ephera-preloader-skip {
-    top: 50px;
-    right: 18px;
-    width: auto;
-    min-width: 96px;
-    padding-inline: 13px;
-  }
-
-  .ephera-preloader-emblem {
-    width: min(70vw, 246px);
-  }
-
-  .ephera-preloader-title {
-    font-size: clamp(2.55rem, 15vw, 4rem);
-  }
-
-  .ephera-preloader-sequence {
-    width: min(100%, 430px);
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 5px;
-  }
-
-  .ephera-preloader-sequence span {
-    min-height: 30px;
-    display: grid;
-    place-items: center;
-    border: 1px solid rgba(139, 197, 222, 0.1);
-    border-radius: 999px;
-    font-size: clamp(0.44rem, 2.2vw, 0.54rem);
-    letter-spacing: 0.09em;
-  }
-
-  .ephera-preloader-sequence i {
-    display: none;
-  }
+@keyframes ephera-lay {
+  from { transform: scaleX(0); }
 }
 
-@media (max-height: 680px) {
-  .ephera-preloader-center {
-    padding: 4px 0;
-  }
+@keyframes ephera-appear {
+  from { opacity: 0; }
+}
 
-  .ephera-preloader-emblem {
-    width: min(38vh, 210px);
-  }
+@keyframes ephera-draw {
+  from { stroke-dashoffset: 1.01; }
+}
 
-  .ephera-preloader-logo-shell {
-    width: min(18vh, 112px);
-  }
+@keyframes ephera-rise {
+  from { transform: translateY(100px); }
+}
 
-  .ephera-preloader-identity {
-    margin-top: -16px;
-  }
+@keyframes ephera-run {
+  0% { opacity: 0; transform: translateX(-7rem); }
+  20%, 80% { opacity: 1; }
+  100% { opacity: 0; transform: translateX(100%); }
+}
 
-  .ephera-preloader-title {
-    font-size: clamp(2.35rem, 7.5vh, 3.8rem);
-  }
+/* Making way: the mark is on its way to the page's bar. */
+.ephera-preloader.is-exiting {
+  pointer-events: none;
+}
 
-  .ephera-preloader-tagline {
-    margin-top: 8px;
-  }
+.ephera-preloader.is-exiting::before {
+  opacity: 0;
+}
 
-  .ephera-preloader-sequence {
-    margin-top: 16px;
-  }
-
-  .ephera-preloader-progress {
-    margin-top: 12px;
-  }
+.ephera-preloader.is-exiting :is(.ephera-preloader-title, .ephera-preloader-tagline, .ephera-preloader-status, .ephera-preloader-skip, .ephera-preloader-way) {
+  opacity: 0;
+  transition: opacity 180ms ease;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ephera-preloader *,
-  .ephera-preloader::before,
-  .ephera-preloader::after {
-    animation-duration: 1ms !important;
-    animation-delay: 0ms !important;
-    animation-iteration-count: 1 !important;
-    scroll-behavior: auto !important;
+  .ephera-preloader *::after {
+    animation: none !important;
+    transition: none !important;
   }
 
-  html.ephera-preloader-enabled .ephera-preloader {
-    transition-duration: 120ms;
+  .ephera-preloader::before {
+    transition: opacity 100ms ease;
   }
 }

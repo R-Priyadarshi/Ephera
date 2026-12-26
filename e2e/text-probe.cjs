@@ -13,7 +13,7 @@ const data = new Set(); // texts kept as they are (translate="no"): names, codes
 // Runs in the page before its own scripts. Mirrors what client/i18n.js translates.
 function collectTexts() {
   const ATTRIBUTES = ['title', 'aria-label', 'placeholder', 'alt', 'aria-description'];
-  const SKIP = '[translate="no"], script, style, textarea, noscript';
+  const SKIP = '[translate="no"], script, style, noscript';
   const found = new Map();
   const where = (el) => {
     const parts = [];
@@ -33,6 +33,7 @@ function collectTexts() {
   const visit = (node) => {
     if (node.nodeType === 3) {
       const el = node.parentElement;
+      if (el && el.localName === 'textarea') return;
       if (el && !el.closest(SKIP)) take(node.nodeValue, el);
       else if (el && el.closest('[translate="no"]') && /[A-Za-z]/.test(node.nodeValue)) kept.add(node.nodeValue.trim());
       return;

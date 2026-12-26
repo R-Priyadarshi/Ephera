@@ -53,6 +53,7 @@ const MAX_ENTRY_BYTES = 4 << 20;
 
 // The clock: a camera's pace. What has gathered goes every second beat.
 const BEAT_MS = 50;
+const CLOCK_AGAIN_MS = 500;
 const GATHER_MS = 90;
 // Changes this small, a cursor that blinks, wait longer, so a still screen costs little.
 const SMALL_BYTES = 600;
@@ -149,15 +150,24 @@ let restUntil = 0;
  */
 export function beat(fn) {
   onBeat.add(fn);
-  if (clock) return;
-  clock = new Worker(new URL('./live-clock.js', import.meta.url));
-  clock.onmessage = ({ data }) => {
+  if (!clock) startClock();
+}
+
+function startClock() {
+  const own = new Worker(new URL('./live-clock.js', import.meta.url));
+  own.onmessage = ({ data }) => {
     const began = performance.now();
     const spare = began >= restUntil && Date.now() - data <= 2 * BEAT_MS;
     for (const f of [...onBeat]) f(spare);
     if (spare) restUntil = 2 * performance.now() - began;
   };
-  clock.postMessage(BEAT_MS);
+  // Its script was lost on the way: once more, for as long as a beat is wanted.
+  own.onerror = () => {
+    own.terminate();
+    setTimeout(() => { if (clock === own) startClock(); }, CLOCK_AGAIN_MS);
+  };
+  own.postMessage(BEAT_MS);
+  clock = own;
 }
 
 export function unbeat(fn) {

@@ -1,4 +1,52 @@
-import Icon from './Icon';
+import { useRef } from 'react';
+import { Person, TripMap, Voice } from './Drawings';
+import usePlay from '../usePlay';
+
+// A message, in the words and the order of the app's own row for it: which way it went, what it
+// says, and what can be done with it.
+const Message = ({ way, children }) => (
+  <li>
+    <span className="live-tag" data-way={way}>{way === 'in' ? 'IN' : 'OUT'}</span>
+    {children}
+  </li>
+);
+
+// A moment of each, from a trip two people are planning.
+const PICTURES = {
+  message: (
+    <ul className="live-messages">
+      <Message way="in"><span>Our train leaves at 6:40.</span><b>Copy</b></Message>
+      <Message way="out"><span>Perfect. I will bring the map.</span><i /></Message>
+      {/* One to be read once: it waits, it is read, and it is gone. */}
+      <Message way="in">
+        <span className="live-once">
+          <span>A message to read once<b>Read</b></span>
+          <span>The door code is 4821.<b>Close</b></span>
+          <span>Read once. Nothing of it was kept.</span>
+        </span>
+      </Message>
+    </ul>
+  ),
+  call: ['ana', 'dev'].map((who) => (
+    <div key={who} className="live-face">
+      <Person who={who} />
+      <Voice who={who} />
+    </div>
+  )),
+  // The screen, and the phone it is watched on.
+  screen: (
+    <>
+      <TripMap />
+      <div className="live-phone"><TripMap /></div>
+    </>
+  )
+};
+
+function Picture({ of }) {
+  const ref = useRef(null);
+  const play = usePlay(ref, 0.6);
+  return <div ref={ref} className="live-picture" data-of={of} data-play={play} aria-hidden="true">{PICTURES[of]}</div>;
+}
 
 // What two connected devices can do besides sending files: the Live card. Every line here is
 // something the app does today.
@@ -19,7 +67,7 @@ export default function LiveSection() {
   return (
     <section id="live" className="landing-section landing-scroll-anchor">
       <div className="landing-container">
-        <div className="live-head" data-reveal>
+        <div className="section-head" data-reveal>
           <p className="landing-kicker">Live</p>
           <h2 className="landing-title mt-4">More than files.</h2>
           <p className="landing-body mt-6 max-w-[40rem]">
@@ -28,16 +76,16 @@ export default function LiveSection() {
         </div>
 
         <div className="live-grid">
-          {parts.map(([icon, title, text]) => (
-            <article key={title} className="landing-card" data-reveal>
-              <Icon name={icon} />
+          {parts.map(([of, title, text]) => (
+            <article key={title} className="live-part" data-reveal>
+              <Picture of={of} />
               <h3>{title}</h3>
               <p>{text}</p>
             </article>
           ))}
         </div>
 
-        <dl className="live-facts landing-card" data-reveal>
+        <dl className="fact-lines fact-lines-four" data-reveal>
           {facts.map(([term, text]) => (
             <div key={term}>
               <dt>{term}</dt>

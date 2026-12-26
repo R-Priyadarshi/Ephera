@@ -18,9 +18,9 @@
  */
 
 const LANGUAGES = Object.freeze({ en: 'English', hi: 'हिन्दी' });
-const CATALOGUES = { hi: () => import('./lang/hi.js') };
+const CATALOGUES = { hi: (attempt) => import(`./lang/hi.js${attempt}`) };
 const ATTRIBUTES = ['title', 'aria-label', 'placeholder', 'alt', 'aria-description'];
-const SKIP = '[translate="no"], script, style, textarea, noscript';
+const SKIP = '[translate="no"], script, style, noscript';
 const LANDING = 'landing-react-root';
 
 // Where one sentence ends and the next begins, and where one part of a status line does. The
@@ -183,6 +183,8 @@ function englishText(el) {
 function untouchable(node) {
   const el = node.nodeType === 1 ? node : node.parentElement;
   if (!el || el.closest(SKIP)) return true;
+  // What a text box holds is a person's own. Its hint and its name are the page's.
+  if (node.nodeType === 3 && el.localName === 'textarea') return true;
   // The landing page is React's until it has taken over the HTML it came in.
   const landing = el.closest(`#${LANDING}`);
   return !!landing && !landing.hasAttribute('data-ready');
@@ -256,17 +258,28 @@ const observer = typeof MutationObserver === 'function' ? new MutationObserver((
   }
 }) : null;
 
+// A catalogue that is lost on the way (a phone that changes networks is enough) is asked for once
+// more, and again whenever the language is chosen again. Each attempt has an address of its own:
+// some browsers keep a script that could not be fetched as failed under the address it had.
+let lost = 0;
+async function fetchCatalogue(name) {
+  for (let left = 2; left > 0; left -= 1) {
+    try {
+      return await CATALOGUES[name](lost ? `?attempt=${lost}` : '');
+    } catch {
+      lost += 1;
+    }
+  }
+  return null;
+}
+
 /** Show the page in `next`, one of LANGUAGES, for as long as the page lasts. */
 async function setLanguage(next) {
   const root = document.documentElement;
   const ticket = ++asked;
   if (Object.keys(LANGUAGES).includes(next) && next !== lang) {
-    let catalogue = null;
-    try {
-      if (next !== 'en') catalogue = await CATALOGUES[next]();
-    } catch {
-      next = lang; // could not be fetched: stay as it was
-    }
+    const catalogue = next === 'en' ? null : await fetchCatalogue(next);
+    if (next !== 'en' && !catalogue) next = lang; // could not be fetched: stay as it was
     if (ticket !== asked) return;
     if (next !== lang) {
       observer.disconnect();

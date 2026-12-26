@@ -1,12 +1,12 @@
 /*
  * EPHERA — Fonts
  *
- * Served from this site: no request leaves it for a font. Headings on the landing page and
- * the intro use Sora, small labels and codes IBM Plex Mono. Everything else uses the fonts
- * of the device. Both are under the SIL Open Font License 1.1 (THIRD_PARTY_NOTICES.md).
+ * Served from this site: no request leaves it for a font. Headings on the landing page use
+ * Sora, small labels and codes IBM Plex Mono. Everything else uses the fonts of the device.
+ * Both are under the SIL Open Font License 1.1 (THIRD_PARTY_NOTICES.md).
  *
  * A browser fetches a file only when text on the page needs it. The semi-bold IBM Plex Mono
- * is used by the intro alone, so a join link, which skips the intro, never fetches it.
+ * is for the join code and the security code, so the landing page never fetches it.
  * Every weight a stylesheet asks of these two families needs a file here: without one the
  * browser fakes the weight by smearing the regular one.
  */

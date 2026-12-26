@@ -34,7 +34,7 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     - `npm run gates` runs `scan`, `perf`, then `e2e:soak` (slow, “do everything” mode).
     - `npm run gates:full` runs `gates` then `e2e:relay:required`.
     - `npm run gates:relay-local` runs local compose-backed relay required gate (`scripts/relay-gate-local.cjs`).
-    - `npm run build:app-images` draws the installed app's icons and screenshots (`scripts/app-images.cjs`).
+    - `npm run build:app-images` draws the installed app's icons and screenshots, and the picture shown with a shared link (`scripts/app-images.cjs`).
     - `npm run verify:live -- <address>` compares every file a live site serves with the newest commits (`scripts/verify-live.cjs`, Stage 35).
   - `postinstall` runs `npm --prefix server install` so one install sets up the signaling dependency.
 - `package-lock.json`
@@ -104,10 +104,13 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     engines not to keep it. Stage 31: keeps the browser's offer to install Ephera as an app
     (`window.__epheraInstall`) for the "Install app" buttons, which are drawn later.
     Stage 44: on the Privacy and Terms pages (`data-doc`) it picks the language and stops.
+    Stage 50: if a part of the app did not arrive, and so none of it runs, it says so and offers
+    to load the page again.
 - `client/preloader.css`, `client/preloader.js`
-  - The intro, which is also the loading screen. It opens by itself once the landing page
+  - The intro, which is also the loading screen: the app's mark being put together (Stage 50),
+    which then goes to its place in the page's bar. It opens by itself once the landing page
     works (its root is marked `data-ready`) and it has played (1.7 s); "Skip intro" or the
-    logo opens it as soon as the page works. If the landing page's script never arrives it
+    mark opens it as soon as the page works. If the landing page's script never arrives it
     shows the app after 12 s.
 - `client/fonts.css`, `client/fonts/`
   - Stage 29: Sora (headings) and IBM Plex Mono (small labels and codes), served by the site.
@@ -135,9 +138,13 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
     `data-ready`.
 - `client/premium-dashboard/`
   - React + Tailwind source of the public landing page (despite the folder name). Not served.
-    `HeroScene` with `DeviceScene` (an example of the two real screens), `HowToUseSection`
-    (three steps, and the full guide folded away), `PrivacySection`, `CompareSection` (a
-    table of Ephera, Bluetooth, AirDrop and Quick Share, and upload links), `FinalCta`.
+    `HeroScene` with `DeviceScene` (an example of the two real screens, one at each side of the
+    headline; its messages, call and shared screen are in `SceneLive`), `LiveSection`, `HowToUseSection` (three steps, `FactPictures`
+    of what is worth knowing, and the full guide folded away), `PrivacySection` with
+    `HowAFileTravels` (what happens when you press Send), `CompareSection` (Ephera and the six
+    best-known services, and everything Ephera does), `FinalCta`. The people, the map, the
+    photos and the page of a contract are in `Drawings`, the devices in `Devices`; `src/usePlay.js` says when a picture
+    may move (Stage 50).
     `src/prerender.jsx` and `scripts/prerender.mjs` draw it into `client/index.html` at build
     time (Stage 30); `src/embed.jsx` takes that over in the browser. `src/installOffer.js`
     (Stage 31) draws "Install app" in `LandingNav` only while the browser offers it.
@@ -249,6 +256,8 @@ Ephera is not “storage”. It is an **ephemeral P2P transport engine**:
       `getPageSendGate()`
     - `getGuide()` / `renderExperience()`: the single "what to do next" line, the four steps, and
       which cards are on screen
+    - `setAwaited()` / `renderWayThere()` (Stage 50): the button at the foot of the screen that
+      goes to an offer, an invitation or a message that has arrived out of view
     - `showNotice()`: plain-language explanation whenever a session ends or a join fails
     - Session recovery (Stage 24): `failBeforeRoom()`, `handleRoomMessage()`,
       `handleSignalingSocketClosed()`, `resetPeerLink()`, `handleTransportEnded()`

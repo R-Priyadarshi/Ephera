@@ -56,7 +56,7 @@ function parseInvitePackageText(rawText) {
   if (!text) {
     return {
       ok: false,
-      reason: 'Invite package is empty',
+      reason: 'There is no invite to read',
       roomId: '',
       roomJoinKey: '',
       passphrase: '',
@@ -164,7 +164,7 @@ function parseInvitePackageText(rawText) {
   if (!roomId) {
     return {
       ok: false,
-      reason: 'Invite package missing Room ID',
+      reason: 'That is not an Ephera invite',
       roomId,
       roomJoinKey,
       passphrase,
@@ -176,7 +176,7 @@ function parseInvitePackageText(rawText) {
   if (!roomJoinKey) {
     return {
       ok: false,
-      reason: 'Invite package missing valid Room Auth Key',
+      reason: 'That invite is missing its join key',
       roomId,
       roomJoinKey,
       passphrase,

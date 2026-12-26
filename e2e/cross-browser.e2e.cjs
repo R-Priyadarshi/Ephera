@@ -128,7 +128,6 @@ async function runFrontDoor({ baseUrl, engine }) {
         inert: document.querySelector('main.app').inert,
         headline: getComputedStyle(document.querySelector('#hero h1')).fontFamily.split(',')[0].replace(/["']/g, ''),
         sora: document.fonts.check('700 32px "Sora"'),
-        mono: document.fonts.check('400 12px "IBM Plex Mono"') && document.fonts.check('600 12px "IBM Plex Mono"'),
         steps: document.querySelectorAll('.how-steps-three .how-step-card').length,
         guideOpen: document.querySelector('#how-full-guide').open,
         qrLibraries: `${typeof window.qrcode}/${typeof window.jsQR}`,
@@ -139,17 +138,28 @@ async function runFrontDoor({ baseUrl, engine }) {
         inert: false,
         headline: 'Sora',
         sora: true,
-        mono: true,
         steps: 3,
         guideOpen: false,
         qrLibraries: 'undefined/undefined',
       }, `${label}: landing page`);
       assert.deepStrictEqual(requests.landing(), ['/landing-react/landing-react.js'], `${label}: the landing page is fetched once`);
+      assert.deepStrictEqual(
+        [...new Set(requests.fonts())].sort(),
+        ['/fonts/ibm-plex-mono-latin-400-normal.woff2', '/fonts/sora-latin-wght-normal.woff2'],
+        `${label}: fonts a first visit fetched`,
+      );
       assert.deepStrictEqual(requests.vendor(), [], `${label}: QR libraries in the page load`);
       assert.deepStrictEqual(requests.outside(), [], `${label}: requests that left the site`);
 
-      await press(page.locator('#hero').getByRole('button', { name: 'Start a transfer' }));
+      // The second device's way in: straight to the box for the code, which stays in view.
+      await press(page.locator('#hero').getByRole('button', { name: 'Join with a code' }));
       await page.locator('.app-shell-dashboard').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.waitForTimeout(900);
+      const box = await page.evaluate(() => {
+        const { top, bottom } = document.querySelector('#join-code-input').getBoundingClientRect();
+        return { typing: document.activeElement.id, inView: top > document.querySelector('.topbar').getBoundingClientRect().bottom && bottom < window.innerHeight };
+      });
+      assert.deepStrictEqual(box, { typing: 'join-code-input', inView: true }, `${label}: Join with a code`);
       assert.deepStrictEqual(errors, [], `${label}: errors on a first visit`);
     } finally {
       await context.close();
@@ -190,7 +200,7 @@ async function runFrontDoor({ baseUrl, engine }) {
       // 3. Back on the dashboard. What draws and reads QR codes is fetched once the connect
       //    screen is up, since connecting without internet (Stage 36) has no way to fetch it
       //    later, and once only; the invite's code is drawn with it.
-      await press(page.locator('#hero').getByRole('button', { name: 'Start a transfer' }));
+      await press(page.locator('#hero').getByRole('button', { name: 'Start a private room' }));
       await page.locator('.app-shell-dashboard').waitFor({ state: 'visible', timeout: 5_000 });
       const detector = await page.evaluate(() => typeof BarcodeDetector === 'function');
       await page.waitForFunction((d) => typeof window.qrcode === 'function' && (d || typeof window.jsQR === 'function'), detector, { timeout: 10_000 });
@@ -251,7 +261,54 @@ async function runFrontDoor({ baseUrl, engine }) {
     }
   }
 
-  console.log(`PASS ${label}: intro opens by itself, landing page and QR code are fetched when needed, Hindi on request`);
+  // 5. The Hindi file is lost on its way: the page asks for it once more by itself, and again
+  //    each time Hindi is chosen.
+  {
+    const context = await engine.browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    try {
+      let lost = (url) => !url.includes('?attempt=');
+      await page.route('**/lang/hi.js*', (route) => (lost(route.request().url()) ? route.abort() : route.continue()));
+      const reads = (code) => page.waitForFunction((lang) => {
+        const root = document.documentElement;
+        return root.lang === lang && !root.classList.contains('translating')
+          && /[\u0900-\u097F]/.test(document.querySelector('#launchpad-host').textContent) === (lang === 'hi');
+      }, code, { timeout: 5_000 }).catch(() => { throw new Error(`${label}: the Hindi file lost: the page is not in "${code}"`); });
+      await page.goto(`${baseUrl}/?dashboard=1&lang=hi`, { waitUntil: 'load' });
+      await reads('hi');
+      lost = () => true;
+      await page.reload({ waitUntil: 'load' });
+      await reads('en');
+      lost = () => false;
+      await press(page.locator('#language-switch'));
+      await reads('hi');
+    } finally {
+      await context.close();
+    }
+  }
+
+  // 6. A part of the app that does not arrive: none of it runs, and the page says so and works
+  //    once loaded again.
+  {
+    const context = await engine.browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    try {
+      let missing = true;
+      await page.route('**/live-relay.js*', (route) => (missing ? route.abort() : route.continue()));
+      await page.goto(`${baseUrl}/?dashboard=1`, { waitUntil: 'load' });
+      const notice = page.locator('.no-app');
+      await notice.waitFor({ state: 'visible', timeout: 5_000 });
+      assert.match(await notice.innerText(), /did not load completely/, `${label}: a part of the app missing`);
+      missing = false;
+      await press(notice.getByRole('button'));
+      await page.locator('.app-shell-dashboard').waitFor({ state: 'visible', timeout: 10_000 });
+      assert.strictEqual(await notice.count(), 0, `${label}: the message is still there after loading again`);
+    } finally {
+      await context.close();
+    }
+  }
+
+  console.log(`PASS ${label}: intro opens by itself, landing page and QR code are fetched when needed, Hindi on request and after its file was lost, a missing part is said`);
 }
 
 // In place of the screen picker, the camera and the microphone: canvases that keep changing
